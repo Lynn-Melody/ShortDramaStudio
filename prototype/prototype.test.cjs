@@ -151,3 +151,60 @@ test('only a timed-out task can be retried, which makes it dispatchable again', 
   assert.ok(ready(project).some(task => task.id === 'sound'));
   assert.equal(retryTask(project, 'sound'), false);
 });
+
+test('the Agent workspace is included in the offline prototype and starts hidden', () => {
+  const html = readFileSync(join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /<link rel="stylesheet" href="agent\.css">/);
+  assert.match(html, /<script src="agent\.js" defer><\/script>/);
+  assert.match(html, /id="agent-workspace" class="agent-workspace" hidden/);
+  const css = readFileSync(join(__dirname, 'agent.css'), 'utf8');
+  assert.match(css, /prefers-reduced-motion:reduce[^\n]+processing::before\{animation:none\}/);
+});
+
+test('an explicit session name creates or reuses a session scoped to the specified agent', () => {
+  const { sessionFor } = require('./agent.js');
+  const first = [];
+  const second = [];
+  const named = sessionFor(first, '清晨回放', '改写开场', 1);
+  assert.equal(named.name, '清晨回放');
+  assert.equal(sessionFor(first, ' 清晨回放 ', '继续改写', 2), named);
+  assert.notEqual(sessionFor(second, '清晨回放', '拆分镜头', 3), named);
+  assert.equal(first.length, 1);
+  assert.equal(second.length, 1);
+});
+
+test('an unnamed request derives a unique session name from its own opening prompt', () => {
+  const { sessionFor } = require('./agent.js');
+  const sessions = [];
+  const prompt = '   同一个开场。\n继续补写远处的门铃，但保留第一个悬念。';
+  const first = sessionFor(sessions, '', prompt, 1);
+  const second = sessionFor(sessions, ' ', prompt, 2);
+  assert.equal(first.name, '同一个开场。 继续补写远处的门铃，但');
+  assert.equal(second.name, first.name + '（2）');
+  assert.notEqual(first, second);
+});
+
+test('sessions are listed by recent activity and show the latest request outcome', () => {
+  const { sortedSessions, sessionState } = require('./agent.js');
+  const previous = { name: '甲', updated: 1, turns: [{ state: 'error' }] };
+  const current = { name: '乙', updated: 4, turns: [{ state: 'complete' }, { state: 'processing' }] };
+  const sessions = [previous, current];
+  assert.deepEqual(sortedSessions(sessions), [current, previous]);
+  assert.deepEqual(sessions, [previous, current]);
+  assert.deepEqual(sessionState(previous), ['失败', 'error']);
+  assert.deepEqual(sessionState(current), ['处理中', 'processing']);
+  current.turns[1].state = 'complete';
+  assert.deepEqual(sessionState(current), ['已完成', '']);
+});
+
+test('only stopped agents without unfinished requests can be removed', () => {
+  const { agentDeletionBlock } = require('./agent.js');
+  const agent = { active: true, sessions: [] };
+  assert.match(agentDeletionBlock(agent), /先停止/);
+  agent.sessions = [{ turns: [{ state: 'processing' }] }];
+  assert.match(agentDeletionBlock(agent), /正在处理/);
+  agent.active = false;
+  assert.match(agentDeletionBlock(agent), /正在处理/);
+  agent.sessions[0].turns[0].state = 'complete';
+  assert.equal(agentDeletionBlock(agent), '');
+});
