@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useState } from 'react'
 
 /** The polling interval while the tab is visible; hidden tabs pause polling. */
 export const POLL_MS = 2000
@@ -13,8 +13,12 @@ export function useDocumentVisible() {
   return visible
 }
 
+/** False inside a workspace that is kept mounted but hidden, so its queries stop polling. */
+export const ViewVisible = createContext(true)
+
 export function usePollInterval() {
-  return useDocumentVisible() ? POLL_MS : false
+  const view = useContext(ViewVisible)
+  return useDocumentVisible() && view ? POLL_MS : false
 }
 
 export function useReducedMotion() {

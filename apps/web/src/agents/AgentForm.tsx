@@ -1,0 +1,94 @@
+import { useQueryClient } from '@tanstack/react-query'
+import { type FormEvent, useState } from 'react'
+import { agentApi, agentKeys, type AgentDetail } from './agentApi'
+import { changedFields, describeError, toggleSkill } from './agentModel'
+import { useVersionedSave } from './useVersionedSave'
+import { afterAgentSaved, useModels, useSkills } from './queries'
+
+const MAX_SKILLS = 50
+const MAX_TEXT = 50_000
+
+type Draft = { name: string; modelId: string; prompt: string; skillIds: string[] }
+const draftOf = (agent?: AgentDetail): Draft => ({
+  name: agent?.name ?? '', modelId: agent?.modelId ?? '', prompt: agent?.prompt ?? '',
+  skillIds: agent?.skills.map(skill => skill.id) ?? [],
+})
+
+/**
+ * Create an agent, or edit one. An edit sends only the fields changed since the version it was
+ * opened at, so a retry after someone else's save does not overwrite their other changes.
+ */
+export function AgentForm({ agent, onSaved, onCancel }: {
+  agent?: AgentDetail
+  onSaved: (detail: AgentDetail) => void
+  onCancel: () => void
+}) {
+  const client = useQueryClient()
+  const models = useModels()
+  const skills = useSkills()
+  const [draft, setDraft] = useState(() => draftOf(agent))
+  const save = useVersionedSave({
+    initial: agent, draftOf, setDraft, versionOf: detail => detail.configVersion,
+    readLatest: () => client.fetchQuery({ queryKey: agentKeys.agent(agent!.id), queryFn: () => agentApi.agent(agent!.id) }),
+    write: (base, current) => base
+      ? agentApi.updateAgent(base.id, { ...changedFields(current, draftOf(base)), configVersion: base.configVersion })
+      : agentApi.createAgent(current),
+    afterSave: async saved => {
+      await afterAgentSaved(client, saved)
+      onSaved(saved)
+    },
+  })
+  const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft(current => ({ ...current, [key]: value }))
+
+  const modelOptions = models.data?.items ?? []
+  const missingModel = agent && !modelOptions.some(model => model.id === agent.modelId)
+  const tooManySkills = draft.skillIds.length > MAX_SKILLS
+  // Product requires a prompt on creation; an existing agent saved with an empty one stays editable.
+  const promptMissing = !agent && !draft.prompt.trim()
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    void save.submit({ ...draft, name: draft.name.trim() })
+  }
+
+  return (
+    <form onSubmit={submit}>
+      <fieldset className="form-fields" disabled={save.busy}>
+      <label htmlFor="agent-name">名称</label>
+      <input id="agent-name" required maxLength={200} value={draft.name} onChange={event => set('name', event.target.value)} />
+      <label htmlFor="agent-model">模型</label>
+      <select id="agent-model" required value={draft.modelId} onChange={event => set('modelId', event.target.value)}>
+        <option value="" disabled>{models.isPending ? '正在读取模型' : '选择模型'}</option>
+        {missingModel && <option value={agent.modelId}>{agent.modelName}</option>}
+        {modelOptions.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
+      </select>
+      {models.isError && <p role="alert" className="error">模型列表读取失败：{describeError(models.error)}</p>}
+      <label htmlFor="agent-prompt">提示词</label>
+      <textarea id="agent-prompt" required={!agent} maxLength={MAX_TEXT} rows={5} value={draft.prompt}
+        onChange={event => set('prompt', event.target.value)} />
+      <fieldset>
+        <legend>挂载技能</legend>
+        {skills.items.map(skill => (
+          <label key={skill.id}>
+            <input type="checkbox" checked={draft.skillIds.includes(skill.id)}
+              onChange={event => set('skillIds', toggleSkill(draft.skillIds, skill.id, event.target.checked))} />
+            {skill.name}
+          </label>
+        ))}
+        {skills.query.isSuccess && !skills.items.length && <p className="agent-subtle">技能库暂无技能</p>}
+        {skills.query.isError && <p role="alert" className="error">技能读取失败：{describeError(skills.query.error)}</p>}
+        {skills.query.hasNextPage && (
+          <button type="button" className="more" onClick={() => skills.query.fetchNextPage()}>加载更多技能</button>
+        )}
+      </fieldset>
+      </fieldset>
+      {tooManySkills && <p role="alert" className="error">一个 Agent 最多挂载 {MAX_SKILLS} 项技能。</p>}
+      {save.message && <p role="alert" className="error">{save.message}</p>}
+      <div className="agent-actions">
+        <button type="button" onClick={onCancel}>取消</button>
+        <button type="submit" className="primary"
+          disabled={save.busy || !draft.name.trim() || !draft.modelId || promptMissing || tooManySkills}>保存</button>
+      </div>
+    </form>
+  )
+}

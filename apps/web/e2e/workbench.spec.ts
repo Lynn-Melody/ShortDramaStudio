@@ -31,6 +31,14 @@ test('create, start, watch progress and open a registered asset version', async 
   await expect(header(page).getByRole('status')).toHaveText('运行中')
   await expect(node(page, '全剧规划')).toHaveAttribute('data-state', 'running')
 
+  // Visiting Agent management and coming back keeps the selected project and its task tree.
+  const workspaces = page.getByRole('navigation', { name: '工作区' })
+  await workspaces.getByRole('button', { name: 'Agent 管理' }).click()
+  await expect(page.getByRole('heading', { name: 'Agent 管理' })).toBeVisible()
+  await workspaces.getByRole('button', { name: '项目' }).click()
+  await expect(page.locator('.project-item[aria-pressed="true"]')).toContainText(idea)
+  await expect(node(page, '全剧规划')).toBeVisible()
+
   // The running node shows its name on hover; single click opens details.
   await node(page, '全剧规划').hover()
   await expect(node(page, '全剧规划').getByRole('tooltip')).toHaveText('全剧规划')
