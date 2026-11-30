@@ -1,0 +1,83 @@
+import { ApiError } from '../api'
+import type { AgentSession, AgentSummary, AgentTurn, TurnQuery } from './agentApi'
+
+export type Tone = 'processing' | 'error' | 'started' | ''
+type Label = { label: string; tone: Tone }
+
+export const AGENT_STATUS: Record<AgentSummary['status'], Label> = {
+  started: { label: '已启动', tone: 'started' },
+  stopped: { label: '已停止', tone: '' },
+}
+
+export const SESSION_STATUS: Record<AgentSession['status'], Label> = {
+  processing: { label: '处理中', tone: 'processing' },
+  succeeded: { label: '已完成', tone: '' },
+  failed: { label: '失败', tone: 'error' },
+  expired: { label: '已超时', tone: 'error' },
+}
+
+export const TURN_STATUS: Record<AgentTurn['status'], Label> = {
+  queued: { label: '排队中', tone: 'processing' },
+  running: { label: '处理中', tone: 'processing' },
+  reconciling: { label: '核查中', tone: 'processing' },
+  succeeded: { label: '已完成', tone: '' },
+  failed: { label: '失败', tone: 'error' },
+  expired: { label: '已超时', tone: 'error' },
+}
+
+export const isTurnOpen = (turn: Pick<AgentTurn, 'status'>) => TURN_STATUS[turn.status].tone === 'processing'
+
+/** Why the agent cannot be deleted yet, judged from what the page knows; the server re-checks. */
+export function deletionBlock(agent: Pick<AgentSummary, 'status'>, sessions: Pick<AgentSession, 'status'>[]) {
+  if (sessions.some(session => session.status === 'processing')) return '当前有请求正在处理，请等它结束后再删除。'
+  if (agent.status === 'started') return '请先停止这个 Agent，再删除。'
+  return ''
+}
+
+/** The turns of one session read so far, in turn order, and the cursor for the page before them. */
+export type TurnLog = { turns: AgentTurn[]; olderCursor: string | null }
+
+/** Merge a page into the log by stable turn ID: refreshed turns replace the old copy, new ones are added. */
+export function mergeTurns(log: TurnLog, items: AgentTurn[], olderCursor = log.olderCursor): TurnLog {
+  const byId = new Map(log.turns.map(turn => [turn.id, turn]))
+  for (const item of items) byId.set(item.id, item)
+  return { turns: [...byId.values()].sort((left, right) => left.turnNo - right.turnNo), olderCursor }
+}
+
+/** Refresh from the earliest unfinished turn so its reply lands even when no new turn arrived. */
+export function nextTurnQuery(turns: AgentTurn[]): TurnQuery {
+  const open = turns.filter(isTurnOpen)
+  if (open.length) return { fromTurn: Math.min(...open.map(turn => turn.turnNo)) }
+  return { afterTurn: turns.length ? Math.max(...turns.map(turn => turn.turnNo)) : 0 }
+}
+
+/** Keep the order of skills already mounted and append newly chosen ones. */
+export function toggleSkill(ids: string[], id: string, mounted: boolean) {
+  if (!mounted) return ids.filter(item => item !== id)
+  return ids.includes(id) ? ids : [...ids, id]
+}
+
+/** A readable message for a failed Agent management call. */
+export function describeError(error: unknown) {
+  if (error instanceof ApiError) {
+    if (error.status === 503) return 'Agent 服务暂不可用，请稍后重试。'
+    if (error.status === 404) return '对象不存在或已被删除。'
+    if (error.status === 400) {
+      const messages = Object.entries(error.fields).map(([field, list]) => `${FIELD_LABELS[field] ?? field}：${list.join('；')}`)
+      return messages.length ? messages.join('\n') : error.message
+    }
+  }
+  return (error as Error | undefined)?.message || '请求失败'
+}
+
+const FIELD_LABELS: Record<string, string> = {
+  name: '名称', modelId: '模型', prompt: '提示词', skillIds: '技能', description: '用途', content: '技能内容',
+}
+
+export const isConflict = (error: unknown) => error instanceof ApiError && error.status === 409
+export const isMissing = (error: unknown) => error instanceof ApiError && error.status === 404
+
+const clock = new Intl.DateTimeFormat('zh-CN', {
+  month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
+export const formatTime = (iso: string) => clock.format(new Date(iso))
