@@ -48,25 +48,27 @@ export function mergeTurns(log: TurnLog, items: AgentTurn[], olderCursor = log.o
 }
 
 /**
- * Where a poll starts refreshing unfinished turns, so replies land even when a turn's ID is unchanged:
- * the first open turn after where the previous poll stopped, wrapping round to the earliest.
+ * Where a poll starts refreshing unfinished turns, so replies land even when a turn's ID is unchanged.
+ * Always the earliest: it is the one a session is running, so it is refreshed on every poll.
  */
-export function openTurnQuery(turns: AgentTurn[], after = 0): TurnQuery | null {
+export function openTurnQuery(turns: AgentTurn[]): TurnQuery | null {
   const open = turns.filter(isTurnOpen).map(turn => turn.turnNo)
-  if (!open.length) return null
-  const next = open.filter(turnNo => turnNo > after)
-  return { fromTurn: Math.min(...(next.length ? next : open)) }
+  return open.length ? { fromTurn: Math.min(...open) } : null
 }
 
 /**
  * After one refresh page, jump to the next turn still shown as unfinished beyond it, skipping finished
- * turns, so a later open turn that finishes first is updated however far apart the two are.
+ * turns, so a later open turn that finishes first is updated however far apart the two are. After the
+ * first page, resumeAfter continues past where the previous poll stopped, wrapping round if nothing
+ * is open beyond it; later turns are reached on following polls.
  */
-export function remainingOpenQuery(turns: AgentTurn[], page: { items: AgentTurn[]; hasMoreAfter: boolean }): TurnQuery | null {
+export function remainingOpenQuery(turns: AgentTurn[], page: { items: AgentTurn[]; hasMoreAfter: boolean }, resumeAfter = 0): TurnQuery | null {
   if (!page.hasMoreAfter || !page.items.length) return null
   const last = Math.max(...page.items.map(turn => turn.turnNo))
   const later = turns.filter(turn => isTurnOpen(turn) && turn.turnNo > last).map(turn => turn.turnNo)
-  return later.length ? { fromTurn: Math.min(...later) } : null
+  const resumed = later.filter(turnNo => turnNo > resumeAfter)
+  const next = resumed.length ? resumed : later
+  return next.length ? { fromTurn: Math.min(...next) } : null
 }
 
 /** Turns newer than every turn read so far; each poll continues from the latest known turn. */

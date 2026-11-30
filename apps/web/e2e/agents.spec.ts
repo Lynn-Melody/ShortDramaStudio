@@ -418,4 +418,8 @@ test('new turns keep arriving while an old turn stays open across many pages', a
   await expect(turn(page, 29)).toContainText('处理中')
   fake.finish(open.at(-1)!.id, { reply: '最后的回复' })
   await expect(turn(page, 29)).toContainText('最后的回复')
+  // The earliest open turn is refreshed on every poll, however many later turns are open.
+  const earliest = fake.sessions[0].turns[0]
+  fake.finish(earliest.id, { reply: '第一轮终于完成' })
+  await expect(turn(page, 1)).toContainText('第一轮终于完成', { timeout: 5_000 })
 })

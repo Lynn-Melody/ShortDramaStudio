@@ -30,10 +30,14 @@ describe('turn log', () => {
   it('refreshes the earliest unfinished turn and separately continues after the latest known turn', () => {
     expect(openTurnQuery([turn(1), turn(2)])).toBeNull()
     expect(openTurnQuery([turn(1), turn(2, 'queued'), turn(3, 'reconciling')])).toEqual({ fromTurn: 2 })
-    // A poll that stopped early continues after where it stopped, wrapping round to the earliest.
-    const open = [turn(1, 'running', null), turn(2), turn(3, 'running', null), turn(5, 'queued', null)]
-    expect(openTurnQuery(open, 1)).toEqual({ fromTurn: 3 })
-    expect(openTurnQuery(open, 5)).toEqual({ fromTurn: 1 })
+    // The earliest open turn is refreshed first whatever the previous poll reached.
+    const open = [turn(1, 'running', null), turn(2), turn(3, 'running', null), turn(5, 'queued', null), turn(7, 'queued', null)]
+    expect(openTurnQuery(open)).toEqual({ fromTurn: 1 })
+    // After its page, the round continues past where the previous poll stopped, wrapping if needed.
+    const firstPage = { items: open.slice(0, 2), hasMoreAfter: true }
+    expect(remainingOpenQuery(open, firstPage, 3)).toEqual({ fromTurn: 5 })
+    expect(remainingOpenQuery(open, firstPage, 7)).toEqual({ fromTurn: 3 })
+    expect(remainingOpenQuery(open, firstPage)).toEqual({ fromTurn: 3 })
     expect(newerTurnQuery([])).toEqual({ afterTurn: 0 })
     // An old open turn does not hold back newer pages: they continue from the latest turn read.
     expect(newerTurnQuery([turn(1, 'running', null), turn(300)])).toEqual({ afterTurn: 300 })
