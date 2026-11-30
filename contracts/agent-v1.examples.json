@@ -1,0 +1,57 @@
+{
+  "modelRegistry": {
+    "fixed-demo": {
+      "name": "Fixed demo",
+      "adapter": "fixed",
+      "provider": "fixed",
+      "pool": "demo",
+      "response": { "reply": "A character finds a key." }
+    }
+  },
+  "roleRegistry": {
+    "storyboard_director": {
+      "1": {
+        "type": "object",
+        "required": ["reply"],
+        "properties": { "reply": { "type": "string" } }
+      }
+    }
+  },
+  "management": {
+    "createSkill": { "name": "Shot notes", "description": "", "content": "Describe action and composition." },
+    "createAgent": {
+      "name": "Storyboard",
+      "modelId": "fixed-demo",
+      "prompt": "Plan the next shot.",
+      "skillIds": ["00000000-0000-4000-8000-000000000001"]
+    },
+    "updateAgent": { "configVersion": 1, "skillIds": [] },
+    "conflict": { "code": "stale_version", "detail": "Agent configuration has changed. Reload it before saving." }
+  },
+  "execution": {
+    "submit": {
+      "schemaVersion": "1",
+      "projectId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "executionId": "00000000-0000-4000-8000-000000000004",
+      "deadlineAt": "2030-01-01T00:00:00Z",
+      "stepKey": "design-shot",
+      "agentId": "00000000-0000-4000-8000-000000000005",
+      "role": "storyboard_director",
+      "sessionName": "Project A / Episode 1 / Shot 3",
+      "prompt": "Plan how the character finds the key.",
+      "inputRefs": []
+    },
+    "result": {
+      "id": "00000000-0000-4000-8000-000000000006",
+      "agentId": "00000000-0000-4000-8000-000000000005",
+      "sessionId": "00000000-0000-4000-8000-000000000007",
+      "turnId": "00000000-0000-4000-8000-000000000008",
+      "turnNo": 1,
+      "status": "succeeded",
+      "deadlineAt": "2030-01-01T00:00:00Z",
+      "result": { "schemaVersion": "1", "data": { "reply": "A character finds a key." } },
+      "error": null
+    }
+  }
+}

@@ -89,10 +89,15 @@ def preview_disposition(content_type):
     return "attachment"
 
 
-def sign_preview(upload):
-    """Sign a short-lived browser read of one private object. Signing does not contact storage."""
+def sign_preview(upload, *, deadline_at=None):
+    """Sign a short-lived read of one private object. Signing does not contact storage."""
     try:
-        endpoint = settings.STUDIO_S3_BROWSER_ENDPOINT or None
+        endpoint = None if deadline_at is not None else settings.STUDIO_S3_BROWSER_ENDPOINT or None
+        ttl = PREVIEW_TTL_SECONDS
+        if deadline_at is not None:
+            ttl = min(ttl, int((deadline_at - timezone.now()).total_seconds()))
+            if ttl < 1:
+                raise UploadConflict("The execution deadline is too close to issue a URL.")
         with closing(storage_client(endpoint=endpoint)) as client:
             url = client.generate_presigned_url(
                 "get_object",
@@ -103,12 +108,15 @@ def sign_preview(upload):
                     "ResponseContentDisposition": preview_disposition(upload.content_type),
                     "ResponseCacheControl": "private, no-store",
                 },
-                ExpiresIn=PREVIEW_TTL_SECONDS,
+                ExpiresIn=ttl,
                 HttpMethod="GET",
             )
-        return url, _signed_expiry(url, PREVIEW_TTL_SECONDS)
+        expires_at = _signed_expiry(url, ttl)
     except (BotoCoreError, ClientError, KeyError, ValueError) as exc:
         raise StorageUnavailable() from exc
+    if deadline_at is not None and (expires_at > deadline_at or expires_at <= timezone.now()):
+        raise UploadConflict("The signed URL falls outside the execution window.")
+    return url, expires_at
 
 
 def verify_uploaded_object(client, upload):

@@ -39,6 +39,15 @@ def test_readiness_and_worker_use_postgresql_18(client):
     ("public", {
         "/api/v1/health",
         "/api/v1/session",
+        "/api/v1/agent-models",
+        "/api/v1/agents",
+        "/api/v1/agents/{agentId}",
+        "/api/v1/agents/{agentId}/start",
+        "/api/v1/agents/{agentId}/stop",
+        "/api/v1/agents/{agentId}/sessions",
+        "/api/v1/agents/{agentId}/sessions/{sessionId}/turns",
+        "/api/v1/skills",
+        "/api/v1/skills/{skillId}",
         "/api/v1/projects",
         "/api/v1/projects/{projectId}",
         "/api/v1/projects/{projectId}/pause",
@@ -60,6 +69,8 @@ def test_readiness_and_worker_use_postgresql_18(client):
         "/internal/v1/health",
         "/internal/v1/executions/{executionId}/accept",
         "/internal/v1/executions/{executionId}/status",
+        "/internal/v1/executions/{executionId}/agent-context",
+        "/internal/v1/executions/{executionId}/agent-input-reads",
         "/internal/v1/executions/{executionId}/uploads",
         "/internal/v1/executions/{executionId}/result",
         "/internal/v1/executions/{executionId}/provider-jobs/{stepKey}",
@@ -72,3 +83,7 @@ def test_openapi_contract_is_current(kind, paths):
     assert committed == OpenApiYamlRenderer().render(schema)
     assert yaml.safe_load(committed)["openapi"] == "3.1.0"
     assert set(schema["paths"]) == paths
+    if kind == "public":
+        models = schema["components"]["schemas"]
+        assert models["PatchedAgentUpdate"]["required"] == ["configVersion"]
+        assert models["PatchedSkillUpdate"]["required"] == ["version"]

@@ -72,6 +72,7 @@ class ProviderJobSnapshot(ProviderJob):
 
 class ProviderCheckSnapshot(Object):
     pending = s.BooleanField()
+    agentRequestsReserved = s.BooleanField(required=False, help_text="Agent provider requests require verification.")
     jobs = ProviderJobSnapshot(many=True)
 
 

@@ -365,8 +365,11 @@ class Scheduler:
         policy = self.registry.resolve(task.task_type, task.definition_version).retry_policy
         task.state = TaskState.TIMED_OUT if expired else TaskState.WAITING
         task.blocked_reason, task.retry_at = ("" if expired else code), None
-        # A timed-out workflow might have sent a provider request whose job ID has not arrived yet.
-        needs_provider_check = execution.provider_jobs or (expired and execution.workflow_accepted_at is not None)
+        # A reserved call or a timed-out workflow may have sent a request before its job ID arrived.
+        needs_provider_check = (
+            execution.provider_requests_reserved or execution.provider_jobs
+            or (expired and execution.workflow_accepted_at is not None)
+        )
         # Check providers even for non-retryable failures: a manual retry could otherwise start a duplicate job.
         if needs_provider_check and execution.provider_jobs_checked_at is None:
             task.blocked_reason = PROVIDER_CHECK
@@ -665,7 +668,19 @@ class Scheduler:
         return Failed(INVALID_WORKFLOW_RESULT, "Task class could not map the workflow result")
 
     @transaction.atomic
-    def register_provider_job(self, execution_id, step_key, provider, job_id):
+    def reserve_provider_request(self, execution_id):
+        """Fence retries before an authorized external caller can submit a provider request."""
+        execution = self._locked_execution(execution_id)
+        if (not self._current(execution) or execution.state != ExecutionState.ACCEPTED
+                or execution.workflow_accepted_at is None or execution.deadline_at <= _clock()):
+            return False
+        if not execution.provider_requests_reserved:
+            execution.provider_requests_reserved = True
+            execution.save(update_fields=["provider_requests_reserved"])
+        return True
+
+    @transaction.atomic
+    def register_provider_job(self, execution_id, step_key, provider, job_id, *, allow_failed_reconciliation=False):
         if not _valid_key(step_key) or not _valid_key(provider) or not _valid_key(job_id, 300):
             raise PlanError("Invalid provider job information")
         execution = self._locked_execution(execution_id)
@@ -674,15 +689,22 @@ class Scheduler:
             if execution.provider_jobs[step_key] != job:
                 raise StateConflict("A different job already exists for this step")
             return
-        if not self._current(execution) or execution.workflow_accepted_at is None or execution.state not in (
-            ExecutionState.ACCEPTED, ExecutionState.EXPIRED,
-        ):
-            raise StateConflict("Provider jobs require the current, accepted workflow")
+        failed_reserved = (
+            allow_failed_reconciliation and execution.state == ExecutionState.FAILED
+            and execution.provider_requests_reserved
+        )
+        if (not self._current(execution) or execution.workflow_accepted_at is None
+                or not (execution.state in (ExecutionState.ACCEPTED, ExecutionState.EXPIRED) or failed_reserved)):
+            raise StateConflict("Provider jobs require the current workflow with open provider registration")
         execution.provider_jobs[step_key] = job
         execution.provider_jobs_checked_at = None
         execution.save(update_fields=["provider_jobs", "provider_jobs_checked_at"])
         if execution.state == ExecutionState.EXPIRED:
             self._retry_or_block(execution, _clock(), code="timeout", retryable=True, expired=True)
+        elif failed_reserved:
+            self._retry_or_block(
+                execution, _clock(), code=execution.result["error_code"], retryable=execution.result.get("retryable", True),
+            )
 
     @transaction.atomic
     def confirm_provider_jobs_inactive(self, execution_id, *, jobs):

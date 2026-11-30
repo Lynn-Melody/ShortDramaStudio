@@ -12,7 +12,10 @@ class ServiceIdentity:
 
 class WorkflowServiceAuthentication(BaseAuthentication):
     def authenticate(self, request):
-        return self.authenticate_token(request, settings.WORKFLOW_SERVICE_TOKEN, "workflow")
+        token = settings.WORKFLOW_SERVICE_TOKEN
+        if token == settings.AGENT_PLATFORM_TOKEN:
+            token = ""
+        return self.authenticate_token(request, token, "workflow")
 
     @staticmethod
     def authenticate_token(request, token, identity):
@@ -30,7 +33,7 @@ class WorkflowServiceAuthentication(BaseAuthentication):
 class WorkflowVerifierAuthentication(WorkflowServiceAuthentication):
     def authenticate(self, request):
         token = settings.WORKFLOW_VERIFIER_TOKEN
-        if token == settings.WORKFLOW_SERVICE_TOKEN:
+        if token in (settings.WORKFLOW_SERVICE_TOKEN, settings.AGENT_PLATFORM_TOKEN):
             token = ""
         return self.authenticate_token(request, token, "workflow-verifier")
 
@@ -49,3 +52,28 @@ class WorkflowVerifierScheme(OpenApiAuthenticationExtension):
 
     def get_security_definition(self, auto_schema):
         return {"type": "http", "scheme": "bearer", "description": "Independent provider reconciliation credential."}
+
+
+class PlatformAgentAuthentication(WorkflowServiceAuthentication):
+    def authenticate(self, request):
+        token = settings.AGENT_PLATFORM_TOKEN
+        if token in (settings.WORKFLOW_SERVICE_TOKEN, settings.WORKFLOW_VERIFIER_TOKEN, settings.AGENT_MANAGEMENT_TOKEN):
+            token = ""
+        return self.authenticate_token(request, token, "agent")
+
+
+class ProviderJobAuthentication(WorkflowServiceAuthentication):
+    def authenticate(self, request):
+        parts = get_authorization_header(request).split()
+        workflow = settings.WORKFLOW_SERVICE_TOKEN
+        if workflow and len(parts) == 2 and compare_digest(parts[1], workflow.encode()):
+            return super().authenticate(request)
+        return PlatformAgentAuthentication().authenticate(request)
+
+
+class PlatformAgentScheme(WorkflowServiceScheme):
+    target_class = PlatformAgentAuthentication
+    name = "platformAgent"
+
+    def get_security_definition(self, auto_schema):
+        return {"type": "http", "scheme": "bearer", "description": "Agent platform execution credential."}
