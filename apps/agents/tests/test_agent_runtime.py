@@ -252,6 +252,10 @@ def test_platform_outage_inactive_execution_and_late_completion(harness):
     worker.process(run.pk, generation)
     assert Run.objects.get(pk=run.pk).status == "running"
     worker.process(*recovered)
+    assert Run.objects.get(pk=accepted["id"]).status == "reconciling"
+    worker.register_jobs()
+    Run.objects.filter(pk=run.pk).update(next_action_at=timezone.now())
+    worker.process(*queue.claim())
     assert Run.objects.get(pk=accepted["id"]).reply == "late reply"
 
 

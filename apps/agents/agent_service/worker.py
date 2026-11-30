@@ -128,12 +128,15 @@ class Worker:
             raise Inactive
         evidence = (adapter.lookup(attempt.key, phase, timeout) if existing is not None
                     else adapter.submit(attempt.key, phase, payload, timeout))
+        if evidence.state == "completed" and evidence.job_id:
+            queue.store_evidence(attempt.pk, Evidence("submitted", evidence.job_id, usage=evidence.usage), None)
         schema = context.SUMMARY_SCHEMA if phase == "summary" else run.snapshot["schema"]
         value = validated_result(evidence, schema) if evidence.state == "completed" else None
         return queue.store_evidence(attempt.pk, evidence, value)
 
     def _finish_answer(self, run, generation, attempt):
-        if attempt.state in queue.UNSETTLED:
+        if attempt.state in queue.UNSETTLED or run.attempts.filter(job_id__gt="", registered=False).exists():
+            # Hold the workflow result until the platform knows its provider jobs.
             queue.defer(run.id, generation, "reconciling")
             return
         if attempt.state == "completed" and attempt.response is not None:
