@@ -1,5 +1,6 @@
 .git
 .env
+infra/agent-provider.env
 **/.cache
 **/.venv
 **/__pycache__
