@@ -1,8 +1,8 @@
-import { type QueryClient, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type InfiniteData, type QueryClient, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 import { usePollInterval } from '../hooks'
 import { agentApi, agentKeys, type AgentDetail, type SkillDetail } from './agentApi'
-import { mergeTurns, nextTurnQuery, type TurnLog } from './agentModel'
+import { addOlderTurns, mergeTurns, newerTurnQuery, openTurnQuery, type TurnLog } from './agentModel'
 
 type Page<T> = { items: T[]; nextCursor: string | null }
 
@@ -40,8 +40,10 @@ export const useModels = () => useQuery({ queryKey: agentKeys.models, queryFn: a
 const MAX_FORWARD_PAGES = 5
 
 /**
- * The turn log of one session. The first read takes the latest page; later polls only refresh
- * unfinished turns and fetch newer ones, merging by turn ID into whatever is cached at that moment.
+ * The turn log of one session. The first read takes the latest page. Each later poll refreshes the
+ * earliest unfinished turn and continues fetching newer turns from the latest one known, so new
+ * turns keep arriving however long an old turn stays open. Results merge by turn ID into whatever
+ * is cached when the poll returns.
  */
 export function useTurnLog(agentId: string, sessionId: string) {
   const client = useQueryClient()
@@ -56,12 +58,12 @@ export function useTurnLog(agentId: string, sessionId: string) {
         return mergeTurns({ turns: [], olderCursor: null }, page.items, page.nextCursor)
       }
       let log = current
-      let turnQuery = nextTurnQuery(current.turns)
+      const open = openTurnQuery(current.turns)
+      if (open) log = mergeTurns(log, (await agentApi.turns(agentId, sessionId, open)).items)
       for (let index = 0; index < MAX_FORWARD_PAGES; index++) {
-        const page = await agentApi.turns(agentId, sessionId, turnQuery)
+        const page = await agentApi.turns(agentId, sessionId, newerTurnQuery(log.turns))
         log = mergeTurns(log, page.items)
         if (!page.hasMoreAfter || !page.items.length) break
-        turnQuery = { afterTurn: Math.max(...page.items.map(turn => turn.turnNo)) }
       }
       const latest = client.getQueryData<TurnLog>(queryKey) ?? current
       return mergeTurns(latest, log.turns)
@@ -72,12 +74,21 @@ export function useTurnLog(agentId: string, sessionId: string) {
     const key = agentKeys.turns(agentId, sessionId)
     // An in-flight poll was computed without the older page; cancel it so it cannot drop that page.
     await client.cancelQueries({ queryKey: key })
-    const current = client.getQueryData<TurnLog>(key)
-    if (!current?.olderCursor) return
-    const page = await agentApi.turns(agentId, sessionId, { cursor: current.olderCursor })
-    client.setQueryData<TurnLog>(key, latest => mergeTurns(latest ?? current, page.items, page.nextCursor))
+    const cursor = client.getQueryData<TurnLog>(key)?.olderCursor
+    if (!cursor) return
+    const page = await agentApi.turns(agentId, sessionId, { cursor })
+    // Write only onto the log this page continues: not after the session was removed, and not twice.
+    client.setQueryData<TurnLog>(key, latest =>
+      latest && latest.olderCursor === cursor ? addOlderTurns(latest, page.items, page.nextCursor) : latest)
   }, [client, agentId, sessionId])
   return { query, loadOlder }
+}
+
+/** Remove a deleted item from a cached cursor list at once, before the list is read again. */
+function dropFromList(client: QueryClient, queryKey: readonly unknown[], id: string) {
+  client.setQueryData<InfiniteData<Page<{ id: string }>>>(queryKey, data => data && {
+    ...data, pages: data.pages.map(page => ({ ...page, items: page.items.filter(item => item.id !== id) })),
+  })
 }
 
 /** Write a saved agent, then refresh lists and the skills whose mount lists may have changed. */
@@ -90,6 +101,8 @@ export async function afterAgentSaved(client: QueryClient, detail: AgentDetail) 
 }
 
 export async function afterAgentDeleted(client: QueryClient, agentId: string) {
+  await client.cancelQueries({ queryKey: agentKeys.agents })
+  dropFromList(client, agentKeys.agents, agentId)
   client.removeQueries({ queryKey: agentKeys.agent(agentId) })
   client.removeQueries({ queryKey: agentKeys.sessions(agentId) })
   client.removeQueries({ queryKey: ['agent-turns', agentId] })
@@ -97,6 +110,13 @@ export async function afterAgentDeleted(client: QueryClient, agentId: string) {
     client.invalidateQueries({ queryKey: agentKeys.agents }),
     client.invalidateQueries({ queryKey: agentKeys.allSkills }),
   ])
+}
+
+export async function afterSkillDeleted(client: QueryClient, skillId: string) {
+  await client.cancelQueries({ queryKey: agentKeys.skills })
+  dropFromList(client, agentKeys.skills, skillId)
+  client.removeQueries({ queryKey: agentKeys.skill(skillId) })
+  await afterSkillChanged(client)
 }
 
 /** A saved or deleted skill changes the skill summaries shown on agent details. */

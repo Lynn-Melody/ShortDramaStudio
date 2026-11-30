@@ -44,11 +44,39 @@ export function mergeTurns(log: TurnLog, items: AgentTurn[], olderCursor = log.o
   return { turns: [...byId.values()].sort((left, right) => left.turnNo - right.turnNo), olderCursor }
 }
 
-/** Refresh from the earliest unfinished turn so its reply lands even when no new turn arrived. */
-export function nextTurnQuery(turns: AgentTurn[]): TurnQuery {
+/** The earliest unfinished turn, refreshed each poll so its reply lands even when its ID is unchanged. */
+export function openTurnQuery(turns: AgentTurn[]): TurnQuery | null {
   const open = turns.filter(isTurnOpen)
-  if (open.length) return { fromTurn: Math.min(...open.map(turn => turn.turnNo)) }
-  return { afterTurn: turns.length ? Math.max(...turns.map(turn => turn.turnNo)) : 0 }
+  return open.length ? { fromTurn: Math.min(...open.map(turn => turn.turnNo)) } : null
+}
+
+/** Turns newer than every turn read so far; each poll continues from the latest known turn. */
+export const newerTurnQuery = (turns: AgentTurn[]): TurnQuery =>
+  ({ afterTurn: turns.length ? Math.max(...turns.map(turn => turn.turnNo)) : 0 })
+
+/** Add an older page without overwriting turns already read, which may be fresher than the page. */
+export function addOlderTurns(log: TurnLog, items: AgentTurn[], olderCursor: string | null): TurnLog {
+  const known = new Set(log.turns.map(turn => turn.id))
+  return mergeTurns(log, items.filter(item => !known.has(item.id)), olderCursor)
+}
+
+type Fields = Record<string, unknown>
+const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
+
+/** The fields the user changed from the version the form was opened at; only these are sent. */
+export function changedFields<T extends Fields>(draft: T, base: T): Partial<T> {
+  return Object.fromEntries(Object.entries(draft).filter(([key, value]) => !same(value, base[key]))) as Partial<T>
+}
+
+/**
+ * Move a draft onto a newer saved version after a version conflict: untouched fields take the
+ * new values, the user's changes stay, and fields someone else also changed are reported.
+ */
+export function rebaseDraft<T extends Fields>(draft: T, base: T, latest: T) {
+  const changed = changedFields(draft, base)
+  const next = { ...latest, ...changed }
+  const overlapping = Object.keys(changed).filter(key => !same(base[key], latest[key]) && !same(changed[key], latest[key]))
+  return { draft: next, overlapping }
 }
 
 /** Keep the order of skills already mounted and append newly chosen ones. */
@@ -70,7 +98,7 @@ export function describeError(error: unknown) {
   return (error as Error | undefined)?.message || '请求失败'
 }
 
-const FIELD_LABELS: Record<string, string> = {
+export const FIELD_LABELS: Record<string, string> = {
   name: '名称', modelId: '模型', prompt: '提示词', skillIds: '技能', description: '用途', content: '技能内容',
 }
 

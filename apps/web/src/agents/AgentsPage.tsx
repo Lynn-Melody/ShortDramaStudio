@@ -64,7 +64,7 @@ export function AgentsPage({ visible }: { visible: boolean }) {
       <section className="pane agent-conversation" aria-label="会话记录">
         {active ? (
           <>
-            <AgentHeader summary={active} detail={detail.data} sessions={sessions.items} onDeleted={() => forget(active.id)} />
+            <AgentHeader key={active.id} summary={active} detail={detail.data} sessions={sessions.items} onDeleted={() => forget(active.id)} />
             {detail.isError && !isMissing(detail.error) && (
               <p role="alert" className="error agent-notice">配置读取失败：{describeError(detail.error)}</p>
             )}

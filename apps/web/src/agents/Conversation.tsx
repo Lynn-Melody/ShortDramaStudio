@@ -22,6 +22,7 @@ export function Conversation({ agentId, agentName, session, visible, anchors }: 
   const key = `${agentId}/${session.id}`
   const [atBottom, setAtBottom] = useState(true)
   const [olderError, setOlderError] = useState<string | null>(null)
+  const [loadingOlder, setLoadingOlder] = useState(false)
 
   const remember = () => {
     const element = log.current
@@ -53,7 +54,9 @@ export function Conversation({ agentId, agentName, session, visible, anchors }: 
     const first = element?.querySelector<HTMLElement>('[data-turn-id]')
     if (element && first) anchors.set(key, { atBottom: false, turnId: first.dataset.turnId!, offset: first.offsetTop - element.scrollTop })
     setOlderError(null)
+    setLoadingOlder(true)
     await loadOlder().catch(exc => setOlderError(describeError(exc)))
+    setLoadingOlder(false)
   }
 
   const jump = () => {
@@ -62,6 +65,8 @@ export function Conversation({ agentId, agentName, session, visible, anchors }: 
     anchors.set(key, { atBottom: true })
     element.scrollTop = element.scrollHeight
     setAtBottom(true)
+    // The button disappears once at the bottom; keep keyboard focus in the log it moved.
+    element.focus({ preventScroll: true })
   }
 
   return (
@@ -73,10 +78,12 @@ export function Conversation({ agentId, agentName, session, visible, anchors }: 
         </div>
         {!atBottom && <button type="button" onClick={jump}>定位到最近 ↓</button>}
       </div>
-      <div ref={log} className="conversation-log" role="log" aria-label="会话消息" onScroll={remember}>
+      <div ref={log} className="conversation-log" role="log" aria-label="会话消息" tabIndex={0}
+        onScroll={remember}>
         {query.isError && <p role="alert" className="error">会话读取失败：{describeError(query.error)}</p>}
         {query.isPending && <p className="empty">正在读取会话</p>}
-        {query.data?.olderCursor && <button type="button" className="older-turns" onClick={older}>加载更早的轮次</button>}
+        {query.data?.olderCursor && <button type="button" className="older-turns" disabled={loadingOlder}
+          onClick={older}>{loadingOlder ? '正在加载' : '加载更早的轮次'}</button>}
         {olderError && <p role="alert" className="error">较早轮次读取失败：{olderError}</p>}
         {query.isSuccess && !turns.length && <p className="empty">这个会话还没有轮次</p>}
         {turns.map(turn => <Turn key={turn.id} turn={turn} agentName={agentName} />)}

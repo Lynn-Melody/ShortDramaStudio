@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../api'
 import type { AgentTurn } from './agentApi'
-import { deletionBlock, describeError, isTurnOpen, mergeTurns, nextTurnQuery, toggleSkill } from './agentModel'
+import {
+  addOlderTurns, changedFields, deletionBlock, describeError, isTurnOpen, mergeTurns, newerTurnQuery, openTurnQuery, rebaseDraft,
+  toggleSkill,
+} from './agentModel'
 
 const turn = (turnNo: number, status: AgentTurn['status'] = 'succeeded', reply: string | null = 'ok'): AgentTurn => ({
   id: `turn-${turnNo}`, runId: `run-${turnNo}`, turnNo, status, prompt: `p${turnNo}`, reply, error: null,
@@ -24,10 +27,19 @@ describe('turn log', () => {
     expect(withOlder.olderCursor).toBeNull()
   })
 
-  it('refreshes from the earliest unfinished turn even when its ID is unchanged, otherwise asks for newer turns', () => {
-    expect(nextTurnQuery([])).toEqual({ afterTurn: 0 })
-    expect(nextTurnQuery([turn(1), turn(2)])).toEqual({ afterTurn: 2 })
-    expect(nextTurnQuery([turn(1), turn(2, 'queued'), turn(3, 'reconciling')])).toEqual({ fromTurn: 2 })
+  it('refreshes the earliest unfinished turn and separately continues after the latest known turn', () => {
+    expect(openTurnQuery([turn(1), turn(2)])).toBeNull()
+    expect(openTurnQuery([turn(1), turn(2, 'queued'), turn(3, 'reconciling')])).toEqual({ fromTurn: 2 })
+    expect(newerTurnQuery([])).toEqual({ afterTurn: 0 })
+    // An old open turn does not hold back newer pages: they continue from the latest turn read.
+    expect(newerTurnQuery([turn(1, 'running', null), turn(300)])).toEqual({ afterTurn: 300 })
+  })
+
+  it('adds an older page without reverting turns that were refreshed meanwhile', () => {
+    const log = { turns: [turn(11), turn(12, 'succeeded', 'done')], olderCursor: '11' }
+    const added = addOlderTurns(log, [turn(10), turn(12, 'running', null)], null)
+    expect(added.turns.map(item => [item.turnNo, item.status])).toEqual([[10, 'succeeded'], [11, 'succeeded'], [12, 'succeeded']])
+    expect(added.olderCursor).toBeNull()
   })
 
   it('treats queued, running and reconciling turns as unfinished', () => {
@@ -58,5 +70,23 @@ describe('errors', () => {
     expect(describeError(new ApiError(404, 'Not found.'))).toBe('对象不存在或已被删除。')
     expect(describeError(new ApiError(400, 'x', { name: ['不能为空'], modelId: ['未知模型'] }))).toBe('名称：不能为空\n模型：未知模型')
     expect(describeError(new ApiError(409, 'Agent is still started.'))).toBe('Agent is still started.')
+  })
+})
+
+describe('versioned drafts', () => {
+  const base = { name: '编剧', modelId: 'a', prompt: 'p', skillIds: ['s1'] }
+
+  it('sends only the fields changed from the version the form opened at', () => {
+    expect(changedFields({ ...base, name: '主笔' }, base)).toEqual({ name: '主笔' })
+    expect(changedFields({ ...base, skillIds: ['s1', 's2'] }, base)).toEqual({ skillIds: ['s1', 's2'] })
+    expect(changedFields(base, base)).toEqual({})
+  })
+
+  it('moves a draft onto a newer version without losing either side and reports overlapping changes', () => {
+    const latest = { ...base, modelId: 'b', prompt: 'their prompt' }
+    const rebased = rebaseDraft({ ...base, name: '主笔', prompt: 'my prompt' }, base, latest)
+    expect(rebased.draft).toEqual({ name: '主笔', modelId: 'b', prompt: 'my prompt', skillIds: ['s1'] })
+    expect(rebased.overlapping).toEqual(['prompt'])
+    expect(changedFields(rebased.draft, latest)).toEqual({ name: '主笔', prompt: 'my prompt' })
   })
 })

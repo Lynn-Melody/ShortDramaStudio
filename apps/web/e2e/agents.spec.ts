@@ -109,10 +109,12 @@ test('deleting explains started or busy agents and removes stopped ones with the
   }
   let dialog = await attempt('暂时无法删除')
   await expect(dialog).toContainText('当前有请求正在处理')
-  await dialog.getByRole('button', { name: '知道了' }).click()
-
+  // The request ends while the refusal is open: it stays a refusal rather than becoming a deletion.
   fake.finish(pending.id, { reply: '完成' })
   await expect(sessionList(page)).toContainText('已完成')
+  await expect(dialog).toContainText('当前有请求正在处理')
+  await expect(dialog.getByRole('button', { name: '确认删除' })).toHaveCount(0)
+  await dialog.getByRole('button', { name: '知道了' }).click()
   dialog = await attempt('暂时无法删除')
   await expect(dialog).toContainText('请先停止这个 Agent')
   await dialog.getByRole('button', { name: '知道了' }).click()
@@ -127,6 +129,17 @@ test('deleting explains started or busy agents and removes stopped ones with the
   await expect(agentList(page).getByRole('button', { name: /分镜设计/ })).toHaveAttribute('aria-pressed', 'true')
   await expect(sessionList(page)).toContainText('还没有会话')
   expect(fake.sessions).toHaveLength(0)
+
+  // When the agent a confirmation was opened for is deleted elsewhere, the confirmation closes
+  // instead of applying to whichever agent is selected next.
+  fake.addAgent('对白校对')
+  await expect(agentList(page).getByRole('button', { name: /对白校对/ })).toBeVisible()
+  dialog = await attempt('删除 Agent')
+  await expect(dialog).toContainText('删除「分镜设计」')
+  fake.agents = fake.agents.filter(item => item.name !== '分镜设计')
+  await expect(agentList(page).getByRole('button', { name: /对白校对/ })).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog).toBeHidden()
+  expect(fake.agents.map(item => item.name)).toEqual(['对白校对'])
 })
 
 test('a shared skill lists its agents, updates once and is deletable after the last unmount', async ({ page }) => {
@@ -337,12 +350,30 @@ test('service outages are reported and stale edits keep the typed changes', asyn
   await header(page).getByRole('button', { name: '编辑' }).click()
   const dialog = page.getByRole('dialog', { name: '编辑 Agent' })
   await dialog.getByLabel('名称').fill('短剧主笔')
-  writer.configVersion = 2 // Another member saved first.
+  // Another member saved a different model first.
+  Object.assign(writer, { configVersion: 2, modelId: 'fixture-text-b', modelName: '测试模型 B' })
   await dialog.getByRole('button', { name: '保存' }).click()
-  await expect(dialog.getByRole('alert')).toContainText('配置已在别处更新（当前第 2 版）')
+  await expect(dialog.getByRole('alert')).toContainText('已在别处保存了第 2 版')
   await expect(dialog.getByLabel('名称')).toHaveValue('短剧主笔')
+  await expect(dialog.getByLabel('模型')).toHaveValue('fixture-text-b')
   await dialog.getByRole('button', { name: '保存' }).click()
   await expect(dialog).toBeHidden()
   await expect(header(page).getByRole('heading')).toHaveText('短剧主笔')
-  expect(writer.configVersion).toBe(3)
+  // The retry sent only the name, so the other member's model change survives.
+  expect(writer).toMatchObject({ configVersion: 3, name: '短剧主笔', modelId: 'fixture-text-b' })
+})
+
+test('new turns keep arriving while an old turn stays open across many pages', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.pageSize = 2
+  const writer = fake.addAgent('短剧编剧', { status: 'started' })
+  fake.request(writer.id, '一直处理中的请求', '长会话')
+  await openAgents(page, fake)
+  await expect(turn(page, 1)).toContainText('处理中')
+  // More newer turns than one poll follows (five pages of two).
+  for (let index = 2; index <= 14; index++) {
+    fake.finish(fake.request(writer.id, `请求 ${index}`, '长会话').id, { reply: `回复 ${index}` })
+  }
+  await expect(turn(page, 14)).toContainText('回复 14')
+  await expect(turn(page, 1)).toContainText('处理中')
 })
