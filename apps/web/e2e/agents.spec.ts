@@ -1,0 +1,348 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { expect, type Page, test } from '@playwright/test'
+import { AgentFake } from './agentFake'
+
+// These paths drive the page against an in-memory fake of the public Agent API (see agentFake.ts).
+// They need only the running web dev server; the full-stack path lives in workbench.spec.ts.
+
+const agentList = (page: Page) => page.getByRole('complementary', { name: 'Agent 列表' })
+const sessionList = (page: Page) => page.getByRole('complementary', { name: '会话列表' })
+const header = (page: Page) => page.locator('.agent-context')
+const log = (page: Page) => page.getByRole('log', { name: '会话消息' })
+const turn = (page: Page, number: number) => log(page).getByRole('article', { name: `第 ${number} 轮` })
+const skillList = (page: Page) => page.getByRole('complementary', { name: '技能列表' })
+const skillDetail = (page: Page) => page.getByRole('region', { name: '技能详情' })
+
+async function openAgents(page: Page, fake: AgentFake) {
+  await fake.install(page)
+  await page.goto('/')
+  await page.getByRole('navigation', { name: '工作区' }).getByRole('button', { name: 'Agent 管理' }).click()
+  await expect(page.getByRole('heading', { name: 'Agent 管理' })).toBeVisible()
+}
+
+async function editAgent(page: Page, name: string, change: (dialog: ReturnType<Page['getByRole']>) => Promise<void>) {
+  await agentList(page).getByRole('button', { name: new RegExp(name) }).click()
+  await header(page).getByRole('button', { name: '编辑' }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑 Agent' })
+  await change(dialog)
+  await dialog.getByRole('button', { name: '保存' }).click()
+  await expect(dialog).toBeHidden()
+}
+
+test('create, edit while a request runs, start and stop an agent', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.addSkill('分场结构', '用场号标记场景。', '统一剧本场次格式')
+  fake.addSkill('角色一致性')
+  await openAgents(page, fake)
+  await expect(agentList(page)).toContainText('还没有 Agent')
+
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await create.getByLabel('名称').fill('短剧编剧')
+  await create.getByLabel('模型').selectOption({ label: '测试模型 B' })
+  await create.getByLabel('提示词').fill('为竖屏短剧写节奏明确的剧本。')
+  await create.getByLabel('分场结构').check()
+  await create.getByLabel('角色一致性').check()
+  await create.getByRole('button', { name: '保存' }).click()
+  await expect(create).toBeHidden()
+
+  // The new agent is selected and stopped; reopening the form shows what was saved.
+  const row = agentList(page).getByRole('button', { name: /短剧编剧/ })
+  await expect(row).toHaveAttribute('aria-pressed', 'true')
+  await expect(row).toContainText('已停止')
+  await expect(header(page)).toContainText('测试模型 B')
+  await header(page).getByRole('button', { name: '编辑' }).click()
+  const edit = page.getByRole('dialog', { name: '编辑 Agent' })
+  await expect(edit.getByLabel('名称')).toHaveValue('短剧编剧')
+  await expect(edit.getByLabel('模型')).toHaveValue('fixture-text-b')
+  await expect(edit.getByLabel('提示词')).toHaveValue('为竖屏短剧写节奏明确的剧本。')
+  await expect(edit.getByLabel('分场结构')).toBeChecked()
+  await expect(edit.getByLabel('角色一致性')).toBeChecked()
+  await edit.getByRole('button', { name: '取消' }).click()
+  const agent = fake.agentNamed('短剧编剧')
+  expect(agent.skillIds).toEqual(fake.skills.map(skill => skill.id))
+
+  // Started agents take requests.
+  await header(page).getByRole('button', { name: '启动' }).click()
+  await expect(header(page).getByRole('status')).toHaveText('已启动')
+  const first = fake.request(agent.id, '续写第 2 集开场。', '第 2 集')
+  await expect(sessionList(page).getByRole('button', { name: /第 2 集/ })).toContainText('处理中')
+  await expect(turn(page, 1)).toContainText('处理中')
+
+  // Editing while the request runs keeps the accepted turn going and saves a new version.
+  await editAgent(page, '短剧编剧', async dialog => {
+    await dialog.getByLabel('提示词').fill('改为悬疑基调。')
+    await dialog.getByLabel('角色一致性').uncheck()
+  })
+  expect(agent).toMatchObject({ configVersion: 2, prompt: '改为悬疑基调。', skillIds: [fake.skills[0].id] })
+  await expect(turn(page, 1)).toContainText('处理中')
+  fake.finish(first.id, { reply: '内景 · 林夏家 · 清晨' })
+  await expect(turn(page, 1)).toContainText('内景 · 林夏家 · 清晨')
+
+  // Stopping keeps history readable; the service rejects new requests until restarted.
+  const second = fake.request(agent.id, '把揭晓往后移一拍。', '第 2 集')
+  await header(page).getByRole('button', { name: '停止' }).click()
+  await expect(header(page).getByRole('status')).toHaveText('已停止')
+  expect(() => fake.request(agent.id, '停止后的请求')).toThrow()
+  fake.finish(second.id, { reply: '她先按住外放键。' })
+  await expect(turn(page, 2)).toContainText('她先按住外放键。')
+  await expect(turn(page, 1)).toContainText('内景 · 林夏家 · 清晨')
+  await header(page).getByRole('button', { name: '启动' }).click()
+  await expect(header(page).getByRole('status')).toHaveText('已启动')
+  fake.request(agent.id, '再次启动后的请求', '第 2 集')
+  await expect(turn(page, 3)).toContainText('再次启动后的请求')
+})
+
+test('deleting explains started or busy agents and removes stopped ones with their history', async ({ page }) => {
+  const fake = new AgentFake()
+  const writer = fake.addAgent('短剧编剧', { status: 'started' })
+  fake.addAgent('分镜设计')
+  const pending = fake.request(writer.id, '处理中的请求', '会话一')
+  await openAgents(page, fake)
+
+  const attempt = async (title: string) => {
+    await header(page).getByRole('button', { name: '删除' }).click()
+    const dialog = page.getByRole('dialog', { name: title })
+    await expect(dialog).toBeVisible()
+    return dialog
+  }
+  let dialog = await attempt('暂时无法删除')
+  await expect(dialog).toContainText('当前有请求正在处理')
+  await dialog.getByRole('button', { name: '知道了' }).click()
+
+  fake.finish(pending.id, { reply: '完成' })
+  await expect(sessionList(page)).toContainText('已完成')
+  dialog = await attempt('暂时无法删除')
+  await expect(dialog).toContainText('请先停止这个 Agent')
+  await dialog.getByRole('button', { name: '知道了' }).click()
+
+  await header(page).getByRole('button', { name: '停止' }).click()
+  await expect(header(page).getByRole('status')).toHaveText('已停止')
+  dialog = await attempt('删除 Agent')
+  await expect(dialog).toContainText('删除「短剧编剧」及其全部会话记录')
+  await dialog.getByRole('button', { name: '确认删除' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(agentList(page).getByRole('button', { name: /短剧编剧/ })).toHaveCount(0)
+  await expect(agentList(page).getByRole('button', { name: /分镜设计/ })).toHaveAttribute('aria-pressed', 'true')
+  await expect(sessionList(page)).toContainText('还没有会话')
+  expect(fake.sessions).toHaveLength(0)
+})
+
+test('a shared skill lists its agents, updates once and is deletable after the last unmount', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.addSkill('镜头语言', '根据情绪选择景别。')
+  fake.addAgent('分镜设计')
+  fake.addAgent('分镜复核')
+  await openAgents(page, fake)
+  for (const name of ['分镜设计', '分镜复核']) {
+    await editAgent(page, name, dialog => dialog.getByLabel('镜头语言').check())
+  }
+
+  await page.getByRole('button', { name: '技能库' }).click()
+  await expect(skillDetail(page).getByLabel('已挂载的 Agent')).toHaveText(/分镜设计.*分镜复核/)
+  await expect(skillDetail(page).getByRole('button', { name: '删除' })).toBeDisabled()
+
+  await skillDetail(page).getByRole('button', { name: '编辑' }).click()
+  const edit = page.getByRole('dialog', { name: '编辑技能' })
+  await edit.getByLabel('技能内容').fill('以观众需要看到的内容检验每次切换。')
+  await edit.getByRole('button', { name: '保存' }).click()
+  await expect(skillDetail(page)).toContainText('以观众需要看到的内容检验每次切换。')
+  expect(fake.skills[0].version).toBe(2)
+
+  await page.getByRole('button', { name: '专业 Agent' }).click()
+  for (const name of ['分镜设计', '分镜复核']) {
+    await editAgent(page, name, dialog => dialog.getByLabel('镜头语言').uncheck())
+  }
+  await page.getByRole('button', { name: '技能库' }).click()
+  await expect(skillDetail(page)).toContainText('未挂载')
+  await skillDetail(page).getByRole('button', { name: '删除' }).click()
+  const confirm = page.getByRole('dialog', { name: '删除技能' })
+  await confirm.getByRole('button', { name: '确认删除' }).click()
+  await expect(skillList(page)).toContainText('还没有技能')
+})
+
+test('sessions belong to one agent: unnamed requests split, named requests continue', async ({ page }) => {
+  const fake = new AgentFake()
+  const writer = fake.addAgent('短剧编剧', { status: 'started' })
+  const board = fake.addAgent('分镜设计', { status: 'started' })
+  for (const request of [writer, writer]) fake.finish(fake.request(request.id, '设计开场钩子').id, { reply: '钩子' })
+  fake.finish(fake.request(writer.id, '第一轮请求', '共用会话').id, { reply: '第一轮回复' })
+  fake.finish(fake.request(writer.id, '第二轮请求', '共用会话').id, { reply: '第二轮回复' })
+  fake.finish(fake.request(board.id, '分镜的请求', '共用会话').id, { reply: '分镜的回复' })
+  await openAgents(page, fake)
+
+  const rows = sessionList(page).getByRole('button')
+  await expect(rows).toHaveCount(3)
+  await expect(rows.nth(0)).toContainText('共用会话')
+  await expect(sessionList(page).getByRole('button', { name: /^设计开场钩子 已完成/ })).toHaveCount(1)
+  await expect(sessionList(page).getByRole('button', { name: /^设计开场钩子 \(2\)/ })).toHaveCount(1)
+  await expect(log(page).getByRole('article')).toHaveCount(2)
+  await expect(turn(page, 1)).toContainText('第一轮回复')
+  await expect(turn(page, 2)).toContainText('第二轮回复')
+
+  await agentList(page).getByRole('button', { name: /分镜设计/ }).click()
+  await expect(rows).toHaveCount(1)
+  await expect(log(page).getByRole('article')).toHaveCount(1)
+  await expect(turn(page, 1)).toContainText('分镜的回复')
+})
+
+test('processing status keeps its text when motion is reduced and shows the failure reason', async ({ page }) => {
+  const fake = new AgentFake()
+  const writer = fake.addAgent('短剧编剧', { status: 'started' })
+  const pending = fake.request(writer.id, '改写初遇对白', '对白润色')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await openAgents(page, fake)
+  const marker = sessionList(page).locator('.row-status.processing')
+  const animation = () => marker.evaluate(element => getComputedStyle(element, '::before').animationName)
+  await expect(marker).toHaveText('处理中')
+  expect(await animation()).toBe('orbit')
+
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(marker).toHaveText('处理中')
+  expect(await animation()).toBe('none')
+
+  fake.finish(pending.id, { error: '已达到本次请求的处理时限。' })
+  await expect(sessionList(page).getByRole('button', { name: /对白润色/ })).toContainText('失败')
+  await expect(turn(page, 1)).toContainText('失败')
+  await expect(turn(page, 1)).toContainText('已达到本次请求的处理时限。')
+})
+
+test('the log opens at the latest turn and keeps the reader in place while turns arrive or older pages load', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.pageSize = 10
+  const writer = fake.addAgent('短剧编剧', { status: 'started' })
+  for (let index = 1; index <= 25; index++) {
+    fake.finish(fake.request(writer.id, `第 ${index} 个请求`, '长会话').id, { reply: `回复 ${index}\n${'台词。'.repeat(40)}` })
+  }
+  await openAgents(page, fake)
+  const jump = page.getByRole('button', { name: '定位到最近 ↓' })
+  const distanceToBottom = () => log(page).evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight)
+  const top = (number: number) => turn(page, number).evaluate(element => element.getBoundingClientRect().top)
+
+  await expect(turn(page, 25)).toBeInViewport()
+  expect(await distanceToBottom()).toBeLessThan(2)
+  await expect(jump).toBeHidden()
+  await expect(log(page).getByRole('article')).toHaveCount(10)
+
+  // Reading the oldest loaded turn: an earlier page loads above it without moving it.
+  await turn(page, 16).scrollIntoViewIfNeeded()
+  await log(page).evaluate(element => { element.scrollTop = 0 })
+  await expect(jump).toBeVisible()
+  const before = await top(16)
+  await log(page).getByRole('button', { name: '加载更早的轮次' }).click()
+  await expect(log(page).getByRole('article')).toHaveCount(20)
+  expect(Math.abs(await top(16) - before)).toBeLessThan(2)
+
+  // A new reply does not pull the reader down.
+  fake.finish(fake.request(writer.id, '新的请求', '长会话').id, { reply: '新的回复' })
+  await expect(turn(page, 26)).toBeAttached()
+  expect(Math.abs(await top(16) - before)).toBeLessThan(2)
+
+  // Jumping to the latest pins the log to the bottom for later replies.
+  await jump.click()
+  await expect(jump).toBeHidden()
+  fake.finish(fake.request(writer.id, '再一个请求', '长会话').id, { reply: '再一个回复' })
+  await expect(turn(page, 27)).toBeInViewport()
+  expect(await distanceToBottom()).toBeLessThan(2)
+})
+
+test('switching workspaces restores selections and reading place, shares the theme and pauses hidden polling', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.addAgent('短剧编剧', { status: 'started' })
+  const board = fake.addAgent('分镜设计', { status: 'started' })
+  for (let index = 1; index <= 12; index++) {
+    fake.finish(fake.request(board.id, `镜头 ${index}`, '电话亭').id, { reply: `镜头 ${index} 设计\n${'构图说明。'.repeat(30)}` })
+  }
+  fake.finish(fake.request(board.id, '另一场', '雨夜街道').id, { reply: '远景' })
+  fake.addSkill('分场结构')
+  fake.addSkill('镜头语言')
+  await openAgents(page, fake)
+
+  await agentList(page).getByRole('button', { name: /分镜设计/ }).click()
+  await sessionList(page).getByRole('button', { name: /电话亭/ }).click()
+  await expect(turn(page, 12)).toBeInViewport()
+  await turn(page, 5).evaluate(element => element.scrollIntoView({ block: 'start' }))
+  const place = await log(page).evaluate(element => element.scrollTop)
+  const workspaces = page.getByRole('navigation', { name: '工作区' })
+
+  // Leave from the agents tab and come back to the same agent, session and place.
+  await workspaces.getByRole('button', { name: '项目' }).click()
+  await expect(page.getByRole('complementary', { name: '项目' })).toBeVisible()
+  await page.getByRole('button', { name: '切换深色主题' }).click()
+  let agentCalls = 0
+  page.on('request', request => {
+    if (/\/api\/v1\/(agents|skills)/.test(request.url())) agentCalls++
+  })
+  await page.waitForTimeout(4500)
+  expect(agentCalls).toBe(0)
+  await workspaces.getByRole('button', { name: 'Agent 管理' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await expect(agentList(page).getByRole('button', { name: /分镜设计/ })).toHaveAttribute('aria-pressed', 'true')
+  await expect(sessionList(page).getByRole('button', { name: /电话亭/ })).toHaveAttribute('aria-pressed', 'true')
+  expect(Math.abs(await log(page).evaluate(element => element.scrollTop) - place)).toBeLessThan(2)
+
+  // Switching sessions and back keeps each place too.
+  await sessionList(page).getByRole('button', { name: /雨夜街道/ }).click()
+  await expect(turn(page, 1)).toContainText('远景')
+  await sessionList(page).getByRole('button', { name: /电话亭/ }).click()
+  await expect(turn(page, 12)).toBeAttached()
+  expect(Math.abs(await log(page).evaluate(element => element.scrollTop) - place)).toBeLessThan(2)
+
+  // The skills tab and its selection are restored as well.
+  await page.getByRole('button', { name: '技能库' }).click()
+  await skillList(page).getByRole('button', { name: /镜头语言/ }).click()
+  await workspaces.getByRole('button', { name: '项目' }).click()
+  await workspaces.getByRole('button', { name: 'Agent 管理' }).click()
+  await expect(page.getByRole('button', { name: '技能库' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(skillList(page).getByRole('button', { name: /镜头语言/ })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: '专业 Agent' }).click()
+  expect(Math.abs(await log(page).evaluate(element => element.scrollTop) - place)).toBeLessThan(2)
+})
+
+test('the project view keeps its selected project and task tree while Agent management is open', async ({ page }) => {
+  const examples = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../contracts/public-v1.examples.json'), 'utf8'))
+  const fake = new AgentFake()
+  await fake.install(page)
+  // Routes added later win, so these published samples replace the fake's empty project list.
+  await page.route(/\/api\/v1\/projects(\?.*)?$/, route => route.fulfill({ json: examples.projectList }))
+  await page.route(/\/api\/v1\/projects\/[^/]+(\?.*)?$/, route => route.fulfill({ json: examples.projectDetail }))
+  await page.route(/\/task-tree/, route => route.fulfill({ json: examples.taskTree }))
+  await page.route(/\/tasks\//, route => route.fulfill({ json: examples.taskDetail }))
+  await page.route(/\/episodes(\?.*)?$/, route => route.fulfill({ json: examples.episodeList }))
+  await page.route(/\/assets(\?.*)?$/, route => route.fulfill({ json: examples.assetList }))
+  await page.route(/\/deliveries/, route => route.fulfill({ json: examples.deliveries }))
+  await page.goto('/')
+  const root = page.getByLabel('任务画布').getByRole('group', { name: /^短剧制作，/ })
+  await expect(root).toBeVisible()
+  await expect(page.locator('.project-item[aria-pressed="true"]')).toContainText('Night Service')
+
+  const workspaces = page.getByRole('navigation', { name: '工作区' })
+  await workspaces.getByRole('button', { name: 'Agent 管理' }).click()
+  await expect(page.getByRole('complementary', { name: '项目' })).toBeHidden()
+  await workspaces.getByRole('button', { name: '项目' }).click()
+  await expect(page.locator('.project-item[aria-pressed="true"]')).toContainText('Night Service')
+  await expect(root).toBeInViewport()
+})
+
+test('service outages are reported and stale edits keep the typed changes', async ({ page }) => {
+  const fake = new AgentFake()
+  const writer = fake.addAgent('短剧编剧')
+  fake.outage = 503
+  await openAgents(page, fake)
+  await expect(agentList(page).getByRole('alert')).toContainText('Agent 服务暂不可用')
+  fake.outage = null
+  await expect(agentList(page).getByRole('button', { name: /短剧编剧/ })).toBeVisible()
+
+  await header(page).getByRole('button', { name: '编辑' }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑 Agent' })
+  await dialog.getByLabel('名称').fill('短剧主笔')
+  writer.configVersion = 2 // Another member saved first.
+  await dialog.getByRole('button', { name: '保存' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('配置已在别处更新（当前第 2 版）')
+  await expect(dialog.getByLabel('名称')).toHaveValue('短剧主笔')
+  await dialog.getByRole('button', { name: '保存' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(header(page).getByRole('heading')).toHaveText('短剧主笔')
+  expect(writer.configVersion).toBe(3)
+})
