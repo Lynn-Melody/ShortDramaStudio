@@ -2,9 +2,10 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { ReactFlowProvider } from '@xyflow/react'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { afterLogout, afterSwitch } from './actions'
+import { AgentWorkspace } from './agents/AgentWorkspace'
 import { AssetLibrary } from './AssetLibrary'
 import { api, ApiError, type ProjectDetail, type ProjectSummary, rememberCsrf, type Session } from './api'
-import { usePollInterval } from './hooks'
+import { usePollInterval, ViewVisible } from './hooks'
 import { percent, PROJECT_STATUS, projectControl, projectNotes, storedTheme, type Theme, THEME_KEY } from './model'
 import { TaskTree } from './TaskTree'
 
@@ -12,6 +13,7 @@ export function App() {
   const client = useQueryClient()
   const session = useQuery({ queryKey: ['session'], queryFn: api.session, retry: false })
   const [theme, setTheme] = useState<Theme>(() => storedTheme(globalThis.localStorage))
+  const [view, setView] = useState<View>('projects')
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -38,6 +40,12 @@ export function App() {
           <strong>片场</strong>
           <span className="brand-note">AI 短剧工作室</span>
         </div>
+        {session.data?.authenticated && (
+          <nav className="studio-nav" aria-label="工作区">
+            <button type="button" aria-pressed={view === 'projects'} onClick={() => setView('projects')}>项目</button>
+            <button type="button" aria-pressed={view === 'agents'} onClick={() => setView('agents')}>Agent 管理</button>
+          </nav>
+        )}
         <div className="header-actions">
           {session.data?.authenticated && <span className="workspace"><span className="signal" />{session.data.username}</span>}
           <button type="button" aria-label={theme === 'dark' ? '切换明亮主题' : '切换深色主题'}
@@ -52,6 +60,7 @@ export function App() {
               const anonymous = await api.session().catch(() => null)
               if (anonymous) rememberCsrf(anonymous)
               await afterLogout(client, anonymous)
+              setView('projects')
             }}>退出</button>
           )}
         </div>
@@ -59,7 +68,25 @@ export function App() {
       {session.isPending && <p className="splash" role="status">正在连接 API</p>}
       {session.isError && <p className="splash" role="alert">API 暂不可用</p>}
       {session.data && !session.data.authenticated && <Login onSignedIn={signedIn} />}
-      {session.data?.authenticated && <Workbench />}
+      {session.data?.authenticated && <Workspaces view={view} />}
+    </>
+  )
+}
+
+type View = 'projects' | 'agents'
+
+/** Both workspaces stay mounted once opened so each keeps its selections and place; hidden ones stop polling. */
+function Workspaces({ view }: { view: View }) {
+  const [agentsOpened, setAgentsOpened] = useState(view === 'agents')
+  useEffect(() => {
+    if (view === 'agents') setAgentsOpened(true)
+  }, [view])
+  return (
+    <>
+      <ViewVisible.Provider value={view === 'projects'}>
+        <Workbench hidden={view !== 'projects'} />
+      </ViewVisible.Provider>
+      {(agentsOpened || view === 'agents') && <AgentWorkspace visible={view === 'agents'} />}
     </>
   )
 }
@@ -88,7 +115,7 @@ function Login({ onSignedIn }: { onSignedIn: (session: Session) => void }) {
   )
 }
 
-function Workbench() {
+function Workbench({ hidden }: { hidden: boolean }) {
   const client = useQueryClient()
   const interval = usePollInterval()
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -121,7 +148,7 @@ function Workbench() {
   }
 
   return (
-    <main className="layout">
+    <main className="layout" hidden={hidden}>
       <aside className="projects pane" aria-label="项目">
         <div className="pane-heading">
           <h2>项目列表</h2>
