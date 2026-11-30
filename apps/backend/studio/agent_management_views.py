@@ -12,8 +12,8 @@ from contracts.production_v1 import validated
 from .workbench_views import CSRF, NO_STORE, WorkbenchView
 
 
-READ_ERRORS = {403: v1.Error, 404: v1.Error, 503: v1.Error}
-WRITE_ERRORS = {400: v1.FieldErrors, 409: v1.Error, **READ_ERRORS}
+READ_ERRORS = {403: agent.AgentManagementError, 404: agent.AgentManagementError, 503: agent.AgentManagementError}
+WRITE_ERRORS = {400: v1.FieldErrors, 409: agent.AgentManagementError, **READ_ERRORS}
 
 
 class AgentManagementView(WorkbenchView):
@@ -69,7 +69,7 @@ class AgentView(AgentManagementView):
     def patch(self, request, agentId):
         return self.write_resource(request, f"agents/{agentId}", agent.AgentUpdate)
 
-    @extend_schema(operation_id="agent_delete", parameters=CSRF, responses={204: None, 409: v1.Error, **READ_ERRORS})
+    @extend_schema(operation_id="agent_delete", parameters=CSRF, responses={204: None, 409: agent.AgentManagementError, **READ_ERRORS})
     def delete(self, request, agentId):
         return self.forward("DELETE", f"agents/{agentId}", success=204)
 
@@ -116,7 +116,7 @@ class SkillView(AgentManagementView):
     def patch(self, request, skillId):
         return self.write_resource(request, f"skills/{skillId}", agent.SkillUpdate)
 
-    @extend_schema(operation_id="skill_delete", parameters=CSRF, responses={204: None, 409: v1.Error, **READ_ERRORS})
+    @extend_schema(operation_id="skill_delete", parameters=CSRF, responses={204: None, 409: agent.AgentManagementError, **READ_ERRORS})
     def delete(self, request, skillId):
         return self.forward("DELETE", f"skills/{skillId}", success=204)
 

@@ -21,19 +21,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
   /api/v1/agents:
     get:
@@ -74,19 +74,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
     post:
       operationId: agents_create
@@ -124,25 +124,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '403':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
   /api/v1/agents/{agentId}:
     get:
@@ -169,19 +169,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
     patch:
       operationId: agent_update
@@ -224,25 +224,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '403':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
     delete:
       operationId: agent_delete
@@ -270,25 +270,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '403':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
   /api/v1/agents/{agentId}/sessions:
     get:
@@ -335,19 +335,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
   /api/v1/agents/{agentId}/sessions/{sessionId}/turns:
     get:
@@ -414,19 +414,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
   /api/v1/agents/{agentId}/start:
     post:
@@ -459,19 +459,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
   /api/v1/agents/{agentId}/stop:
     post:
@@ -504,19 +504,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
   /api/v1/health:
     get:
@@ -1506,19 +1506,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
     post:
       operationId: skills_create
@@ -1556,25 +1556,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '403':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
   /api/v1/skills/{skillId}:
     get:
@@ -1601,19 +1601,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
     patch:
       operationId: skill_update
@@ -1656,25 +1656,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '403':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
     delete:
       operationId: skill_delete
@@ -1702,25 +1702,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '403':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '404':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
         '503':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/AgentManagementError'
           description: ''
 components:
   schemas:
@@ -1812,6 +1812,15 @@ components:
       required:
       - items
       - nextCursor
+    AgentManagementError:
+      type: object
+      properties:
+        detail:
+          type: string
+        code:
+          type: string
+      required:
+      - detail
     AgentModel:
       type: object
       properties:

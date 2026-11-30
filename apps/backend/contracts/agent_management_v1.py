@@ -2,6 +2,7 @@
 
 from rest_framework import serializers as s
 
+from .production_v1 import Object, Text
 from .public_v1 import ListQuery
 
 
@@ -36,7 +37,7 @@ class SkillSummary(s.Serializer):
 
 
 class AgentDetail(AgentSummary):
-    prompt = s.CharField(max_length=50000, allow_blank=True)
+    prompt = Text(max_length=50000, allow_blank=True, trim_whitespace=False)
     skills = SkillSummary(many=True)
 
 
@@ -45,23 +46,23 @@ class AgentList(s.Serializer):
     nextCursor = s.CharField(allow_null=True)
 
 
-class AgentCreate(s.Serializer):
+class AgentCreate(Object):
     name = s.CharField(max_length=200)
     modelId = s.CharField(max_length=100)
-    prompt = s.CharField(max_length=50000, allow_blank=True)
+    prompt = Text(max_length=50000, allow_blank=True, trim_whitespace=False)
     skillIds = s.ListField(child=s.UUIDField(), max_length=50, required=False)
 
 
-class AgentUpdate(s.Serializer):
+class AgentUpdate(Object):
     configVersion = s.IntegerField(min_value=1)
     name = s.CharField(max_length=200, required=False)
     modelId = s.CharField(max_length=100, required=False)
-    prompt = s.CharField(max_length=50000, allow_blank=True, required=False)
+    prompt = Text(max_length=50000, allow_blank=True, trim_whitespace=False, required=False)
     skillIds = s.ListField(child=s.UUIDField(), max_length=50, required=False)
 
 
 class SkillDetail(SkillSummary):
-    content = s.CharField(max_length=50000)
+    content = Text(max_length=50000, trim_whitespace=False)
     agents = AgentSummary(many=True)
 
 
@@ -70,17 +71,17 @@ class SkillList(s.Serializer):
     nextCursor = s.CharField(allow_null=True)
 
 
-class SkillCreate(s.Serializer):
+class SkillCreate(Object):
     name = s.CharField(max_length=200)
     description = s.CharField(max_length=2000, allow_blank=True, required=False)
-    content = s.CharField(max_length=50000)
+    content = Text(max_length=50000, trim_whitespace=False)
 
 
-class SkillUpdate(s.Serializer):
+class SkillUpdate(Object):
     version = s.IntegerField(min_value=1)
     name = s.CharField(max_length=200, required=False)
     description = s.CharField(max_length=2000, allow_blank=True, required=False)
-    content = s.CharField(max_length=50000, required=False)
+    content = Text(max_length=50000, trim_whitespace=False, required=False)
 
 
 class AgentSession(s.Serializer):
@@ -106,6 +107,11 @@ class AgentTurnQuery(ListQuery):
         if sum(key in attrs for key in ("cursor", "afterTurn", "fromTurn")) > 1:
             raise s.ValidationError("Use one of cursor, afterTurn or fromTurn.")
         return attrs
+
+
+class AgentManagementError(s.Serializer):
+    detail = s.CharField()
+    code = s.CharField(required=False)
 
 
 class AgentTurnError(s.Serializer):

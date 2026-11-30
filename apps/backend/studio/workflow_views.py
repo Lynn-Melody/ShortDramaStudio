@@ -1,14 +1,14 @@
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from contracts import workflow_v1 as v1
-from contracts.production_v1 import Identifier, validated
+from contracts.production_v1 import validated
 from media.uploads import authorize_upload
 from media.workflow_outputs import prepare_workflow_outputs
 from scheduler.models import Execution
@@ -16,7 +16,7 @@ from scheduler.service import PROVIDER_CHECK, StateConflict
 from scheduler.tasks import Completed, Failed
 from scheduler.worker import configured_scheduler
 
-from .workflow_auth import WorkflowServiceAuthentication, WorkflowVerifierAuthentication
+from .workflow_auth import ProviderJobAuthentication, WorkflowServiceAuthentication, WorkflowVerifierAuthentication
 
 
 class WorkflowConflict(APIException):
@@ -108,10 +108,17 @@ class SubmitWorkflowResult(WorkflowView):
 
 
 class RegisterProviderJob(WorkflowView):
-    @extend_schema(request=v1.ProviderJobRegistration, responses={204: None, 409: v1.WorkflowError, **ERRORS})
+    authentication_classes = [ProviderJobAuthentication]
+
+    @extend_schema(
+        auth=[{"workflowService": []}, {"platformAgent": []}],
+        request=v1.ProviderJobRegistration, responses={204: None, 403: v1.WorkflowError, 409: v1.WorkflowError, **ERRORS},
+    )
     def put(self, request, executionId, stepKey):
         data = validated(v1.ProviderJobRegistration, request.data)
         execution = self.execution(executionId, data)
+        if stepKey.startswith("agent:") != (request.auth == "agent"):
+            raise PermissionDenied("Step key belongs to a different service identity.")
         # The URL converter limits characters and length to the wire identifier grammar.
         try:
             configured_scheduler().register_provider_job(execution.id, stepKey, data["provider"], data["jobId"])

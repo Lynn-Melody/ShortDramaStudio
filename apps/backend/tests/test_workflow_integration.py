@@ -299,3 +299,38 @@ def test_slow_response_headers_cannot_extend_dispatch_deadline(settings):
             stop.set()
             server.shutdown()
             thread.join()
+
+
+def test_agent_execution_credentials_and_late_job_registration(pending, clients, settings):
+    _, execution, scheduler = pending
+    workflow, verifier = clients
+    settings.AGENT_PLATFORM_TOKEN = "agent-platform-token"
+    agent = APIClient(HTTP_AUTHORIZATION="Bearer agent-platform-token")
+    context = endpoint(execution, "agent-context")
+    assert agent.get(context, scope(execution)).status_code == 404
+    assert agent.post(endpoint(execution, "accept"), identity(execution), format="json").status_code == 401
+    assert workflow.post(endpoint(execution, "accept"), identity(execution), format="json").status_code == 200
+    assert workflow.get(context, scope(execution)).status_code == 401
+    assert verifier.get(context, scope(execution)).status_code == 401
+    assert agent.get(context, {**scope(execution), "projectId": str(uuid4())}).status_code == 404
+    context_response = agent.get(context, scope(execution)).json()
+    assert context_response["active"] and context_response["fixedInput"] == EXAMPLES["series_plan"]["input"]
+    assert context_response["inputRefs"] == []
+    assert agent.post(endpoint(execution, "agent-input-reads"), {
+        **identity(execution), "versionId": str(uuid4()),
+    }, format="json").status_code == 404
+    assert agent.post(endpoint(execution, "result"), identity(execution), format="json").status_code == 401
+    assert agent.get(endpoint(execution, "provider-check"), scope(execution)).status_code == 401
+    registration = {**identity(execution), "provider": "fixed", "jobId": "job-1"}
+    assert agent.put(endpoint(execution, "provider-jobs/workflow-key"), registration, format="json").status_code == 403
+    url = endpoint(execution, "provider-jobs/agent:123")
+    assert workflow.put(url, registration, format="json").status_code == 403
+    execution.deadline_at = timezone.now() - timedelta(seconds=1)
+    execution.save(update_fields=["deadline_at"])
+    scheduler.reap_one()
+    assert not agent.get(context, scope(execution)).json()["active"]
+    assert agent.put(url, registration, format="json").status_code == 204
+    assert agent.put(url, registration, format="json").status_code == 204
+    assert verifier.get(endpoint(execution, "provider-check"), scope(execution)).json()["jobs"] == [
+        {"stepKey": "agent:123", "provider": "fixed", "jobId": "job-1"},
+    ]

@@ -86,6 +86,10 @@ jobs:
             python apps/backend/manage.py check
             python apps/backend/manage.py makemigrations --check --dry-run
             pytest
+            AGENT_DB_HOST=127.0.0.1 AGENT_DB_USER=studio AGENT_DB_PASSWORD=studio-local AGENT_DB_NAME=studio \
+              python apps/agents/manage.py makemigrations --check --dry-run
+            AGENT_DB_HOST=127.0.0.1 AGENT_DB_USER=studio AGENT_DB_PASSWORD=studio-local AGENT_DB_NAME=studio \
+              pytest -c apps/agents/pytest.ini apps/agents/tests
           '
       - name: Prepare pnpm cache
         id: pnpm

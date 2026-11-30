@@ -8,6 +8,7 @@ dependencies = [
     "djangorestframework>=3.16,<4",
     "drf-spectacular>=0.29,<1",
     "httpx>=0.28,<1",
+    "jsonschema>=4.26,<5",
     "psycopg[binary]>=3.3,<4",
 ]
 

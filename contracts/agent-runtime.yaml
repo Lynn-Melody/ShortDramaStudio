@@ -1,0 +1,623 @@
+openapi: 3.1.0
+info:
+  title: Short Drama Studio Agent Service
+  version: 1.0.0
+paths:
+  /internal/v1/agent-executions/{executionId}:
+    get:
+      operationId: agent_execution_read
+      parameters:
+      - in: path
+        name: executionId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - in: query
+        name: projectId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - in: query
+        name: schemaVersion
+        schema:
+          enum:
+          - '1'
+          type: string
+          minLength: 1
+        description: '* `1` - 1'
+        required: true
+      - in: query
+        name: taskId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - agent-executions
+      security:
+      - agentVerifier: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentExecutionEvidence'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+    post:
+      operationId: agent_execution_freeze
+      parameters:
+      - in: path
+        name: executionId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - agent-executions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecutionIdentityRequest'
+        required: true
+      security:
+      - agentVerifier: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentExecutionEvidence'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+  /internal/v1/agent-executions/{executionId}/attempts/{attemptId}/resolve:
+    post:
+      operationId: agent_attempt_resolve
+      parameters:
+      - in: path
+        name: attemptId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - in: path
+        name: executionId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - agent-executions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentAttemptResolutionRequest'
+        required: true
+      security:
+      - agentVerifier: []
+      responses:
+        '204':
+          description: No response body
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+  /internal/v1/agent-runs:
+    post:
+      operationId: agent_run_create
+      tags:
+      - agent-runs
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentRunRequestRequest'
+        required: true
+      security:
+      - agentRunCaller: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRun'
+          description: ''
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRun'
+          description: ''
+        '410':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+  /internal/v1/agent-runs/{runId}:
+    get:
+      operationId: agent_run_read
+      parameters:
+      - in: query
+        name: projectId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - in: path
+        name: runId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - in: query
+        name: schemaVersion
+        schema:
+          enum:
+          - '1'
+          type: string
+          minLength: 1
+        description: '* `1` - 1'
+        required: true
+      - in: query
+        name: taskId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - agent-runs
+      security:
+      - agentRunCaller: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRun'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentRunProblem'
+          description: ''
+components:
+  schemas:
+    AgentAttemptResolutionRequest:
+      type: object
+      properties:
+        projectId:
+          type: string
+          format: uuid
+        taskId:
+          type: string
+          format: uuid
+        schemaVersion:
+          $ref: '#/components/schemas/SchemaVersionEnum'
+        executionId:
+          type: string
+          format: uuid
+        evidence:
+          $ref: '#/components/schemas/EvidenceEnum'
+        jobId:
+          type: string
+          minLength: 1
+          maxLength: 200
+      required:
+      - evidence
+      - executionId
+      - projectId
+      - schemaVersion
+      - taskId
+    AgentExecutionEvidence:
+      type: object
+      properties:
+        frozen:
+          type: boolean
+        requestsSettled:
+          type: boolean
+        runs:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentRun'
+        attempts:
+          type: array
+          items:
+            $ref: '#/components/schemas/AttemptEvidence'
+      required:
+      - attempts
+      - frozen
+      - requestsSettled
+      - runs
+    AgentRun:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        agentId:
+          type: string
+          format: uuid
+        sessionId:
+          type: string
+          format: uuid
+        turnId:
+          type: string
+          format: uuid
+        turnNo:
+          type: integer
+        status:
+          $ref: '#/components/schemas/AgentRunStatusEnum'
+        deadlineAt:
+          type: string
+          format: date-time
+        result:
+          oneOf:
+          - $ref: '#/components/schemas/RunResult'
+          - type: 'null'
+        error:
+          oneOf:
+          - $ref: '#/components/schemas/AgentTurnError'
+          - type: 'null'
+      required:
+      - agentId
+      - deadlineAt
+      - error
+      - id
+      - result
+      - sessionId
+      - status
+      - turnId
+      - turnNo
+    AgentRunProblem:
+      type: object
+      properties:
+        code:
+          type: string
+        detail:
+          type: string
+      required:
+      - detail
+    AgentRunRequestRequest:
+      type: object
+      properties:
+        projectId:
+          type: string
+          format: uuid
+        taskId:
+          type: string
+          format: uuid
+        schemaVersion:
+          $ref: '#/components/schemas/SchemaVersionEnum'
+        executionId:
+          type: string
+          format: uuid
+        deadlineAt:
+          type: string
+          format: date-time
+        stepKey:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$
+        stepVersion:
+          type: string
+          minLength: 1
+          default: '1'
+          maxLength: 100
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$
+        agentId:
+          type: string
+          format: uuid
+        role:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$
+        sessionName:
+          type: string
+          minLength: 1
+          maxLength: 200
+        prompt:
+          type: string
+          minLength: 1
+          maxLength: 50000
+        inputRefs:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssetRefRequest'
+        preserveTurns:
+          type: array
+          items:
+            type: integer
+            maximum: 2147483647
+            minimum: 1
+          maxItems: 50
+      required:
+      - agentId
+      - deadlineAt
+      - executionId
+      - projectId
+      - prompt
+      - role
+      - schemaVersion
+      - stepKey
+      - taskId
+    AgentRunStatusEnum:
+      enum:
+      - queued
+      - running
+      - reconciling
+      - succeeded
+      - failed
+      - expired
+      type: string
+      description: |-
+        * `queued` - queued
+        * `running` - running
+        * `reconciling` - reconciling
+        * `succeeded` - succeeded
+        * `failed` - failed
+        * `expired` - expired
+    AgentTurnError:
+      type: object
+      properties:
+        code:
+          type: string
+        detail:
+          type: string
+      required:
+      - code
+      - detail
+    AssetRefRequest:
+      type: object
+      properties:
+        assetKey:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$
+        kind:
+          $ref: '#/components/schemas/KindEnum'
+        versionId:
+          type: string
+          format: uuid
+      required:
+      - assetKey
+      - kind
+      - versionId
+    AttemptEvidence:
+      type: object
+      properties:
+        attemptId:
+          type: string
+          format: uuid
+        runId:
+          type: string
+          format: uuid
+        phase:
+          type: string
+        provider:
+          type: string
+        stepKey:
+          type: string
+        state:
+          type: string
+        jobId:
+          type: string
+        registered:
+          type: boolean
+        registrationError:
+          type: string
+        conflictingJobIds:
+          type: array
+          items:
+            type: string
+        liveLease:
+          type: boolean
+      required:
+      - attemptId
+      - conflictingJobIds
+      - jobId
+      - liveLease
+      - phase
+      - provider
+      - registered
+      - registrationError
+      - runId
+      - state
+      - stepKey
+    EvidenceEnum:
+      enum:
+      - no_job
+      - job_inactive
+      type: string
+      description: |-
+        * `no_job` - no_job
+        * `job_inactive` - job_inactive
+    ExecutionIdentityRequest:
+      type: object
+      properties:
+        projectId:
+          type: string
+          format: uuid
+        taskId:
+          type: string
+          format: uuid
+        schemaVersion:
+          $ref: '#/components/schemas/SchemaVersionEnum'
+        executionId:
+          type: string
+          format: uuid
+      required:
+      - executionId
+      - projectId
+      - schemaVersion
+      - taskId
+    KindEnum:
+      enum:
+      - character
+      - scene
+      - prop
+      - image
+      - audio
+      - video
+      - subtitles
+      - timeline
+      type: string
+      description: |-
+        * `character` - character
+        * `scene` - scene
+        * `prop` - prop
+        * `image` - image
+        * `audio` - audio
+        * `video` - video
+        * `subtitles` - subtitles
+        * `timeline` - timeline
+    RunResult:
+      type: object
+      properties:
+        schemaVersion:
+          type: string
+        data:
+          type: object
+          additionalProperties: {}
+      required:
+      - data
+      - schemaVersion
+    SchemaVersionEnum:
+      enum:
+      - '1'
+      type: string
+      description: '* `1` - 1'
+  securitySchemes:
+    agentRunCaller:
+      type: http
+      scheme: bearer
+    agentVerifier:
+      type: http
+      scheme: bearer

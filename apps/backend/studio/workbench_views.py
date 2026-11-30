@@ -1,16 +1,14 @@
 """Public workbench API. Only Django sessions authenticate here; service tokens are not accepted."""
 
-from contextlib import contextmanager
 from functools import wraps
 
 from django.contrib.auth import authenticate, login, logout
-from django.db import connection, transaction
 from django.http import Http404
 from django.middleware.csrf import get_token
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.authentication import SessionAuthentication
-from rest_framework.exceptions import APIException, ParseError, ValidationError
+from rest_framework.exceptions import APIException, ValidationError
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -23,6 +21,9 @@ from media.models import AssetItem, AssetVersion
 from production import workbench
 from production.models import Episode, Project
 from scheduler.models import Task
+
+
+from .api_helpers import FieldErrorBodies, consistent_read
 
 
 class Conflict(APIException):
@@ -41,17 +42,6 @@ CSRF = [OpenApiParameter(
     "X-CSRFToken", OpenApiTypes.STR, OpenApiParameter.HEADER, required=True,
     description="csrfToken from GET /api/v1/session.",
 )]
-
-
-@contextmanager
-def consistent_read():
-    """Serve every query of one response from a single PostgreSQL snapshot."""
-    nested = connection.in_atomic_block
-    with transaction.atomic():
-        if not nested:
-            with connection.cursor() as cursor:
-                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        yield
 
 
 def scoped(method):
@@ -73,30 +63,6 @@ def read(method):
         with consistent_read():
             return method(*args, **kwargs)
     return scoped(wrapper)
-
-
-def _messages(value):
-    if isinstance(value, dict):
-        return [message for item in value.values() for message in _messages(item)]
-    if isinstance(value, list):
-        return [message for item in value for message in _messages(item)]
-    return [str(value)]
-
-
-def field_errors(exc):
-    """Normalize parse and validation errors to {field: [message, ...]}."""
-    if isinstance(exc, ParseError):
-        return ValidationError({"non_field_errors": [str(exc.detail)]})
-    detail = exc.detail if isinstance(exc.detail, dict) else {"non_field_errors": exc.detail}
-    return ValidationError({str(key): _messages(value) for key, value in detail.items()})
-
-
-# Every public 400 uses the published FieldErrors shape, including malformed JSON and unknown fields.
-class FieldErrorBodies:
-    def handle_exception(self, exc):
-        if isinstance(exc, (ParseError, ValidationError)):
-            exc = field_errors(exc)
-        return super().handle_exception(exc)
 
 
 class WorkbenchView(FieldErrorBodies, APIView):
