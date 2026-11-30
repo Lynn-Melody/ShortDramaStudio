@@ -79,6 +79,9 @@ SPECTACULAR_SETTINGS = {
         "ExecutionStateEnum": "contracts.public_v1.EXECUTION_STATES",
         "ProjectStatusEnum": "contracts.public_v1.PROJECT_STATUSES",
         "AssetKindFilterEnum": "contracts.public_v1.KIND_FILTERS",
+        "AgentStatusEnum": "contracts.agent_management_v1.AGENT_STATES",
+        "AgentRunStatusEnum": "contracts.agent_management_v1.RUN_STATES",
+        "AgentSessionStatusEnum": "contracts.agent_management_v1.SESSION_STATES",
         "DocumentKindEnum": "contracts.public_v1.DOCUMENT_KINDS",
     },
 }
@@ -120,3 +123,6 @@ SCHEDULER_TASK_CLASSES = (
     "production.leaves.ShotSound",
     "production.leaves.EpisodeEdit",
 )
+
+AGENT_SERVICE_URL = os.getenv("STUDIO_AGENT_SERVICE_URL", "")
+AGENT_MANAGEMENT_TOKEN = os.getenv("STUDIO_AGENT_MANAGEMENT_TOKEN", "")

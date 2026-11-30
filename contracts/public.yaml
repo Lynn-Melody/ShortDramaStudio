@@ -3,6 +3,521 @@ info:
   title: Short Drama Studio API
   version: 1.0.0
 paths:
+  /api/v1/agent-models:
+    get:
+      operationId: agent_models_list
+      tags:
+      - agent-models
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentModelList'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+  /api/v1/agents:
+    get:
+      operationId: agents_list
+      parameters:
+      - in: query
+        name: cursor
+        schema:
+          type: string
+          maxLength: 1000
+          minLength: 1
+        description: nextCursor from the previous page.
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      tags:
+      - agents
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentList'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+    post:
+      operationId: agents_create
+      parameters:
+      - in: header
+        name: X-CSRFToken
+        schema:
+          type: string
+        description: csrfToken from GET /api/v1/session.
+        required: true
+      tags:
+      - agents
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentCreate'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentDetail'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+  /api/v1/agents/{agentId}:
+    get:
+      operationId: agent_read
+      parameters:
+      - in: path
+        name: agentId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - agents
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentDetail'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+    patch:
+      operationId: agent_update
+      parameters:
+      - in: header
+        name: X-CSRFToken
+        schema:
+          type: string
+        description: csrfToken from GET /api/v1/session.
+        required: true
+      - in: path
+        name: agentId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - agents
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedAgentUpdate'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentDetail'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+    delete:
+      operationId: agent_delete
+      parameters:
+      - in: header
+        name: X-CSRFToken
+        schema:
+          type: string
+        description: csrfToken from GET /api/v1/session.
+        required: true
+      - in: path
+        name: agentId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - agents
+      security:
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+  /api/v1/agents/{agentId}/sessions:
+    get:
+      operationId: agent_sessions_list
+      parameters:
+      - in: path
+        name: agentId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - in: query
+        name: cursor
+        schema:
+          type: string
+          maxLength: 1000
+          minLength: 1
+        description: nextCursor from the previous page.
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      tags:
+      - agents
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentSessionList'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+  /api/v1/agents/{agentId}/sessions/{sessionId}/turns:
+    get:
+      operationId: agent_turns_list
+      parameters:
+      - in: query
+        name: afterTurn
+        schema:
+          type: integer
+          maximum: 2147483647
+          minimum: 0
+        description: Load turns after this number in ascending order.
+      - in: path
+        name: agentId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - in: query
+        name: cursor
+        schema:
+          type: string
+          maxLength: 1024
+          minLength: 1
+        description: Load turns older than this page.
+      - in: query
+        name: fromTurn
+        schema:
+          type: integer
+          maximum: 2147483647
+          minimum: 1
+        description: Refresh this turn and load following turns in ascending order.
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      - in: path
+        name: sessionId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - agents
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentTurnList'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+  /api/v1/agents/{agentId}/start:
+    post:
+      operationId: agent_start
+      parameters:
+      - in: header
+        name: X-CSRFToken
+        schema:
+          type: string
+        description: csrfToken from GET /api/v1/session.
+        required: true
+      - in: path
+        name: agentId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - agents
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentDetail'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+  /api/v1/agents/{agentId}/stop:
+    post:
+      operationId: agent_stop
+      parameters:
+      - in: header
+        name: X-CSRFToken
+        schema:
+          type: string
+        description: csrfToken from GET /api/v1/session.
+        required: true
+      - in: path
+        name: agentId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - agents
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentDetail'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
   /api/v1/health:
     get:
       operationId: health_retrieve
@@ -952,8 +1467,542 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: ''
+  /api/v1/skills:
+    get:
+      operationId: skills_list
+      parameters:
+      - in: query
+        name: cursor
+        schema:
+          type: string
+          maxLength: 1000
+          minLength: 1
+        description: nextCursor from the previous page.
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      tags:
+      - skills
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillList'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+    post:
+      operationId: skills_create
+      parameters:
+      - in: header
+        name: X-CSRFToken
+        schema:
+          type: string
+        description: csrfToken from GET /api/v1/session.
+        required: true
+      tags:
+      - skills
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillCreate'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillDetail'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+  /api/v1/skills/{skillId}:
+    get:
+      operationId: skill_read
+      parameters:
+      - in: path
+        name: skillId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - skills
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillDetail'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+    patch:
+      operationId: skill_update
+      parameters:
+      - in: header
+        name: X-CSRFToken
+        schema:
+          type: string
+        description: csrfToken from GET /api/v1/session.
+        required: true
+      - in: path
+        name: skillId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - skills
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedSkillUpdate'
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillDetail'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+    delete:
+      operationId: skill_delete
+      parameters:
+      - in: header
+        name: X-CSRFToken
+        schema:
+          type: string
+        description: csrfToken from GET /api/v1/session.
+        required: true
+      - in: path
+        name: skillId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - skills
+      security:
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
 components:
   schemas:
+    AgentCreate:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 200
+        modelId:
+          type: string
+          maxLength: 100
+        prompt:
+          type: string
+          maxLength: 50000
+        skillIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 50
+      required:
+      - modelId
+      - name
+      - prompt
+    AgentDetail:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 200
+        modelId:
+          type: string
+          maxLength: 100
+        modelName:
+          type: string
+          maxLength: 200
+        status:
+          $ref: '#/components/schemas/AgentStatusEnum'
+        configVersion:
+          type: integer
+          minimum: 1
+        prompt:
+          type: string
+          maxLength: 50000
+        skills:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillSummary'
+      required:
+      - configVersion
+      - id
+      - modelId
+      - modelName
+      - name
+      - prompt
+      - skills
+      - status
+    AgentInputRef:
+      type: object
+      properties:
+        assetKey:
+          type: string
+          maxLength: 200
+        kind:
+          type: string
+          maxLength: 50
+        versionId:
+          type: string
+          format: uuid
+      required:
+      - assetKey
+      - kind
+      - versionId
+    AgentList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentSummary'
+        nextCursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - items
+      - nextCursor
+    AgentModel:
+      type: object
+      properties:
+        id:
+          type: string
+          maxLength: 100
+        name:
+          type: string
+          maxLength: 200
+      required:
+      - id
+      - name
+    AgentModelList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentModel'
+      required:
+      - items
+    AgentRunStatusEnum:
+      enum:
+      - queued
+      - running
+      - reconciling
+      - succeeded
+      - failed
+      - expired
+      type: string
+      description: |-
+        * `queued` - queued
+        * `running` - running
+        * `reconciling` - reconciling
+        * `succeeded` - succeeded
+        * `failed` - failed
+        * `expired` - expired
+    AgentSession:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 200
+        lastActivityAt:
+          type: string
+          format: date-time
+        status:
+          $ref: '#/components/schemas/AgentSessionStatusEnum'
+      required:
+      - id
+      - lastActivityAt
+      - name
+      - status
+    AgentSessionList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentSession'
+        nextCursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - items
+      - nextCursor
+    AgentSessionStatusEnum:
+      enum:
+      - processing
+      - succeeded
+      - failed
+      - expired
+      type: string
+      description: |-
+        * `processing` - processing
+        * `succeeded` - succeeded
+        * `failed` - failed
+        * `expired` - expired
+    AgentStatusEnum:
+      enum:
+      - stopped
+      - started
+      type: string
+      description: |-
+        * `stopped` - stopped
+        * `started` - started
+    AgentSummary:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 200
+        modelId:
+          type: string
+          maxLength: 100
+        modelName:
+          type: string
+          maxLength: 200
+        status:
+          $ref: '#/components/schemas/AgentStatusEnum'
+        configVersion:
+          type: integer
+          minimum: 1
+      required:
+      - configVersion
+      - id
+      - modelId
+      - modelName
+      - name
+      - status
+    AgentTurn:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        runId:
+          type: string
+          format: uuid
+        turnNo:
+          type: integer
+          minimum: 1
+        status:
+          $ref: '#/components/schemas/AgentRunStatusEnum'
+        prompt:
+          type: string
+        reply:
+          type:
+          - string
+          - 'null'
+        error:
+          oneOf:
+          - $ref: '#/components/schemas/AgentTurnError'
+          - type: 'null'
+        inputRefs:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentInputRef'
+        createdAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      required:
+      - createdAt
+      - error
+      - finishedAt
+      - id
+      - inputRefs
+      - prompt
+      - reply
+      - runId
+      - status
+      - turnNo
+    AgentTurnError:
+      type: object
+      properties:
+        code:
+          type: string
+        detail:
+          type: string
+      required:
+      - code
+      - detail
+    AgentTurnList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentTurn'
+        nextCursor:
+          type:
+          - string
+          - 'null'
+        hasMoreAfter:
+          type: boolean
+      required:
+      - hasMoreAfter
+      - items
+      - nextCursor
     AssetBrief:
       type: object
       properties:
@@ -1518,6 +2567,42 @@ components:
         * `failed` - failed
         * `expired` - expired
         * `wait_for_children` - wait_for_children
+    PatchedAgentUpdate:
+      type: object
+      properties:
+        configVersion:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+          maxLength: 200
+        modelId:
+          type: string
+          maxLength: 100
+        prompt:
+          type: string
+          maxLength: 50000
+        skillIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          maxItems: 50
+    PatchedSkillUpdate:
+      type: object
+      properties:
+        version:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 2000
+        content:
+          type: string
+          maxLength: 50000
     ProjectCreate:
       type: object
       properties:
@@ -1785,6 +2870,84 @@ components:
       - number
       - sceneId
       - sound
+    SkillCreate:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 2000
+        content:
+          type: string
+          maxLength: 50000
+      required:
+      - content
+      - name
+    SkillDetail:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 2000
+        version:
+          type: integer
+          minimum: 1
+        content:
+          type: string
+          maxLength: 50000
+        agents:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentSummary'
+      required:
+      - agents
+      - content
+      - description
+      - id
+      - name
+      - version
+    SkillList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SkillSummary'
+        nextCursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - items
+      - nextCursor
+    SkillSummary:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 2000
+        version:
+          type: integer
+          minimum: 1
+      required:
+      - description
+      - id
+      - name
+      - version
     SoundCue:
       type: object
       properties:

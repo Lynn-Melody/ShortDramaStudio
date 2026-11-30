@@ -1,10 +1,21 @@
 from django.urls import path
 
+from . import agent_management_views as agent
 from . import workbench_views as views
 from .health import health
 
 project = "api/v1/projects/<uuid:projectId>"
+agent_path = "api/v1/agents/<uuid:agentId>"
 urlpatterns = [
+    path("api/v1/agent-models", agent.AgentModelsView.as_view(), name="agent-models"),
+    path("api/v1/agents", agent.AgentsView.as_view(), name="agents"),
+    path(agent_path, agent.AgentView.as_view(), name="agent"),
+    path(f"{agent_path}/start", agent.StartAgent.as_view(), name="agent-start"),
+    path(f"{agent_path}/stop", agent.StopAgent.as_view(), name="agent-stop"),
+    path(f"{agent_path}/sessions", agent.AgentSessionsView.as_view(), name="agent-sessions"),
+    path(f"{agent_path}/sessions/<uuid:sessionId>/turns", agent.AgentTurnsView.as_view(), name="agent-turns"),
+    path("api/v1/skills", agent.SkillsView.as_view(), name="skills"),
+    path("api/v1/skills/<uuid:skillId>", agent.SkillView.as_view(), name="skill"),
     path("api/v1/health", health, name="health"),
     path("api/v1/session", views.SessionView.as_view(), name="session"),
     path("api/v1/projects", views.ProjectsView.as_view(), name="projects"),
