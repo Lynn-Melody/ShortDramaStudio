@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ApiError } from '../api'
 import type { AgentTurn } from './agentApi'
 import {
-  addOlderTurns, changedFields, remainingOpenQuery, deletionBlock, describeError, isTurnOpen, mergeTurns, newerTurnQuery, openTurnQuery, rebaseDraft,
+  addOlderTurns, changedFields, deletionBlock, describeError, isTurnOpen, mergeTurns, rebaseDraft,
   toggleSkill,
 } from './agentModel'
 
@@ -25,29 +25,6 @@ describe('turn log', () => {
     const withOlder = mergeTurns(refreshed, [turn(1), turn(2)], null)
     expect(withOlder.turns.map(item => item.turnNo)).toEqual([1, 2, 3, 4, 5])
     expect(withOlder.olderCursor).toBeNull()
-  })
-
-  it('refreshes the earliest unfinished turn and separately continues after the latest known turn', () => {
-    expect(openTurnQuery([turn(1), turn(2)])).toBeNull()
-    expect(openTurnQuery([turn(1), turn(2, 'queued'), turn(3, 'reconciling')])).toEqual({ fromTurn: 2 })
-    // The earliest open turn is refreshed first whatever the previous poll reached.
-    const open = [turn(1, 'running', null), turn(2), turn(3, 'running', null), turn(5, 'queued', null), turn(7, 'queued', null)]
-    expect(openTurnQuery(open)).toEqual({ fromTurn: 1 })
-    // After its page, the round continues past where the previous poll stopped, wrapping if needed.
-    const firstPage = { items: open.slice(0, 2), hasMoreAfter: true }
-    expect(remainingOpenQuery(open, firstPage, 3)).toEqual({ fromTurn: 5 })
-    expect(remainingOpenQuery(open, firstPage, 7)).toEqual({ fromTurn: 3 })
-    expect(remainingOpenQuery(open, firstPage)).toEqual({ fromTurn: 3 })
-    expect(newerTurnQuery([])).toEqual({ afterTurn: 0 })
-    // An old open turn does not hold back newer pages: they continue from the latest turn read.
-    expect(newerTurnQuery([turn(1, 'running', null), turn(300)])).toEqual({ afterTurn: 300 })
-  })
-
-  it('pages on through a refresh only while later turns are still shown as unfinished', () => {
-    const page = { items: [turn(1, 'running', null), turn(2)], hasMoreAfter: true }
-    expect(remainingOpenQuery([...page.items, turn(3), turn(9, 'running', null)], page)).toEqual({ fromTurn: 9 })
-    expect(remainingOpenQuery([...page.items, turn(3)], page)).toBeNull()
-    expect(remainingOpenQuery([...page.items, turn(3, 'running', null)], { ...page, hasMoreAfter: false })).toBeNull()
   })
 
   it('adds an older page without reverting turns that were refreshed meanwhile', () => {

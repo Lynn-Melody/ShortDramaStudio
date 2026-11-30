@@ -2,7 +2,8 @@ import { type InfiniteData, type QueryClient, useInfiniteQuery, useQuery, useQue
 import { useCallback } from 'react'
 import { usePollInterval } from '../hooks'
 import { agentApi, agentKeys, type AgentDetail, type SkillDetail } from './agentApi'
-import { addOlderTurns, mergeTurns, newerTurnQuery, openTurnQuery, remainingOpenQuery, type TurnLog } from './agentModel'
+import { addOlderTurns, mergeTurns, type TurnLog } from './agentModel'
+import { pollTurns } from './turnPolling'
 
 type Page<T> = { items: T[]; nextCursor: string | null }
 
@@ -36,15 +37,10 @@ export function useSkill(id: string | null) {
 
 export const useModels = () => useQuery({ queryKey: agentKeys.models, queryFn: agentApi.models, staleTime: 60_000 })
 
-/** Follow up to this many pages of newer turns in one refresh. */
-const MAX_FORWARD_PAGES = 5
-
 /**
- * The turn log of one session. The first read takes the latest page. Each later poll refreshes
- * unfinished turns: the earliest every time, then later open ones round-robin from where the previous
- * poll stopped. It then continues fetching newer turns from the latest one known, so new
- * turns keep arriving however long an old turn stays open. Results merge by turn ID into whatever
- * is cached when the poll returns.
+ * The turn log of one session. The first read takes the latest page; each later poll refreshes open
+ * turns and fetches newer ones (see pollTurns). Results merge by turn ID into whatever is cached
+ * when the poll returns.
  */
 export function useTurnLog(agentId: string, sessionId: string) {
   const client = useQueryClient()
@@ -58,27 +54,9 @@ export function useTurnLog(agentId: string, sessionId: string) {
         const page = await agentApi.turns(agentId, sessionId)
         return mergeTurns({ turns: [], olderCursor: null }, page.items, page.nextCursor)
       }
-      let log = current
-      let refresh = openTurnQuery(current.turns)
-      let stoppedAt: number | undefined
-      for (let index = 0; refresh; index++) {
-        if (index === MAX_FORWARD_PAGES) {
-          // Too many open turns for one poll: the next poll continues from here.
-          stoppedAt = Math.max(...log.turns.filter(turn => turn.turnNo < refresh!.fromTurn!).map(turn => turn.turnNo), 0)
-          break
-        }
-        const page = await agentApi.turns(agentId, sessionId, refresh)
-        log = mergeTurns(log, page.items)
-        // The earliest open turn comes first on every poll; the rest of the budget continues the round.
-        refresh = remainingOpenQuery(log.turns, page, index === 0 ? current.refreshAfter : 0)
-      }
-      for (let index = 0; index < MAX_FORWARD_PAGES; index++) {
-        const page = await agentApi.turns(agentId, sessionId, newerTurnQuery(log.turns))
-        log = mergeTurns(log, page.items)
-        if (!page.hasMoreAfter || !page.items.length) break
-      }
+      const polled = await pollTurns(current, turnQuery => agentApi.turns(agentId, sessionId, turnQuery))
       const latest = client.getQueryData<TurnLog>(queryKey) ?? current
-      return { ...mergeTurns(latest, log.turns), refreshAfter: stoppedAt }
+      return { ...mergeTurns(latest, polled.turns), cycle: polled.cycle }
     },
     refetchInterval: interval,
   })

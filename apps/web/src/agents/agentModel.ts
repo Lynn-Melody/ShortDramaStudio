@@ -1,5 +1,5 @@
 import { ApiError } from '../api'
-import type { AgentSession, AgentSummary, AgentTurn, TurnQuery } from './agentApi'
+import type { AgentSession, AgentSummary, AgentTurn } from './agentApi'
 
 export type Tone = 'processing' | 'error' | 'started' | ''
 type Label = { label: string; tone: Tone }
@@ -36,9 +36,9 @@ export function deletionBlock(agent: Pick<AgentSummary, 'status'>, sessions: Pic
 
 /**
  * The turns of one session read so far, in turn order, and the cursor for the page before them.
- * refreshAfter is where the last poll stopped refreshing open turns, so the next one continues there.
+ * cycle is the refresh of open turns still in progress across polls (see pollTurns).
  */
-export type TurnLog = { turns: AgentTurn[]; olderCursor: string | null; refreshAfter?: number }
+export type TurnLog = { turns: AgentTurn[]; olderCursor: string | null; cycle?: { after: number; until: number } }
 
 /** Merge a page into the log by stable turn ID: refreshed turns replace the old copy, new ones are added. */
 export function mergeTurns(log: TurnLog, items: AgentTurn[], olderCursor = log.olderCursor): TurnLog {
@@ -46,34 +46,6 @@ export function mergeTurns(log: TurnLog, items: AgentTurn[], olderCursor = log.o
   for (const item of items) byId.set(item.id, item)
   return { ...log, turns: [...byId.values()].sort((left, right) => left.turnNo - right.turnNo), olderCursor }
 }
-
-/**
- * Where a poll starts refreshing unfinished turns, so replies land even when a turn's ID is unchanged.
- * Always the earliest: it is the one a session is running, so it is refreshed on every poll.
- */
-export function openTurnQuery(turns: AgentTurn[]): TurnQuery | null {
-  const open = turns.filter(isTurnOpen).map(turn => turn.turnNo)
-  return open.length ? { fromTurn: Math.min(...open) } : null
-}
-
-/**
- * After one refresh page, jump to the next turn still shown as unfinished beyond it, skipping finished
- * turns, so a later open turn that finishes first is updated however far apart the two are. After the
- * first page, resumeAfter continues past where the previous poll stopped, wrapping round if nothing
- * is open beyond it; later turns are reached on following polls.
- */
-export function remainingOpenQuery(turns: AgentTurn[], page: { items: AgentTurn[]; hasMoreAfter: boolean }, resumeAfter = 0): TurnQuery | null {
-  if (!page.hasMoreAfter || !page.items.length) return null
-  const last = Math.max(...page.items.map(turn => turn.turnNo))
-  const later = turns.filter(turn => isTurnOpen(turn) && turn.turnNo > last).map(turn => turn.turnNo)
-  const resumed = later.filter(turnNo => turnNo > resumeAfter)
-  const next = resumed.length ? resumed : later
-  return next.length ? { fromTurn: Math.min(...next) } : null
-}
-
-/** Turns newer than every turn read so far; each poll continues from the latest known turn. */
-export const newerTurnQuery = (turns: AgentTurn[]): TurnQuery =>
-  ({ afterTurn: turns.length ? Math.max(...turns.map(turn => turn.turnNo)) : 0 })
 
 /** Add an older page without overwriting turns already read, which may be fresher than the page. */
 export function addOlderTurns(log: TurnLog, items: AgentTurn[], olderCursor: string | null): TurnLog {
