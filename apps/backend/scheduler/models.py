@@ -99,6 +99,7 @@ class Execution(models.Model):
     ended_at = models.DateTimeField(null=True)
     result = models.JSONField(null=True)
     workflow_accepted_at = models.DateTimeField(null=True)
+    provider_requests_reserved = models.BooleanField(default=False)
     provider_jobs = models.JSONField(default=dict)
     provider_jobs_checked_at = models.DateTimeField(null=True)
 

@@ -12,6 +12,15 @@ x-studio-env: &studio-env
   STUDIO_DB_PASSWORD: ${STUDIO_DB_PASSWORD:-studio-local}
   DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-local-studio-development-only}
 
+x-agent-db-env: &agent-db-env
+  AGENT_DB_HOST: postgres
+  AGENT_DB_PASSWORD: ${AGENT_DB_PASSWORD:-agents-local}
+
+x-agent-env: &agent-env
+  <<: *agent-db-env
+  STUDIO_AGENT_PLATFORM_TOKEN: ${STUDIO_AGENT_PLATFORM_TOKEN:-local-agent-platform}
+  STUDIO_AGENT_PLATFORM_URL: http://api:8000
+
 x-s3-env: &s3-env
   STUDIO_S3_ENDPOINT: http://minio:9000
   STUDIO_MEDIA_BUCKET: ${STUDIO_MEDIA_BUCKET:-studio-dev}
@@ -75,6 +84,9 @@ services:
     command: ["python", "apps/backend/manage.py", "runserver", "0.0.0.0:8000"]
     environment:
       <<: [*studio-env, *s3-env]
+      STUDIO_AGENT_SERVICE_URL: http://agents:8010
+      STUDIO_AGENT_MANAGEMENT_TOKEN: ${STUDIO_AGENT_MANAGEMENT_TOKEN:-local-agent-management}
+      STUDIO_AGENT_PLATFORM_TOKEN: ${STUDIO_AGENT_PLATFORM_TOKEN:-local-agent-platform}
       STUDIO_WORKFLOW_SERVICE_TOKEN: ${STUDIO_WORKFLOW_SERVICE_TOKEN:-}
       STUDIO_WORKFLOW_VERIFIER_TOKEN: ${STUDIO_WORKFLOW_VERIFIER_TOKEN:-}
       # Signed preview reads are fetched by the browser through the loopback MinIO port.
@@ -106,17 +118,60 @@ services:
       storage-init:
         condition: service_completed_successfully
 
+  agents-db-init:
+    image: postgres:18
+    command: ["sh", "/init-agent-database.sh"]
+    environment:
+      AGENT_DB_PASSWORD: ${AGENT_DB_PASSWORD:-agents-local}
+      PGPASSWORD: ${POSTGRES_ADMIN_PASSWORD:-postgres-local}
+    volumes:
+      - ./infra/init-agent-database.sh:/init-agent-database.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  agents-migrate:
+    <<: *backend
+    command: ["python", "apps/agents/manage.py", "migrate", "--noinput"]
+    environment: *agent-db-env
+    volumes: &agent-source
+      - ./apps/agents:/workspace/apps/agents
+      - ./apps/backend:/workspace/apps/backend:ro
+    depends_on:
+      agents-db-init:
+        condition: service_completed_successfully
+
   agents:
     <<: *backend
-    working_dir: /workspace/apps/agents
-    command: ["python", "-m", "django", "runserver", "0.0.0.0:8010", "--settings=studio.service_settings"]
+    command: ["python", "apps/agents/manage.py", "runserver", "0.0.0.0:8010"]
     environment:
-      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,agents
-    volumes:
-      - ./apps/agents:/workspace/apps/agents
+      <<: *agent-env
+      STUDIO_AGENT_MANAGEMENT_TOKEN: ${STUDIO_AGENT_MANAGEMENT_TOKEN:-local-agent-management}
+      STUDIO_AGENT_RUN_TOKEN: ${STUDIO_AGENT_RUN_TOKEN:-}
+      STUDIO_AGENT_VERIFIER_TOKEN: ${STUDIO_AGENT_VERIFIER_TOKEN:-}
+      STUDIO_AGENT_MODELS: ${STUDIO_AGENT_MODELS:-}
+      STUDIO_AGENT_ROLES: ${STUDIO_AGENT_ROLES:-}
+    volumes: *agent-source
+    depends_on:
+      agents-migrate:
+        condition: service_completed_successfully
     healthcheck:
       <<: *python-health
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8010/internal/v1/health', timeout=3).close()"]
+
+  agents-worker:
+    <<: *backend
+    command: ["python", "apps/agents/manage.py", "run_agent_worker"]
+    environment: *agent-env
+    env_file:
+      - path: ./infra/agent-provider.env
+        required: false
+    volumes: *agent-source
+    depends_on:
+      agents-migrate:
+        condition: service_completed_successfully
+      api:
+        condition: service_healthy
 
   render:
     image: short-drama-studio-render:dev

@@ -1,5 +1,6 @@
 from django.urls import path, register_converter
 
+from .agent_platform_views import AgentContext, AgentInputReads
 from .health import readiness
 from .workflow_views import (
     AcceptWorkflow, AuthorizeWorkflowUpload, CheckWorkflowStatus, ProviderCheck, RegisterProviderJob,
@@ -22,6 +23,8 @@ register_converter(StepKeyConverter, "step_key")
 execution = "internal/v1/executions/<uuid:executionId>"
 urlpatterns = [
     path("internal/v1/health", readiness, name="readiness"),
+    path(f"{execution}/agent-context", AgentContext.as_view(), name="agent-execution-context"),
+    path(f"{execution}/agent-input-reads", AgentInputReads.as_view(), name="agent-input-reads"),
     path(f"{execution}/accept", AcceptWorkflow.as_view(), name="workflow-accept"),
     path(f"{execution}/status", CheckWorkflowStatus.as_view(), name="workflow-status"),
     path(f"{execution}/uploads", AuthorizeWorkflowUpload.as_view(), name="workflow-upload"),

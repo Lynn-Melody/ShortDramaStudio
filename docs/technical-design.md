@@ -28,7 +28,7 @@
 | `apps/backend/scheduler/management/commands` | 平台调度 Worker 入口 `manage.py run_scheduler`，扫描就绪和过期任务、派发本地任务类与外部工作流、恢复未送达记录 |
 | `apps/backend/media` | 素材、版本和交付模型及迁移，素材库查询、产物登记和对象存储签名 |
 | `apps/backend/contracts` | 版本化 DRF Serializer，定义 HTTP 请求响应和叶子任务输入输出 |
-| `apps/agents` | 独立 Python 服务，通过内部 HTTP 接口运行九个专业角色，负责版本化配置、上下文、工具权限、运行记录和产物交接 |
+| `apps/agents` | 独立 Python 服务，通过内部 HTTP 接口运行按实例配置的专业角色，负责版本化配置、上下文、工具权限、运行记录和产物交接 |
 | `workflows/n8n` | 可导入的生产工作流、任务类型到工作流的映射和联调样例 |
 
 平台按 `task_id` 和 `execution_id` 跟踪工作。n8n 接受执行请求、调用 Agent 和媒体工具、回传产物。Agent 服务从带版本的设定、剧本和素材装配角色上下文。任务状态、重试、资产采用版本由平台事务更新。产品原型留在 `prototype/` 作为交互验收参照。
@@ -143,7 +143,7 @@ Worker 首版单进程运行，领取实现支持多实例并发。各任务类�
 | `execution_uploads`、执行输入快照、素材版本的上传关联 | 按执行及槽位唯一分配上传。每次执行采用的素材版本保存在输入快照，实际产出通过素材版本的上传记录追溯到执行和槽位 |
 | `episode_deliveries` | 每集的交付版本，关联成片、字幕和时间轴三份确切产物 |
 
-素材卡片按 `asset_item` 分组，生成执行引用用于追溯。采用标识从生产输入绑定推导，候选版本会产生独立引用。依赖任务领取时固定输入版本，重试复用该次生产任务已经固定的输入。调度定义和 Agent 配置版本随执行保存。数据库使用 UTC 时间，镜头时长与时间戳统一为整数毫秒。
+素材卡片按 `asset_item` 分组，生成执行引用用于追溯。采用标识从生产输入绑定推导，候选版本会产生独立引用。依赖任务领取时固定输入版本，重试复用该次生产任务已经固定的输入。平台执行保存调度定义。Agent 运行记录保存接单时的配置、模型、技能版本和输出契约。数据库使用 UTC 时间，镜头时长与时间戳统一为整数毫秒。
 
 ### 工作台接口
 
@@ -188,7 +188,7 @@ child_total > 0 时：progress = 所有已绑定子任务的 progress 之和 / c
 - 工作流经 `POST /executions/{executionId}/uploads` 申请专属对象键和短期上传地址。对象键按执行和槽位唯一分配，签名 PUT 绑定文件大小、内容类型和 `If-None-Match: *`，由 MinIO 或支持条件写入的 S3 保证首次写入。平台在提交前用 HEAD 校验对象存在、大小及内容类型。详见[素材与交付接入](media-integration.md)。
 - 工作流在发起付费或耗时步骤前调用 `GET /executions/{executionId}/status`，若执行已过期、已终止或不再是任务的当前执行，则停止后续步骤，避免超时后继续产生费用。经 `POST /executions/{executionId}/result` 回传 `projectId`、`taskId`、`executionId`、`schemaVersion` 和 `outcome`。成功结果携带结构化 `data` 以及 `outputs[]`，每项包括 `slot`、`assetKey`、`kind`、`title` 和 `uploadId`。`slot` 在单次执行内唯一。失败结果携带稳定的 `errorCode` 和可展示说明。过期或重复结果返回幂等响应，结构错误返回校验错误。 [S3 条件写入](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
 - 外部媒体服务接受任务后，工作流经 `PUT /executions/{executionId}/provider-jobs/{stepKey}` 登记供应商和 job ID，重复登记相同 job ID 幂等。独立核查身份通过 `GET /executions/{executionId}/provider-check` 读取持久化快照，在确认工作流、在途请求和供应商作业后，通过同路径的 `POST` 提交所核查的快照。
-- Agent 服务提供内部 `POST /agent-runs` 与 `GET /agent-runs/{runId}`。请求给出 `role`、`executionId`、`stepKey` 和输入版本引用。平台为每个角色固定模型、提示词、工具和输出 schema 版本。同一执行内的相同步骤键返回同一个运行记录。工作流以结构化产物交接，上下游依赖已持久化的版本引用。
+- Agent 服务提供内部 `POST /agent-runs` 与 `GET /agent-runs/{runId}`。请求给出 `agentId`、`role`、`executionId`、`stepKey` 和固定输入引用。Agent 接单时固定当前配置、技能版本和角色输出契约。同一执行内相同内容和步骤键重放原运行记录。工作流消费结构化结果并决定采用。运行调用、执行授权和核查详见 [T07 Agent 服务接入](agent-service-api.md)。
 - 具体生产任务的数据契约随任务类版本注册。全剧规划输出有序剧集和关键素材清单。剧本结构化输出有序镜头、`sceneId`、预计时长、对白和音效提示。对白输出选定音轨、实际时长及逐句时间戳。分镜图输出选定的图片槽位。视频输入包含本镜首帧、可选尾帧、可选的对白版本和目标时长。合成输出固定的 `video`、`subtitles`、`timeline` 三个槽位。输出结构由对应任务类型和 `schemaVersion` 校验。
 
 | 工作流 | 叶子任务类型 | 专业 Agent | 主产出 |
@@ -211,7 +211,7 @@ child_total > 0 时：progress = 所有已绑定子任务的 progress 之和 / c
 
 开发环境的启动、校验和契约生成命令见[仓库说明](../README.md)。本地 Compose 先初始化独立数据库与私有开发桶，再启动依赖它们的进程。初始服务提供健康检查，生产任务、Agent 角色和渲染接口按以下顺序接入。
 
-首版使用 Docker Compose，包含 Web、Django API、独立调度 Worker、Agent 运行服务、自托管 n8n、基于 FFmpeg 的渲染服务和 PostgreSQL；开发环境另含 MinIO 作为 S3 兼容存储。渲染服务通过内部 HTTP 接收可执行时间轴，从对象存储读取素材并回写成片和字幕。API 与 Worker 使用同一后端镜像，发布时先执行数据库迁移，再启动两个进程。开发环境使用同版本数据库和可替换的媒体适配器，联调配置独立的 S3 兼容测试桶。生产使用私有桶和独立凭据，浏览器经同域 HTTPS 网关访问工作台。首版单工作室共用项目，生产入口接入部署环境的统一身份认证。Admin 面向授权运维人员，任务状态和采用版本通过领域服务更新。n8n 和平台各用单独的 PostgreSQL 数据库与账号。备份平台数据库、n8n 数据库和加密密钥，媒体保留对象备份并定期做恢复演练。 [Django 管理命令](https://docs.djangoproject.com/en/5.2/howto/custom-management-commands/) · [n8n PostgreSQL 配置](https://docs.n8n.io/deploy/host-n8n/configure-n8n/choose-n8ns-database.md)
+首版使用 Docker Compose，包含 Web、Django API、独立调度 Worker、Agent 运行服务、自托管 n8n、基于 FFmpeg 的渲染服务和 PostgreSQL；开发环境另含 MinIO 作为 S3 兼容存储。渲染服务通过内部 HTTP 接收可执行时间轴，从对象存储读取素材并回写成片和字幕。API 与 Worker 使用同一后端镜像，发布时先执行数据库迁移，再启动两个进程。开发环境使用同版本数据库和可替换的媒体适配器，联调配置独立的 S3 兼容测试桶。生产使用私有桶和独立凭据，浏览器经同域 HTTPS 网关访问工作台。首版单工作室共用项目，生产入口接入部署环境的统一身份认证。Admin 面向授权运维人员，任务状态和采用版本通过领域服务更新。n8n、Agent 服务和平台各用单独的 PostgreSQL 数据库与账号。备份平台数据库、Agent 数据库、n8n 数据库和加密密钥，媒体保留对象备份并定期做恢复演练。 [Django 管理命令](https://docs.djangoproject.com/en/5.2/howto/custom-management-commands/) · [n8n PostgreSQL 配置](https://docs.n8n.io/deploy/host-n8n/configure-n8n/choose-n8ns-database.md)
 
 | 交付顺序 | 负责模块 | 验收 |
 | --- | --- | --- |

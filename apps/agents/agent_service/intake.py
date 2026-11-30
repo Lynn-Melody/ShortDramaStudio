@@ -1,0 +1,152 @@
+"""Idempotent admission, version and input snapshots, and session allocation."""
+
+import hashlib
+import json
+from datetime import timedelta
+
+from django.db import transaction
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from . import registry
+from .errors import AgentError, conflict
+from .configuration import current_config, current_skills
+from .models import Agent, ExecutionFence, Pool, RequestReceipt, Run, Session
+from .platform import PlatformClient, PlatformUnavailable
+from .redact import redact
+
+
+REPLAY_RETENTION = timedelta(days=7)
+
+
+def scope_for(data):
+    return {name: data[name] for name in ("projectId", "taskId", "schemaVersion")}
+
+
+def find_run(run_id, data, caller):
+    return get_object_or_404(
+        Run.objects.select_related("session"), pk=run_id, receipt__execution__project_id=data["projectId"],
+        receipt__execution__task_id=data["taskId"], receipt__execution__caller=caller,
+        snapshot__scope__schemaVersion=data["schemaVersion"],
+    )
+
+
+def verify_fence(fence, scope, caller):
+    if str(fence.project_id) != scope["projectId"] or str(fence.task_id) != scope["taskId"] or fence.caller != caller:
+        raise AgentError(404, "execution_not_found", "Execution is unavailable to this caller.")
+
+
+def _replay(fence, step_key, digest):
+    receipt = fence.receipts.select_related("run__session").filter(step_key=step_key).first()
+    if receipt is None:
+        return None
+    if receipt.deleted_at is not None:
+        raise AgentError(410, "agent_history_deleted", "The original Agent history has been deleted.")
+    if receipt.digest != digest:
+        raise conflict("step_conflict", "This execution step already has a different request.")
+    return receipt.run
+
+
+def _fresh_session(agent, prompt):
+    prefix = " ".join(prompt.split())[:60].strip()
+    sessions = Session.objects.filter(agent=agent)
+    name, suffix = prefix, 2
+    while sessions.filter(name=name).exists():
+        name = f"{prefix} ({suffix})"
+        suffix += 1
+    return sessions.create(agent=agent, name=name)
+
+
+def _ref_key(ref):
+    return ref["assetKey"], ref["kind"], ref["versionId"]
+
+
+def accept(data, caller, platform=None):
+    platform = platform or PlatformClient()
+    scope = scope_for(data)
+    execution_id, step_key = data["executionId"], data["stepKey"]
+    normalized = {key: value for key, value in data.items() if key != "deadlineAt"}
+    digest = hashlib.sha256(json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    fence = ExecutionFence.objects.filter(pk=execution_id).first()
+    if fence is not None:
+        # Serialize against both concurrent admission and explicit execution freeze.
+        with transaction.atomic():
+            fence = ExecutionFence.objects.select_for_update().get(pk=execution_id)
+            verify_fence(fence, scope, caller)
+            if (run := _replay(fence, step_key, digest)) is not None:
+                return run, False
+
+    try:
+        permitted = platform.context(execution_id, scope)
+    except PlatformUnavailable as exc:
+        raise AgentError(503, "platform_unavailable", "Execution authorization is temporarily unavailable.") from exc
+
+    # Lock that survives a first-insertion race. The unique execution + step receipt
+    # is committed together with its turn and snapshot.
+    with transaction.atomic():
+        fence, _ = ExecutionFence.objects.select_for_update().get_or_create(
+            pk=execution_id, defaults={"project_id": scope["projectId"], "task_id": scope["taskId"], "caller": caller},
+        )
+        verify_fence(fence, scope, caller)
+        if (run := _replay(fence, step_key, digest)) is not None:
+            return run, False
+        if fence.frozen or not permitted["active"] or permitted["deadlineAt"] <= timezone.now():
+            raise conflict("execution_inactive", "Execution no longer accepts new runs.")
+        if data["deadlineAt"] != permitted["deadlineAt"]:
+            raise ValidationError({"deadlineAt": ["Must match the platform execution deadline."]})
+        if not {_ref_key(ref) for ref in data["inputRefs"]} <= {_ref_key(ref) for ref in permitted["inputRefs"]}:
+            raise ValidationError({"inputRefs": ["All references must be fixed inputs for this execution."]})
+
+        agent = get_object_or_404(Agent.objects.select_for_update(), pk=data["agentId"])
+        if not agent.started:
+            raise conflict("agent_stopped", "The Agent is stopped.")
+        config = current_config(agent)
+        model = registry.models().get(config.model_key)
+        if model is None:
+            raise conflict("agent_model_unavailable", "The Agent model is no longer configured.")
+        role_schema = registry.role(data["role"], data["stepVersion"]) if data["role"] in registry.ROLES else None
+        if role_schema is None:
+            raise ValidationError({"role": ["No output contract is registered for this role and step version."]})
+        skills = current_skills(config.skill_ids, lock=True)
+        prompt = redact(data["prompt"])
+        if "sessionName" in data:
+            if redact(data["sessionName"]) != data["sessionName"]:
+                raise ValidationError({"sessionName": ["Session names cannot contain signed grants or credentials."]})
+            session, _ = Session.objects.get_or_create(agent=agent, name=data["sessionName"])
+        else:
+            session = _fresh_session(agent, prompt)
+        session = Session.objects.select_for_update().get(pk=session.pk)
+        if data["preserveTurns"] and max(data["preserveTurns"]) >= session.next_turn:
+            raise ValidationError({"preserveTurns": ["Preserved turns must already exist in this session."]})
+        pool, _ = Pool.objects.get_or_create(key=model["pool"])
+        receipt = RequestReceipt.objects.create(
+            execution=fence, step_key=step_key, digest=digest, expires_at=permitted["deadlineAt"] + REPLAY_RETENTION,
+        )
+        logged_skills = [
+            {"id": key, "version": skills[key].version, "name": redact(skills[key].name),
+             "content": redact(skills[key].content)} for key in config.skill_ids
+        ]
+        now = timezone.now()
+        run = Run.objects.create(
+            receipt=receipt, session=session, pool=pool, turn_no=session.next_turn, deadline=permitted["deadlineAt"],
+            snapshot={
+                "scope": scope, "prompt": prompt, "inputRefs": data["inputRefs"],
+                "fixedInput": redact(permitted["fixedInput"]), "preserveTurns": data["preserveTurns"],
+                "role": data["role"], "stepVersion": data["stepVersion"], "schema": role_schema,
+                "configVersion": config.version, "systemPrompt": redact(config.prompt),
+                "skills": logged_skills, "model": model, "tools": [],
+            },
+        )
+        session.next_turn += 1
+        session.last_activity = now
+        session.save(update_fields=["next_turn", "last_activity"])
+        return run, True
+
+
+def present(run):
+    return {
+        "id": run.id, "agentId": run.session.agent_id, "sessionId": run.session_id, "turnId": run.turn_id,
+        "turnNo": run.turn_no, "status": run.status, "deadlineAt": run.deadline, "result": run.result, "error": run.error,
+    }

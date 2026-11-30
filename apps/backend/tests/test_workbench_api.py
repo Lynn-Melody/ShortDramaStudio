@@ -5,8 +5,10 @@ from threading import Barrier, Thread
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 from django.contrib.auth import get_user_model
 from django.db import connection
@@ -554,3 +556,25 @@ def test_published_examples_match_the_public_serializers():
     assert examples.keys() == serializers.keys()
     for name, serializer in serializers.items():
         assert v1.output(serializer, examples[name]) == examples[name], name
+
+def test_agent_management_gateway_uses_browser_session_csrf_and_service_identity(user, settings):
+    settings.AGENT_SERVICE_URL = "http://agents:8010"
+    settings.AGENT_MANAGEMENT_TOKEN = "management-token"
+    browser = APIClient(enforce_csrf_checks=True)
+    assert browser.get("/api/v1/agents").status_code == 403
+    browser.force_login(user)
+    token = browser.get("/api/v1/session").json()["csrfToken"]
+    agent_url = f"/api/v1/agents/{uuid4()}"
+    body = {"configVersion": 1}
+    with patch("studio.agent_management_views.httpx.request") as forward:
+        assert browser.patch(agent_url, body, format="json").status_code == 403
+        forward.assert_not_called()
+        forward.return_value = httpx.Response(409, json={"code": "stale_version", "detail": "Reload it."})
+        response = browser.patch(agent_url, body, format="json", HTTP_X_CSRFTOKEN=token)
+        assert response.status_code == 409
+        assert response.json()["code"] == "stale_version"
+        method, url = forward.call_args.args
+        assert (method, url) == ("PATCH", f"http://agents:8010/internal/v1/manage{agent_url[7:]}")
+        assert forward.call_args.kwargs["headers"] == {"Authorization": "Bearer management-token"}
+        forward.side_effect = httpx.ConnectError("unavailable")
+        assert browser.get("/api/v1/agents").json()["code"] == "agent_service_unavailable"

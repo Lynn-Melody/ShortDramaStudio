@@ -49,6 +49,171 @@ paths:
               schema:
                 $ref: '#/components/schemas/WorkflowError'
           description: ''
+  /internal/v1/executions/{executionId}/agent-context:
+    get:
+      operationId: executions_agent_context_retrieve
+      parameters:
+      - in: path
+        name: executionId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - in: query
+        name: projectId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - in: query
+        name: schemaVersion
+        schema:
+          enum:
+          - '1'
+          type: string
+          minLength: 1
+        description: '* `1` - 1'
+        required: true
+      - in: query
+        name: taskId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - executions
+      security:
+      - platformAgent: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentExecutionContext'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
+    post:
+      operationId: executions_agent_context_create
+      summary: Reserve provider reconciliation before a new external submission
+      parameters:
+      - in: path
+        name: executionId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - executions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecutionIdentity'
+        required: true
+      security:
+      - platformAgent: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentExecutionContext'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
+  /internal/v1/executions/{executionId}/agent-input-reads:
+    post:
+      operationId: executions_agent_input_reads_create
+      parameters:
+      - in: path
+        name: executionId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - executions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentInputReadRequest'
+        required: true
+      security:
+      - platformAgent: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentInputReadGrant'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
   /internal/v1/executions/{executionId}/provider-check:
     get:
       operationId: executions_provider_check_retrieve
@@ -183,9 +348,16 @@ paths:
         required: true
       security:
       - workflowService: []
+      - platformAgent: []
       responses:
         '204':
           description: No response body
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
         '409':
           content:
             application/json:
@@ -407,6 +579,95 @@ paths:
           description: ''
 components:
   schemas:
+    AgentExecutionContext:
+      type: object
+      properties:
+        active:
+          type: boolean
+        deadlineAt:
+          type: string
+          format: date-time
+        fixedInput:
+          type: object
+          additionalProperties: {}
+        inputRefs:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentInputRef'
+      required:
+      - active
+      - deadlineAt
+      - fixedInput
+      - inputRefs
+    AgentInputReadGrant:
+      type: object
+      properties:
+        versionId:
+          type: string
+          format: uuid
+        method:
+          $ref: '#/components/schemas/AgentInputReadGrantMethodEnum'
+        url:
+          type: string
+          format: uri
+        expiresAt:
+          type: string
+          format: date-time
+        contentType:
+          type: string
+        sizeBytes:
+          type: integer
+      required:
+      - contentType
+      - expiresAt
+      - method
+      - sizeBytes
+      - url
+      - versionId
+    AgentInputReadGrantMethodEnum:
+      enum:
+      - GET
+      type: string
+      description: '* `GET` - GET'
+    AgentInputReadRequest:
+      type: object
+      properties:
+        projectId:
+          type: string
+          format: uuid
+        taskId:
+          type: string
+          format: uuid
+        schemaVersion:
+          $ref: '#/components/schemas/SchemaVersionEnum'
+        executionId:
+          type: string
+          format: uuid
+        versionId:
+          type: string
+          format: uuid
+      required:
+      - executionId
+      - projectId
+      - schemaVersion
+      - taskId
+      - versionId
+    AgentInputRef:
+      type: object
+      properties:
+        assetKey:
+          type: string
+          maxLength: 200
+        kind:
+          type: string
+          maxLength: 50
+        versionId:
+          type: string
+          format: uuid
+      required:
+      - assetKey
+      - kind
+      - versionId
     ExecutionIdentity:
       type: object
       properties:
@@ -461,11 +722,6 @@ components:
         * `video` - video
         * `subtitles` - subtitles
         * `timeline` - timeline
-    MethodEnum:
-      enum:
-      - PUT
-      type: string
-      description: '* `PUT` - PUT'
     Output:
       type: object
       properties:
@@ -529,6 +785,9 @@ components:
       properties:
         pending:
           type: boolean
+        agentRequestsReserved:
+          type: boolean
+          description: Agent provider requests require verification.
         jobs:
           type: array
           items:
@@ -739,7 +998,7 @@ components:
         objectKey:
           type: string
         method:
-          $ref: '#/components/schemas/MethodEnum'
+          $ref: '#/components/schemas/WorkflowUploadGrantMethodEnum'
         url:
           type: string
           format: uri
@@ -757,6 +1016,11 @@ components:
       - objectKey
       - uploadId
       - url
+    WorkflowUploadGrantMethodEnum:
+      enum:
+      - PUT
+      type: string
+      description: '* `PUT` - PUT'
     WorkflowUploadRequest:
       type: object
       properties:
@@ -793,6 +1057,10 @@ components:
       - slot
       - taskId
   securitySchemes:
+    platformAgent:
+      type: http
+      scheme: bearer
+      description: Agent platform execution credential.
     workflowService:
       type: http
       scheme: bearer
