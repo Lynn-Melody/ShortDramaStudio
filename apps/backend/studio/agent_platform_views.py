@@ -1,6 +1,5 @@
 """Execution grants for the Agent service. They confer no workflow write access."""
 
-from django.db.models.functions import Now
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
 from rest_framework.exceptions import NotFound
@@ -11,7 +10,8 @@ from contracts import workflow_v1 as v1
 from contracts.production_v1 import validated
 from media.models import AssetVersion
 from media.storage import sign_preview
-from scheduler.models import DispatchKind, Execution, ExecutionState
+from scheduler.models import DispatchKind
+from scheduler.worker import configured_scheduler
 
 from .workflow_auth import PlatformAgentAuthentication
 from .workflow_views import ERRORS, WorkflowConflict, WorkflowView
@@ -43,10 +43,7 @@ class AgentExecutionView(WorkflowView):
         return execution, dispatch.payload["input"]
 
     def active(self, execution):
-        return Execution.objects.filter(
-            pk=execution.pk, task__current_execution_id=execution.pk, state=ExecutionState.ACCEPTED,
-            workflow_accepted_at__isnull=False, deadline_at__gt=Now(),
-        ).exists()
+        return configured_scheduler().workflow_is_current(execution.pk)
 
 
 class AgentContext(AgentExecutionView):
@@ -54,9 +51,20 @@ class AgentContext(AgentExecutionView):
     def get(self, request, executionId):
         scope = validated(v1.ExecutionScope, request.query_params)
         execution, fixed = self.accepted(executionId, scope)
+        return self.present_context(execution, fixed, active=self.active(execution))
+
+    @extend_schema(request=v1.ExecutionIdentity, responses={200: schema.AgentExecutionContext, **ERRORS},
+                   summary="Reserve provider reconciliation before a new external submission")
+    def post(self, request, executionId):
+        scope = validated(v1.ExecutionIdentity, request.data)
+        execution, fixed = self.accepted(executionId, scope)
+        reserved = configured_scheduler().reserve_provider_request(execution.id)
+        return self.present_context(execution, fixed, active=reserved)
+
+    @staticmethod
+    def present_context(execution, fixed, *, active):
         return Response(schema.AgentExecutionContext({
-            "active": self.active(execution), "deadlineAt": execution.deadline_at,
-            "fixedInput": fixed, "inputRefs": input_refs(fixed),
+            "active": active, "deadlineAt": execution.deadline_at, "fixedInput": fixed, "inputRefs": input_refs(fixed),
         }).data, headers={"Cache-Control": "no-store"})
 
 

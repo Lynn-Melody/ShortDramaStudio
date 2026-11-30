@@ -83,3 +83,7 @@ def test_openapi_contract_is_current(kind, paths):
     assert committed == OpenApiYamlRenderer().render(schema)
     assert yaml.safe_load(committed)["openapi"] == "3.1.0"
     assert set(schema["paths"]) == paths
+    if kind == "public":
+        models = schema["components"]["schemas"]
+        assert models["PatchedAgentUpdate"]["required"] == ["configVersion"]
+        assert models["PatchedSkillUpdate"]["required"] == ["version"]

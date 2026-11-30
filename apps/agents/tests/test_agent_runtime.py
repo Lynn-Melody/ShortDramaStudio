@@ -205,6 +205,8 @@ def test_restart_never_resubmits_unknown_and_late_jobs_are_registered(harness):
     assert runner.get(evidence_url, scope(body)).status_code == 401
     assert not verifier.post(evidence_url, {**scope(body), "executionId": body["executionId"]}, format="json").json()["requestsSettled"]
     assert runner.post(RUNS, {**body, "stepKey": "blocked"}, format="json").json()["code"] == "execution_inactive"
+    Run.objects.filter(pk=run_id).update(next_action_at=timezone.now())
+    assert queue.claim() is None
 
     platform.active = False
     queue.store_evidence(attempt.pk, Evidence("submitted", "late-job"), None)
@@ -216,10 +218,110 @@ def test_restart_never_resubmits_unknown_and_late_jobs_are_registered(harness):
     assert platform.received == [(attempt.key, "late-job")]
     assert not verifier.get(evidence_url, scope(body)).json()["requestsSettled"]
     resolve_url = f"{evidence_url}/attempts/{attempt.key}/resolve"
-    data = {**scope(body), "executionId": body["executionId"], "evidence": "job_inactive", "jobId": "late-job"}
+    data = {**scope(body), "executionId": body["executionId"], "evidence": "job_inactive",
+            "jobId": "late-job", "submissionClosed": True}
     assert verifier.post(resolve_url, {**data, "jobId": "wrong"}, format="json").status_code == 409
     assert verifier.post(resolve_url, data, format="json").status_code == 204
     assert verifier.get(evidence_url, scope(body)).json()["requestsSettled"]
+
+
+def test_worker_losing_lease_after_intent_cannot_submit(harness, monkeypatch):
+    platform, manage, runner = harness
+    created = post_run(runner, request(create_agent(manage), platform))
+    original = queue.prepare_call
+
+    def pause_after_intent(*args, **kwargs):
+        attempt = original(*args, **kwargs)
+        Run.objects.filter(pk=created["id"]).update(lease_until=timezone.now() - timedelta(seconds=1))
+        return attempt
+
+    class NeverSubmit:
+        def submit(self, *args):
+            pytest.fail("The stale worker must never submit.")
+
+    monkeypatch.setattr(queue, "prepare_call", pause_after_intent)
+    worker = Worker(platform, adapters=lambda _: NeverSubmit())
+    assert worker.tick()
+    assert Attempt.objects.get(run_id=created["id"]).state == "rejected"
+
+
+def test_verifier_requires_closed_submission_and_resolves_exact_late_conflict(harness):
+    platform, manage, runner = harness
+    body = request(create_agent(manage), platform)
+    post_run(runner, body)
+    run_id, generation = queue.claim()
+    attempt = queue.prepare_call(run_id, generation, body["executionId"], "answer", {})
+    Run.objects.filter(pk=run_id).update(lease_until=timezone.now() - timedelta(seconds=1))
+    verifier = APIClient(HTTP_AUTHORIZATION="Bearer verifier")
+    path = f"/internal/v1/agent-executions/{body['executionId']}"
+    resolution_path = f"{path}/attempts/{attempt.key}/resolve"
+    identity = {**scope(body), "executionId": body["executionId"]}
+    assert verifier.post(path, identity, format="json").status_code == 200
+    no_job = {**identity, "evidence": "no_job", "submissionClosed": False}
+    assert verifier.post(resolution_path, no_job, format="json").status_code == 400
+    assert verifier.post(resolution_path, {**no_job, "submissionClosed": True}, format="json").status_code == 204
+    assert verifier.get(path, scope(body)).json()["requestsSettled"]
+
+    queue.store_evidence(attempt.pk, Evidence("submitted", "late-job"), None)
+    Worker(platform).register_jobs()
+    queue.store_evidence(attempt.pk, Evidence("completed", "late-job"), {"reply": "late"})
+    assert Run.objects.get(pk=run_id).status == "reconciling"
+    assert not verifier.get(path, scope(body)).json()["requestsSettled"]
+    queue.store_evidence(attempt.pk, Evidence("submitted", "different-late-job"), None)
+    resolution = {**identity, "submissionClosed": True, "evidence": "registration_conflict"}
+    response = verifier.post(resolution_path, {**resolution, "jobIds": ["late-job"]}, format="json")
+    assert response.status_code == 409
+    response = verifier.post(
+        resolution_path, {**resolution, "jobIds": ["late-job", "different-late-job"]}, format="json",
+    )
+    assert response.status_code == 204
+    settled = verifier.get(path, scope(body)).json()
+    assert settled["requestsSettled"]
+    assert settled["attempts"][0]["conflictingJobIds"] == ["different-late-job"]
+
+
+def test_reopened_predecessor_delays_successor_without_wasting_its_intent(harness, monkeypatch):
+    platform, manage, runner = harness
+    agent_id = create_agent(manage)
+    first_body = request(agent_id, platform, sessionName="Long running")
+    first = post_run(runner, first_body)
+    successor = post_run(runner, request(agent_id, platform, sessionName="Long running"))
+    first_id, generation = queue.claim()
+    attempt = queue.prepare_call(first_id, generation, first_body["executionId"], "answer", {})
+    Run.objects.filter(pk=first_id).update(lease_until=timezone.now() - timedelta(seconds=1))
+    verifier = APIClient(HTTP_AUTHORIZATION="Bearer verifier")
+    freeze = f"/internal/v1/agent-executions/{first_body['executionId']}"
+    identity = {**scope(first_body), "executionId": first_body["executionId"]}
+    resolve = f"{freeze}/attempts/{attempt.key}/resolve"
+    assert verifier.post(freeze, identity, format="json").status_code == 200
+    assert verifier.post(resolve, {**identity, "submissionClosed": True, "evidence": "no_job"},
+                         format="json").status_code == 204
+
+    successor_lease = queue.claim()
+    assert str(successor_lease[0]) == successor["id"]
+    real_authorization = queue.call_authorization
+
+    def reopen_before_send(*args):
+        queue.store_evidence(attempt.pk, Evidence("submitted", "late"), None)
+        return real_authorization(*args)
+
+    class NeverSubmit:
+        def submit(self, *args):
+            pytest.fail("A successor cannot submit while its predecessor is unresolved.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(queue, "call_authorization", reopen_before_send)
+        Worker(platform, adapters=lambda _: NeverSubmit()).process(*successor_lease)
+    assert not Attempt.objects.filter(run_id=successor["id"]).exists()
+    assert Run.objects.get(pk=successor["id"]).status == "queued"
+    assert Run.objects.get(pk=first["id"]).status == "reconciling"
+    worker = Worker(platform)
+    worker.register_jobs()
+    assert verifier.post(resolve, {**identity, "submissionClosed": True, "evidence": "job_inactive", "jobId": "late"},
+                         format="json").status_code == 204
+    Run.objects.filter(pk=successor["id"]).update(next_action_at=timezone.now())
+    assert worker.tick()
+    assert Run.objects.get(pk=successor["id"]).status == "succeeded"
 
 
 def test_platform_outage_inactive_execution_and_late_completion(harness):

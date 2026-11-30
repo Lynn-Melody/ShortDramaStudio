@@ -424,6 +424,7 @@ dependencies = [
     { name = "httpx" },
     { name = "jsonschema" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "referencing" },
 ]
 
 [package.dev-dependencies]
@@ -441,6 +442,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "jsonschema", specifier = ">=4.26,<5" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3,<4" },
+    { name = "referencing", specifier = ">=0.37,<1" },
 ]
 
 [package.metadata.requires-dev]

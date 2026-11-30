@@ -23,8 +23,8 @@
 
 1. 运行调用方使用 `STUDIO_AGENT_RUN_TOKEN` 向 Agent 服务 POST `/internal/v1/agent-runs`。请求给出平台执行身份、可信截止时间、岗位、步骤键、Agent ID 和提示词。可附已固定的素材版本引用和必须保留原文的旧轮次号。未指定会话名时总是新建。相同 `executionId + stepKey` 和规范化内容返回同一轮。首次接单返回 202，重放返回 200，内容冲突返回 409，已删除历史在原截止时间后七天内返回 410。
 2. 运行调用方使用相同凭据 GET `/internal/v1/agent-runs/{runId}`，查询参数带 `projectId`、`taskId`、`schemaVersion`。运行状态为 `queued`、`running`、`reconciling`、`succeeded`、`failed` 或 `expired`。成功时 `result.data` 符合 `result.schemaVersion` 指定的岗位输出契约。调用方按自身业务规则采用结果。改稿使用新步骤键，可在同一会话中明确指定必须保留的 `preserveTurns`。
-3. Agent 服务使用 `STUDIO_AGENT_PLATFORM_TOKEN` 获取平台的 `agent-context`，接单时核对固定引用，在每次新模型提交或轮询前复查执行。平台 `agent-input-reads` 给仍有效的执行签发固定版本的内网只读 URL，过期时间受执行限制。首批模型适配器使用纯文本、输入快照和版本引用。供应商作业有 ID 后先写入 Agent 库，然后按 `agent:{attemptId}` 向平台补登，包含执行过期后的补报。
-4. 核查方使用独立的 `STUDIO_AGENT_VERIFIER_TOKEN` 向 Agent 服务 POST `/internal/v1/agent-executions/{executionId}` 冻结新外呼。GET 同一路径读取租约、请求、作业及登记证据。已冻结且没有活跃租约时，核查方取得供应商证据后可 POST 同一资源下的 `attempts/{attemptId}/resolve`，提供 `no_job` 或 `job_inactive` 及对应 job ID。登记冲突和矛盾的 job ID 需要人工核对。执行的 `requestsSettled` 只代表 Agent 侧证据。向平台提交既有 `provider-check` 确认前，核查方还需拿到 n8n 停止及请求处置证据，核实平台待核查的所有供应商作业。
+3. Agent 服务使用 `STUDIO_AGENT_PLATFORM_TOKEN` GET 平台的 `agent-context`，接单时核对固定引用，在轮询前复查执行。新模型提交前 POST 同一接口，平台验证执行并在同一事务登记潜在的外部请求。登记后即使工作流报错时作业 ID 尚未知，平台也会等待核查后再试。平台 `agent-input-reads` 给仍有效的执行签发固定版本的内网只读 URL，过期时间受执行限制。首批模型适配器使用纯文本、输入快照和版本引用。供应商作业有 ID 后先写入 Agent 库，然后按 `agent:{attemptId}` 向平台补登，包含当前执行过期或失败后仍待核查期间的补报。
+4. 核查方使用独立的 `STUDIO_AGENT_VERIFIER_TOKEN` 向 Agent 服务 POST `/internal/v1/agent-executions/{executionId}` 冻结新外呼。GET 同一路径读取租约、请求、作业及登记证据。已冻结且没有活跃租约时，核查方取得供应商证据后可 POST 同一资源下的 `attempts/{attemptId}/resolve`。必须有证据证明发送进程已停止，或供应商已封闭幂等键并保证迟到请求无法接单，才能确认 `submissionClosed: true`。无作业时提交 `no_job`，作业已登记且结束时提交 `job_inactive` 和 `jobId`。登记冲突或同一外呼得到不同作业 ID 时，核实全部已知作业结束后提交 `registration_conflict` 和完整 `jobIds`。矛盾的迟到证据会重新打开核查。执行的 `requestsSettled` 只代表 Agent 侧证据。向平台提交既有 `provider-check` 确认前，核查方还需拿到 n8n 停止及请求处置证据，核实平台待核查的所有供应商作业。工作流离开执行前须等待已接收的 Agent 运行结束。失败分支若需提前退出，应先冻结 Agent 并核对请求和登记证据，再提交可能触发重试的失败回调。
 
 ## 模型和岗位配置
 
@@ -37,7 +37,7 @@
 | 网关调用 | 约定 |
 | --- | --- |
 | POST `/requests` | `Idempotency-Key` 请求头是持久化 UUID，JSON 为 `{ model, phase, input, maxOutputTokens }`，phase 为 `summary` 或 `answer` |
-| GET `/requests/{key}` | 在模型配置 `lookup: true` 时启用，从同一幂等键读取已存在的供应商证据 |
+| GET `/requests/{key}` | 从同一幂等键读取已存在的供应商证据。会返回 `pending` 的异步网关须配置 `lookup: true` |
 | 200、201 或 202 | 提供 `status` 及可用的 `jobId`、`result`、`usage`。status 为 `pending`（需要 jobId）、`completed`（结构化 result）或带确切拒绝证据的 `rejected` |
 
 网络超时、不明确的状态和无法核实的调用进入待核查。租约接管使用查询或人工核查而避免重复提交。Worker 按当前供应商关联键记录迟到证据。结构化结果使用已接单的 JSON Schema 校验。岗位配置以 `{ "<role>": { "<stepVersion>": { ...JSON Schema... } } }` 提供，由 T08 定义各步骤的真实契约。支持 `screenwriter`、`script_reviewer`、`art_director`、`director`、`storyboard_director`、`image_producer`、`video_producer`、`sound_director` 和 `postproduction_editor`。岗位输出 Schema 的引用须在同一文档内。

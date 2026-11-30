@@ -10,7 +10,7 @@ from django.utils import timezone
 from . import context, queue
 from .adapters import AdapterUnavailable, Evidence, adapter_for, validated_result
 from .errors import AgentError
-from .models import Attempt, RequestReceipt, Run
+from .models import Attempt, RequestReceipt, Run, unresolved_attempts
 from .platform import PlatformClient, PlatformUnavailable
 
 
@@ -18,6 +18,10 @@ log = logging.getLogger(__name__)
 
 
 class Inactive(Exception):
+    pass
+
+
+class PredecessorReopened(Exception):
     pass
 
 
@@ -47,7 +51,7 @@ class Worker:
             Attempt.objects.filter(pk=row.pk, job_id=row.job_id, registered=False, registration_error="").update(**updates)
 
     def process(self, run_id, generation):
-        run = Run.objects.select_related("receipt", "session").filter(pk=run_id).first()
+        run = Run.objects.select_related("receipt__execution", "session").filter(pk=run_id).first()
         if run is None or not queue.owned(run, generation):
             return
         started = monotonic()
@@ -58,6 +62,9 @@ class Worker:
             return
         except PlatformUnavailable:
             status = "reconciling" if run.attempts.filter(state__in=queue.UNSETTLED).exists() else "running"
+            queue.defer(run.id, generation, status)
+        except PredecessorReopened:
+            status = "reconciling" if run.attempts.filter(state__in=queue.UNSETTLED).exists() else "queued"
             queue.defer(run.id, generation, status)
         except Inactive:
             self._inactive(run.id, generation)
@@ -102,11 +109,13 @@ class Worker:
 
     def _call(self, run, generation, adapter, phase, *, payload=None, summary=None, existing=None):
         remaining = (run.deadline - timezone.now()).total_seconds()
-        if remaining <= 0:
+        if remaining <= 0 or run.receipt.execution.frozen:
             raise Inactive
         execution_id = run.receipt.execution_id
         try:
-            granted = self.platform.context(execution_id, run.snapshot["scope"], timeout=min(4, remaining))
+            granted = self.platform.context(
+                execution_id, run.snapshot["scope"], timeout=min(4, remaining), reserve=existing is None,
+            )
         except AgentError as exc:
             if exc.status_code != 404:
                 raise
@@ -120,38 +129,48 @@ class Worker:
             raise Inactive
         if existing is not None and attempt.state not in queue.UNSETTLED:
             return attempt
-        remaining = (run.deadline - timezone.now()).total_seconds()
-        timeout = min(run.snapshot["model"]["timeoutSeconds"], remaining)
-        if timeout <= 0:
+        deadline_at, predecessor_reopened = queue.call_authorization(run.id, generation) or (None, False)
+        if predecessor_reopened:
             if existing is None:
-                queue.store_evidence(attempt.pk, Evidence("rejected"), None)
+                queue.cancel_unsent(attempt.pk, generation, retry=True)
+            raise PredecessorReopened
+        started = monotonic()
+        remaining = (deadline_at - timezone.now()).total_seconds() if deadline_at else 0
+        if remaining <= 0:
+            if existing is None:
+                queue.cancel_unsent(attempt.pk, generation)
             raise Inactive
-        evidence = (adapter.lookup(attempt.key, phase, timeout) if existing is not None
-                    else adapter.submit(attempt.key, phase, payload, timeout))
+        deadline = started + min(run.snapshot["model"]["timeoutSeconds"], remaining)
+        evidence = (adapter.lookup(attempt.key, phase, deadline) if existing is not None
+                    else adapter.submit(attempt.key, phase, payload, deadline))
         if evidence.state == "completed" and evidence.job_id:
             queue.store_evidence(attempt.pk, Evidence("submitted", evidence.job_id, usage=evidence.usage), None)
         schema = context.SUMMARY_SCHEMA if phase == "summary" else run.snapshot["schema"]
         value = validated_result(evidence, schema) if evidence.state == "completed" else None
         return queue.store_evidence(attempt.pk, evidence, value)
 
+    @transaction.atomic
     def _finish_answer(self, run, generation, attempt):
-        if attempt.state in queue.UNSETTLED or run.attempts.filter(job_id__gt="", registered=False).exists():
+        current = queue.locked_run(run.pk)
+        if not queue.owned(current, generation):
+            return
+        if current.attempts.filter(unresolved_attempts()).exists():
             # Hold the workflow result until the platform knows its provider jobs.
             queue.defer(run.id, generation, "reconciling")
             return
+        attempt = current.attempts.get(pk=attempt.pk)
         if attempt.state == "completed" and attempt.response is not None:
-            with transaction.atomic():
-                current = queue.locked_run(run.pk)
-                if queue.owned(current, generation):
-                    result = {"schemaVersion": run.snapshot["stepVersion"], "data": attempt.response}
-                    reply = attempt.response.get("reply")
-                    if not isinstance(reply, str):
-                        reply = json.dumps(attempt.response, ensure_ascii=False, indent=2)
-                    queue.finish(current, "succeeded", result=result, reply=reply)
+            result = {"schemaVersion": run.snapshot["stepVersion"], "data": attempt.response}
+            reply = attempt.response.get("reply")
+            if not isinstance(reply, str):
+                reply = json.dumps(attempt.response, ensure_ascii=False, indent=2)
+            queue.finish(current, "succeeded", result=result, reply=reply)
         elif attempt.state == "completed":
-            self._fail(run.pk, generation, "invalid_model_output", "Model output did not match the role output contract.")
+            error = queue.problem("invalid_model_output", "Model output did not match the role output contract.")
+            queue.finish(current, "failed", error=error)
         else:
-            self._fail(run.pk, generation, "provider_rejected", "The model provider did not produce a result.")
+            error = queue.problem("provider_rejected", "The model provider did not produce a result.")
+            queue.finish(current, "failed", error=error)
 
     @staticmethod
     @transaction.atomic

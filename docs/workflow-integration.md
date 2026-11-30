@@ -32,4 +32,4 @@ API 环境设置 `STUDIO_WORKFLOW_SERVICE_TOKEN`，n8n 的出站 HTTP 节点使�
 
 供应商请求已发出、接单状态未知且暂时无法取得作业 ID 时，工作流保留该执行，让它超时后进入核查。只有确认供应商未接单、或已登记待核查的作业 ID，才可回调 `provider_busy`。
 
-使用 Agent 的工作流在提交供应商核查确认前，核查方需冻结 Agent 执行并同时检查 Agent 与 n8n 的请求和作业证据。Agent 使用独立的平台权限，供应商登记子步骤键以 `agent:` 开头。参见 [T07 Agent 服务接入](agent-service-api.md#调用与核查)。
+使用 Agent 的工作流在提交供应商核查确认前，核查方需冻结 Agent 执行并同时检查 Agent 与 n8n 的请求和作业证据。Agent 使用独立的平台权限。模型提交前向平台登记潜在的供应商请求，供应商登记子步骤键以 `agent:` 开头。已登记潜在请求的执行失败时，平台在核查结束后才允许重试。参见 [T07 Agent 服务接入](agent-service-api.md#调用与核查)。

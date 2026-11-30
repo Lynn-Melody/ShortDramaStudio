@@ -121,7 +121,9 @@ class RegisterProviderJob(WorkflowView):
             raise PermissionDenied("Step key belongs to a different service identity.")
         # The URL converter limits characters and length to the wire identifier grammar.
         try:
-            configured_scheduler().register_provider_job(execution.id, stepKey, data["provider"], data["jobId"])
+            configured_scheduler().register_provider_job(
+                execution.id, stepKey, data["provider"], data["jobId"], allow_failed_reconciliation=request.auth == "agent",
+            )
         except StateConflict as exc:
             raise WorkflowConflict(str(exc)) from exc
         return Response(status=204)
@@ -138,6 +140,7 @@ class ProviderCheck(WorkflowView):
             "pending": (
                 execution.task.current_execution_id == execution.id and execution.task.blocked_reason == PROVIDER_CHECK
             ),
+            **({"agentRequestsReserved": True} if execution.provider_requests_reserved else {}),
             "jobs": [
                 {"stepKey": key, "provider": job["provider"], "jobId": job["job_id"]}
                 for key, job in sorted(execution.provider_jobs.items())

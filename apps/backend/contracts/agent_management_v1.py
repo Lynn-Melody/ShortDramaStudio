@@ -1,5 +1,6 @@
 """Public workbench contract for agents, shared skills and read-only history."""
 
+from drf_spectacular.utils import extend_schema_serializer
 from rest_framework import serializers as s
 
 from .production_v1 import Object, Text
@@ -53,6 +54,7 @@ class AgentCreate(Object):
     skillIds = s.ListField(child=s.UUIDField(), max_length=50, required=False)
 
 
+@extend_schema_serializer(component_name="PatchedAgentUpdate")
 class AgentUpdate(Object):
     configVersion = s.IntegerField(min_value=1)
     name = s.CharField(max_length=200, required=False)
@@ -77,6 +79,7 @@ class SkillCreate(Object):
     content = Text(max_length=50000, trim_whitespace=False)
 
 
+@extend_schema_serializer(component_name="PatchedSkillUpdate")
 class SkillUpdate(Object):
     version = s.IntegerField(min_value=1)
     name = s.CharField(max_length=200, required=False)

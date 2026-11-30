@@ -1,7 +1,7 @@
 """Versioned management operations and ordered, read-only history."""
 
 from django.db import transaction
-from django.db.models import Exists, F, OuterRef, Q, Subquery
+from django.db.models import Exists, F, OuterRef, Subquery
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -11,7 +11,7 @@ from studio.pagination import Key, paginate
 from . import registry
 from .errors import conflict
 from .models import (
-    ACTIVE, UNSETTLED, Agent, AgentConfig, Attempt, Mount, RequestReceipt, Run, Session, Skill, SkillVersion,
+    ACTIVE, Agent, AgentConfig, Attempt, Mount, RequestReceipt, Run, Session, Skill, SkillVersion, unresolved_attempts,
 )
 from .redact import redact
 
@@ -131,9 +131,7 @@ def delete_agent(agent_id):
     if agent.started:
         raise conflict("agent_started", "Stop the Agent before deleting it.")
     runs = Run.objects.filter(session__agent=agent)
-    outstanding = Attempt.objects.filter(run__session__agent=agent).filter(
-        Q(state__in=UNSETTLED) | Q(registration_error__gt="") | (Q(job_id__gt="") & Q(registered=False))
-    )
+    outstanding = Attempt.objects.filter(unresolved_attempts(), run__session__agent=agent)
     if runs.filter(status__in=ACTIVE).exists() or outstanding.exists():
         raise conflict("agent_busy", "The Agent still has unfinished or unverified runs.")
     current_skills(current_config(agent).skill_ids, lock=True)

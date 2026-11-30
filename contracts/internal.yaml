@@ -110,6 +110,52 @@ paths:
               schema:
                 $ref: '#/components/schemas/WorkflowError'
           description: ''
+    post:
+      operationId: executions_agent_context_create
+      summary: Reserve provider reconciliation before a new external submission
+      parameters:
+      - in: path
+        name: executionId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - executions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecutionIdentity'
+        required: true
+      security:
+      - platformAgent: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentExecutionContext'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
   /internal/v1/executions/{executionId}/agent-input-reads:
     post:
       operationId: executions_agent_input_reads_create
@@ -739,6 +785,9 @@ components:
       properties:
         pending:
           type: boolean
+        agentRequestsReserved:
+          type: boolean
+          description: Agent provider requests require verification.
         jobs:
           type: array
           items:

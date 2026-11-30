@@ -73,6 +73,7 @@ SPECTACULAR_SETTINGS = {
     "TITLE": "Short Drama Studio API",
     "VERSION": "1.0.0",
     "OAS_VERSION": "3.1.0",
+    "COMPONENT_SPLIT_PATCH": False,
     # Name public enums that share a field name. Internal enum names stay unchanged.
     "ENUM_NAME_OVERRIDES": {
         "TaskStateEnum": "contracts.public_v1.TASK_STATES",

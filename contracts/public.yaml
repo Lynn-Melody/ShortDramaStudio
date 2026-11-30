@@ -205,6 +205,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/PatchedAgentUpdate'
+        required: true
       security:
       - cookieAuth: []
       responses:
@@ -1637,6 +1638,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/PatchedSkillUpdate'
+        required: true
       security:
       - cookieAuth: []
       responses:
@@ -2597,6 +2599,8 @@ components:
             type: string
             format: uuid
           maxItems: 50
+      required:
+      - configVersion
     PatchedSkillUpdate:
       type: object
       properties:
@@ -2612,6 +2616,8 @@ components:
         content:
           type: string
           maxLength: 50000
+      required:
+      - version
     ProjectCreate:
       type: object
       properties:

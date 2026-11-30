@@ -78,5 +78,18 @@ class AgentExecutionEvidence(Object):
 
 
 class AgentAttemptResolution(ExecutionIdentity):
-    evidence = s.ChoiceField(choices=["no_job", "job_inactive"])
+    evidence = s.ChoiceField(choices=["no_job", "job_inactive", "registration_conflict"])
+    submissionClosed = s.BooleanField(help_text="Verified that the sender stopped or the provider key cannot submit.")
     jobId = Text(max_length=200, required=False, trim_whitespace=False)
+    jobIds = s.ListField(child=Text(max_length=200, trim_whitespace=False), max_length=100, required=False)
+
+    def validate(self, attrs):
+        if self.initial_data.get("submissionClosed") is not True:
+            raise ValidationError({"submissionClosed": "Confirmation requires a closed submission."})
+        expected = {"no_job": set(), "job_inactive": {"jobId"}, "registration_conflict": {"jobIds"}}
+        if (attrs.keys() & {"jobId", "jobIds"}) != expected[attrs["evidence"]]:
+            raise ValidationError("Only supply the job evidence required by this resolution.")
+        jobs = attrs.get("jobIds", [])
+        if "jobIds" in attrs and (not jobs or len(jobs) != len(set(jobs))):
+            raise ValidationError({"jobIds": "Provide all known jobs without duplicates."})
+        return attrs

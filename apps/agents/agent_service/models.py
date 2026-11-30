@@ -6,7 +6,14 @@ from django.utils import timezone
 
 
 ACTIVE = ("queued", "running", "reconciling")
-UNSETTLED = ("intent", "submitted", "unknown")
+UNSETTLED = ("intent", "submitted", "unknown", "disputed")
+
+
+
+def unresolved_attempts():
+    return Q(state__in=UNSETTLED) | (
+        ~Q(state="resolved") & (Q(registration_error__gt="") | (Q(job_id__gt="") & Q(registered=False)))
+    )
 
 
 class Agent(models.Model):

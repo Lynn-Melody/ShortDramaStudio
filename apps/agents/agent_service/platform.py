@@ -1,10 +1,13 @@
 """Narrow Agent-to-platform HTTP client."""
 
+from time import monotonic
+
 import httpx
 from django.conf import settings
 from django.utils.dateparse import parse_datetime
 
 from .errors import AgentError
+from .transport import exchange
 
 
 class PlatformUnavailable(Exception):
@@ -19,13 +22,15 @@ class PlatformClient:
         url = f"{settings.AGENT_PLATFORM_URL.rstrip('/')}/internal/v1/executions/{execution_id}/{resource}"
         kwargs = {"params": payload} if method == "GET" else {"json": payload}
         try:
-            return httpx.request(method, url, timeout=timeout, trust_env=False,
-                                 headers={"Authorization": f"Bearer {token}"}, **kwargs)
-        except httpx.HTTPError as exc:
+            return exchange(method, url, deadline=monotonic() + timeout, max_bytes=2 * 1024 * 1024,
+                            headers={"Authorization": f"Bearer {token}"}, **kwargs)
+        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as exc:
             raise PlatformUnavailable from exc
 
-    def context(self, execution_id, scope, *, timeout=4):
-        response = self._request("GET", execution_id, "agent-context", scope, timeout=timeout)
+    def context(self, execution_id, scope, *, timeout=4, reserve=False):
+        method = "POST" if reserve else "GET"
+        payload = {**scope, "executionId": str(execution_id)} if reserve else scope
+        response = self._request(method, execution_id, "agent-context", payload, timeout=timeout)
         if response.status_code == 404:
             raise AgentError(404, "execution_not_found", "Execution is unavailable to this caller.")
         if response.status_code != 200:
@@ -33,8 +38,12 @@ class PlatformClient:
         try:
             payload = response.json()
             deadline = parse_datetime(payload["deadlineAt"])
+            refs = payload["inputRefs"]
             if (deadline is None or deadline.utcoffset() is None or type(payload["active"]) is not bool
-                    or not isinstance(payload["fixedInput"], dict) or not isinstance(payload["inputRefs"], list)):
+                    or not isinstance(payload["fixedInput"], dict) or not isinstance(refs, list)
+                    or any(not isinstance(ref, dict) or not all(
+                        isinstance(ref.get(key), str) for key in ("assetKey", "kind", "versionId")
+                    ) for ref in refs)):
                 raise ValueError
             return {**payload, "deadlineAt": deadline}
         except (KeyError, ValueError, TypeError, AttributeError) as exc:

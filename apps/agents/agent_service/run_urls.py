@@ -66,7 +66,7 @@ class ResolveAttempt(AgentView):
         data = self.body(schema.AgentAttemptResolution, request)
         if data["executionId"] != str(executionId):
             raise ValidationError({"executionId": ["Must match the path."]})
-        reconcile.resolve(executionId, intake.scope_for(data), attemptId, data["evidence"], data.get("jobId"))
+        reconcile.resolve(executionId, intake.scope_for(data), attemptId, data)
         return Response(status=204)
 
 

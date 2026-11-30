@@ -323,15 +323,27 @@ components:
           format: uuid
         evidence:
           $ref: '#/components/schemas/EvidenceEnum'
+        submissionClosed:
+          type: boolean
+          description: Verified that the sender stopped or the provider key cannot
+            submit.
         jobId:
           type: string
           minLength: 1
           maxLength: 200
+        jobIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 200
+          maxItems: 100
       required:
       - evidence
       - executionId
       - projectId
       - schemaVersion
+      - submissionClosed
       - taskId
     AgentExecutionEvidence:
       type: object
@@ -555,10 +567,12 @@ components:
       enum:
       - no_job
       - job_inactive
+      - registration_conflict
       type: string
       description: |-
         * `no_job` - no_job
         * `job_inactive` - job_inactive
+        * `registration_conflict` - registration_conflict
     ExecutionIdentityRequest:
       type: object
       properties:

@@ -5,7 +5,7 @@ from datetime import timedelta
 from django.db import transaction
 from django.db.models import Exists, F, Min, OuterRef, Q, Subquery
 from django.db.models.fields import IntegerField
-from django.db.models.functions import Cast, Greatest
+from django.db.models.functions import Cast, Greatest, Least, Now
 from django.utils import timezone
 
 from .models import ACTIVE, UNSETTLED, Attempt, ExecutionFence, Pool, PoolProject, Run, Session
@@ -57,8 +57,8 @@ def _claim_pool(key):
     if pool is None:
         return None
     runs = pool.runs.filter(status__in=ACTIVE)
-    held = runs.annotate(unsettled=Exists(Attempt.objects.filter(run_id=OuterRef("pk"), state__in=UNSETTLED)))
-    held = held.filter(Q(lease_until__gt=now) | Q(unsettled=True))
+    unsettled_attempts = Attempt.objects.filter(run_id=OuterRef("pk"), state__in=UNSETTLED)
+    held = runs.filter(Q(lease_until__gt=now) | Q(Exists(unsettled_attempts)))
     occupied = held.count()
     # Use the tightest active snapshot when a deployment changes a shared pool limit.
     capacity = runs.aggregate(value=Min(Cast("snapshot__model__parallelism", IntegerField())))["value"]
@@ -69,7 +69,10 @@ def _claim_pool(key):
     project_turn = PoolProject.objects.filter(pool=pool, project_id=OuterRef("receipt__execution__project_id"))
     eligible = runs.filter(
         Q(lease_until__isnull=True) | Q(lease_until__lte=now), next_action_at__lte=now,
-    ).filter(~Exists(predecessor))
+    ).filter(~Exists(predecessor), ~Exists(unsettled_attempts.filter(state="disputed"))).exclude(
+        Q(status="reconciling") & (Q(deadline__lte=now) | Q(receipt__execution__frozen=True))
+        & Q(Exists(unsettled_attempts)),
+    )
     if occupied >= capacity:
         eligible = eligible.filter(Exists(held.filter(pk=OuterRef("pk"))))
     run = eligible.annotate(last_served=Subquery(project_turn.values("last_claimed")[:1])).select_related(
@@ -125,21 +128,60 @@ def prepare_call(run_id, generation, execution_id, phase, manifest, *, existing=
     return run.attempts.create(phase=phase, generation=generation, manifest=manifest)
 
 
+def call_authorization(run_id, generation):
+    earlier = Run.objects.filter(session_id=OuterRef("session_id"), turn_no__lt=OuterRef("turn_no"), status__in=ACTIVE)
+    disputed = Attempt.objects.filter(run_id=OuterRef("pk"), state="disputed")
+    return Run.objects.filter(
+        pk=run_id, generation=generation, status="running", lease_until__gt=Now(),
+        deadline__gt=Now(), receipt__execution__frozen=False,
+    ).filter(~Exists(disputed)).annotate(
+        deadline_at=Least("deadline", "lease_until"), predecessor_reopened=Exists(earlier),
+    ).values_list("deadline_at", "predecessor_reopened").first()
+
+
+def cancel_unsent(attempt_id, generation, *, retry=False):
+    attempt = Attempt.objects.filter(pk=attempt_id, generation=generation, state="intent", job_id="")
+    if retry:
+        attempt.delete()
+    else:
+        attempt.update(state="rejected")
+
+
+def reopen_for_evidence(run):
+    if run.finished_at is None:
+        return
+    run.status = "reconciling"
+    run.finished_at = None
+    run.result = run.reply = run.error = None
+    run.save(update_fields=["status", "finished_at", "result", "reply", "error"])
+
+
 @transaction.atomic
 def store_evidence(attempt_id, evidence, value):
     """Late responses may add evidence. Only the current lease owner completes the run."""
+    run_id = Attempt.objects.values_list("run_id", flat=True).get(pk=attempt_id)
+    run = locked_run(run_id)
     attempt = Attempt.objects.select_for_update().get(pk=attempt_id)
-    if evidence.job_id and attempt.job_id and evidence.job_id != attempt.job_id:
+    job = evidence.job_id
+    if job and attempt.job_id and job != attempt.job_id:
+        if job not in attempt.conflicting_job_ids:
+            attempt.conflicting_job_ids.append(job)
+        elif attempt.state == "resolved" and evidence.state != "submitted":
+            return attempt
         attempt.registration_error = "provider_job_conflict"
-        attempt.state = "unknown"
-        if evidence.job_id not in attempt.conflicting_job_ids:
-            attempt.conflicting_job_ids.append(evidence.job_id)
+        attempt.state = "disputed"
         attempt.save(update_fields=["registration_error", "state", "conflicting_job_ids"])
+        reopen_for_evidence(run)
         return attempt
-    if evidence.job_id and not attempt.job_id:
-        attempt.job_id = evidence.job_id
+
+    new_job = bool(job and not attempt.job_id)
+    if new_job:
+        attempt.job_id = job
         attempt.registered = False
-    if attempt.state in UNSETTLED:
+    if attempt.state == "resolved" and (new_job or (job and evidence.state == "submitted")):
+        attempt.state = "disputed"
+        reopen_for_evidence(run)
+    elif attempt.state in UNSETTLED and attempt.state != "disputed":
         # A transport error on a later poll does not erase a confirmed job ID or receipt.
         attempt.state = "submitted" if evidence.state == "unknown" and attempt.job_id else evidence.state
         attempt.response = value

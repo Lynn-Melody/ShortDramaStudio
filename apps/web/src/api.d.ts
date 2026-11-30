@@ -812,14 +812,14 @@ export interface components {
          */
         OutcomeEnum: "completed" | "failed" | "expired" | "wait_for_children";
         PatchedAgentUpdate: {
-            configVersion?: number;
+            configVersion: number;
             name?: string;
             modelId?: string;
             prompt?: string;
             skillIds?: string[];
         };
         PatchedSkillUpdate: {
-            version?: number;
+            version: number;
             name?: string;
             description?: string;
             content?: string;
@@ -1418,7 +1418,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
                 "application/json": components["schemas"]["PatchedAgentUpdate"];
             };
@@ -2834,7 +2834,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
                 "application/json": components["schemas"]["PatchedSkillUpdate"];
             };
