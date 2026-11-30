@@ -53,6 +53,7 @@ export function AgentForm({ agent, onSaved, onCancel }: {
 
   return (
     <form onSubmit={submit}>
+      <fieldset className="form-fields" disabled={save.busy}>
       <label htmlFor="agent-name">名称</label>
       <input id="agent-name" required maxLength={200} value={draft.name} onChange={event => set('name', event.target.value)} />
       <label htmlFor="agent-model">模型</label>
@@ -79,6 +80,7 @@ export function AgentForm({ agent, onSaved, onCancel }: {
         {skills.query.hasNextPage && (
           <button type="button" className="more" onClick={() => skills.query.fetchNextPage()}>加载更多技能</button>
         )}
+      </fieldset>
       </fieldset>
       {tooManySkills && <p role="alert" className="error">一个 Agent 最多挂载 {MAX_SKILLS} 项技能。</p>}
       {save.message && <p role="alert" className="error">{save.message}</p>}

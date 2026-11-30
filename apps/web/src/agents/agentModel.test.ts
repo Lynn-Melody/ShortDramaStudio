@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ApiError } from '../api'
 import type { AgentTurn } from './agentApi'
 import {
-  addOlderTurns, changedFields, deletionBlock, describeError, isTurnOpen, mergeTurns, newerTurnQuery, openTurnQuery, rebaseDraft,
+  addOlderTurns, changedFields, remainingOpenQuery, deletionBlock, describeError, isTurnOpen, mergeTurns, newerTurnQuery, openTurnQuery, rebaseDraft,
   toggleSkill,
 } from './agentModel'
 
@@ -33,6 +33,13 @@ describe('turn log', () => {
     expect(newerTurnQuery([])).toEqual({ afterTurn: 0 })
     // An old open turn does not hold back newer pages: they continue from the latest turn read.
     expect(newerTurnQuery([turn(1, 'running', null), turn(300)])).toEqual({ afterTurn: 300 })
+  })
+
+  it('pages on through a refresh only while later turns are still shown as unfinished', () => {
+    const page = { items: [turn(1, 'running', null), turn(2)], hasMoreAfter: true }
+    expect(remainingOpenQuery([...page.items, turn(3), turn(9, 'running', null)], page)).toEqual({ fromTurn: 9 })
+    expect(remainingOpenQuery([...page.items, turn(3)], page)).toBeNull()
+    expect(remainingOpenQuery([...page.items, turn(3, 'running', null)], { ...page, hasMoreAfter: false })).toBeNull()
   })
 
   it('adds an older page without reverting turns that were refreshed meanwhile', () => {

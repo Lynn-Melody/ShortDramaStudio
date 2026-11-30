@@ -253,8 +253,10 @@ test('the log opens at the latest turn and keeps the reader in place while turns
   expect(Math.abs(await top(16) - before)).toBeLessThan(2)
 
   // Jumping to the latest pins the log to the bottom for later replies.
-  await jump.click()
+  await jump.focus()
+  await page.keyboard.press('Enter')
   await expect(jump).toBeHidden()
+  await expect(log(page)).toBeFocused()
   fake.finish(fake.request(writer.id, '再一个请求', '长会话').id, { reply: '再一个回复' })
   await expect(turn(page, 27)).toBeInViewport()
   expect(await distanceToBottom()).toBeLessThan(2)
@@ -352,8 +354,18 @@ test('service outages are reported and stale edits keep the typed changes', asyn
   await dialog.getByLabel('名称').fill('短剧主笔')
   // Another member saved a different model first.
   Object.assign(writer, { configVersion: 2, modelId: 'fixture-text-b', modelName: '测试模型 B' })
+  // Hold the save so the pending state can be checked: fields are read-only, nothing typed is lost.
+  let release = () => {}
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(`**/api/v1/agents/${writer.id}`, async route => {
+    if (route.request().method() === 'PATCH') await held
+    await route.fallback()
+  })
   await dialog.getByRole('button', { name: '保存' }).click()
+  await expect(dialog.getByLabel('名称')).toBeDisabled()
+  release()
   await expect(dialog.getByRole('alert')).toContainText('已在别处保存了第 2 版')
+  await expect(dialog.getByRole('alert')).toContainText('Agent configuration was changed by another edit.')
   await expect(dialog.getByLabel('名称')).toHaveValue('短剧主笔')
   await expect(dialog.getByLabel('模型')).toHaveValue('fixture-text-b')
   await dialog.getByRole('button', { name: '保存' }).click()
@@ -375,5 +387,12 @@ test('new turns keep arriving while an old turn stays open across many pages', a
     fake.finish(fake.request(writer.id, `请求 ${index}`, '长会话').id, { reply: `回复 ${index}` })
   }
   await expect(turn(page, 14)).toContainText('回复 14')
+  await expect(turn(page, 1)).toContainText('处理中')
+
+  // A later turn shown as unfinished, beyond the first refresh page, still receives its reply.
+  const later = fake.request(writer.id, '较晚的请求', '长会话')
+  await expect(turn(page, 15)).toContainText('处理中')
+  fake.finish(later.id, { reply: '较晚的回复' })
+  await expect(turn(page, 15)).toContainText('较晚的回复')
   await expect(turn(page, 1)).toContainText('处理中')
 })

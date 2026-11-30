@@ -79,3 +79,4 @@
 .agent-notice{padding:8px 15px;border-bottom:1px solid var(--line)}
 .skill-detail .empty,.agent-conversation .empty{padding-top:55px}
 .hint{color:var(--muted);font-size:12px}
+.studio-dialog fieldset.form-fields{border:0;margin:0;padding:0;max-height:none;overflow:visible}

@@ -50,6 +50,17 @@ export function openTurnQuery(turns: AgentTurn[]): TurnQuery | null {
   return open.length ? { fromTurn: Math.min(...open.map(turn => turn.turnNo)) } : null
 }
 
+/**
+ * After one refresh page, jump to the next turn still shown as unfinished beyond it, skipping finished
+ * turns, so a later open turn that finishes first is updated however far apart the two are.
+ */
+export function remainingOpenQuery(turns: AgentTurn[], page: { items: AgentTurn[]; hasMoreAfter: boolean }): TurnQuery | null {
+  if (!page.hasMoreAfter || !page.items.length) return null
+  const last = Math.max(...page.items.map(turn => turn.turnNo))
+  const later = turns.filter(turn => isTurnOpen(turn) && turn.turnNo > last).map(turn => turn.turnNo)
+  return later.length ? { fromTurn: Math.min(...later) } : null
+}
+
 /** Turns newer than every turn read so far; each poll continues from the latest known turn. */
 export const newerTurnQuery = (turns: AgentTurn[]): TurnQuery =>
   ({ afterTurn: turns.length ? Math.max(...turns.map(turn => turn.turnNo)) : 0 })

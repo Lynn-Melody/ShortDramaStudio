@@ -2,7 +2,7 @@ import { type InfiniteData, type QueryClient, useInfiniteQuery, useQuery, useQue
 import { useCallback } from 'react'
 import { usePollInterval } from '../hooks'
 import { agentApi, agentKeys, type AgentDetail, type SkillDetail } from './agentApi'
-import { addOlderTurns, mergeTurns, newerTurnQuery, openTurnQuery, type TurnLog } from './agentModel'
+import { addOlderTurns, mergeTurns, newerTurnQuery, openTurnQuery, remainingOpenQuery, type TurnLog } from './agentModel'
 
 type Page<T> = { items: T[]; nextCursor: string | null }
 
@@ -40,8 +40,8 @@ export const useModels = () => useQuery({ queryKey: agentKeys.models, queryFn: a
 const MAX_FORWARD_PAGES = 5
 
 /**
- * The turn log of one session. The first read takes the latest page. Each later poll refreshes the
- * earliest unfinished turn and continues fetching newer turns from the latest one known, so new
+ * The turn log of one session. The first read takes the latest page. Each later poll refreshes
+ * unfinished turns, from the earliest and then each later one still open, then continues fetching newer turns from the latest one known, so new
  * turns keep arriving however long an old turn stays open. Results merge by turn ID into whatever
  * is cached when the poll returns.
  */
@@ -58,8 +58,12 @@ export function useTurnLog(agentId: string, sessionId: string) {
         return mergeTurns({ turns: [], olderCursor: null }, page.items, page.nextCursor)
       }
       let log = current
-      const open = openTurnQuery(current.turns)
-      if (open) log = mergeTurns(log, (await agentApi.turns(agentId, sessionId, open)).items)
+      let refresh = openTurnQuery(current.turns)
+      for (let index = 0; refresh && index < MAX_FORWARD_PAGES; index++) {
+        const page = await agentApi.turns(agentId, sessionId, refresh)
+        log = mergeTurns(log, page.items)
+        refresh = remainingOpenQuery(log.turns, page)
+      }
       for (let index = 0; index < MAX_FORWARD_PAGES; index++) {
         const page = await agentApi.turns(agentId, sessionId, newerTurnQuery(log.turns))
         log = mergeTurns(log, page.items)

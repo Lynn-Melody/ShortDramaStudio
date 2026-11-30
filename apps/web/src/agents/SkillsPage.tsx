@@ -138,6 +138,7 @@ function SkillForm({ skill, onSaved, onCancel }: {
 
   return (
     <form onSubmit={submit}>
+      <fieldset className="form-fields" disabled={save.busy}>
       <label htmlFor="skill-name">名称</label>
       <input id="skill-name" required maxLength={200} value={draft.name} onChange={event => set('name', event.target.value)} />
       <label htmlFor="skill-description">用途（可选）</label>
@@ -145,6 +146,7 @@ function SkillForm({ skill, onSaved, onCancel }: {
       <label htmlFor="skill-content">技能内容</label>
       <textarea id="skill-content" required maxLength={50_000} rows={7} value={draft.content}
         onChange={event => set('content', event.target.value)} />
+      </fieldset>
       {save.message && <p role="alert" className="error">{save.message}</p>}
       <div className="agent-actions">
         <button type="button" onClick={onCancel}>取消</button>
