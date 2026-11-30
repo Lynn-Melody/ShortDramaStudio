@@ -41,7 +41,8 @@ const MAX_FORWARD_PAGES = 5
 
 /**
  * The turn log of one session. The first read takes the latest page. Each later poll refreshes
- * unfinished turns, from the earliest and then each later one still open, then continues fetching newer turns from the latest one known, so new
+ * unfinished turns, from where the previous poll stopped (else the earliest) and then each later one
+ * still open, then continues fetching newer turns from the latest one known, so new
  * turns keep arriving however long an old turn stays open. Results merge by turn ID into whatever
  * is cached when the poll returns.
  */
@@ -58,8 +59,14 @@ export function useTurnLog(agentId: string, sessionId: string) {
         return mergeTurns({ turns: [], olderCursor: null }, page.items, page.nextCursor)
       }
       let log = current
-      let refresh = openTurnQuery(current.turns)
-      for (let index = 0; refresh && index < MAX_FORWARD_PAGES; index++) {
+      let refresh = openTurnQuery(current.turns, current.refreshAfter)
+      let stoppedAt: number | undefined
+      for (let index = 0; refresh; index++) {
+        if (index === MAX_FORWARD_PAGES) {
+          // Too many open turns for one poll: the next poll continues from here.
+          stoppedAt = Math.max(...log.turns.filter(turn => turn.turnNo < refresh!.fromTurn!).map(turn => turn.turnNo), 0)
+          break
+        }
         const page = await agentApi.turns(agentId, sessionId, refresh)
         log = mergeTurns(log, page.items)
         refresh = remainingOpenQuery(log.turns, page)
@@ -70,7 +77,7 @@ export function useTurnLog(agentId: string, sessionId: string) {
         if (!page.hasMoreAfter || !page.items.length) break
       }
       const latest = client.getQueryData<TurnLog>(queryKey) ?? current
-      return mergeTurns(latest, log.turns)
+      return { ...mergeTurns(latest, log.turns), refreshAfter: stoppedAt }
     },
     refetchInterval: interval,
   })

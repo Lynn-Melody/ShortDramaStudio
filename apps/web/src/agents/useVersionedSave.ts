@@ -1,9 +1,9 @@
 import { useState } from 'react'
-import { describeError, FIELD_LABELS, isConflict, rebaseDraft } from './agentModel'
+import { describeError, FIELD_LABELS, isStaleVersion, rebaseDraft } from './agentModel'
 
 /**
- * Save a form against the version it was opened at. When another save got there first (409 with a
- * newer version), the draft moves onto that version: untouched fields take the new values and the
+ * Save a form against the version it was opened at. When another save got there first (409
+ * stale_version), the draft moves onto that version: untouched fields take the new values and the
  * user's own changes stay for another save. Any other failure keeps the draft and shows the reason.
  * Fields are read-only while a save is pending (see `busy`), so the draft passed in is still current.
  */
@@ -26,15 +26,14 @@ export function useVersionedSave<T, D extends Record<string, unknown>>({ initial
     try {
       await afterSave(await write(base, draft))
     } catch (exc) {
-      const latest = base && isConflict(exc) ? await readLatest().catch(() => null) : null
-      if (base && latest && versionOf(latest) !== versionOf(base)) {
+      // Only a stale version is rebased; other conflicts keep the draft as it is and show the reason.
+      const latest = base && isStaleVersion(exc) ? await readLatest().catch(() => null) : null
+      if (base && latest) {
         const rebased = rebaseDraft(draft, draftOf(base), draftOf(latest))
         setBase(latest)
         setDraft(rebased.draft)
         const both = rebased.overlapping.map(key => FIELD_LABELS[key] ?? key).join('、')
-        // The service does not say which conflict this was, so its own reason is shown too.
-        setMessage(`保存未成功：${describeError(exc)}
-已在别处保存了第 ${versionOf(latest)} 版，未修改的内容已更新为最新值。${both
+        setMessage(`已在别处保存了第 ${versionOf(latest)} 版，未修改的内容已更新为最新值。${both
           ? `你和对方都修改了：${both}，再次保存将采用你的内容。`
           : '你的修改仍保留，可再次保存。'}`)
       } else {

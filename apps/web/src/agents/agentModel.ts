@@ -34,20 +34,28 @@ export function deletionBlock(agent: Pick<AgentSummary, 'status'>, sessions: Pic
   return ''
 }
 
-/** The turns of one session read so far, in turn order, and the cursor for the page before them. */
-export type TurnLog = { turns: AgentTurn[]; olderCursor: string | null }
+/**
+ * The turns of one session read so far, in turn order, and the cursor for the page before them.
+ * refreshAfter is where the last poll stopped refreshing open turns, so the next one continues there.
+ */
+export type TurnLog = { turns: AgentTurn[]; olderCursor: string | null; refreshAfter?: number }
 
 /** Merge a page into the log by stable turn ID: refreshed turns replace the old copy, new ones are added. */
 export function mergeTurns(log: TurnLog, items: AgentTurn[], olderCursor = log.olderCursor): TurnLog {
   const byId = new Map(log.turns.map(turn => [turn.id, turn]))
   for (const item of items) byId.set(item.id, item)
-  return { turns: [...byId.values()].sort((left, right) => left.turnNo - right.turnNo), olderCursor }
+  return { ...log, turns: [...byId.values()].sort((left, right) => left.turnNo - right.turnNo), olderCursor }
 }
 
-/** The earliest unfinished turn, refreshed each poll so its reply lands even when its ID is unchanged. */
-export function openTurnQuery(turns: AgentTurn[]): TurnQuery | null {
-  const open = turns.filter(isTurnOpen)
-  return open.length ? { fromTurn: Math.min(...open.map(turn => turn.turnNo)) } : null
+/**
+ * Where a poll starts refreshing unfinished turns, so replies land even when a turn's ID is unchanged:
+ * the first open turn after where the previous poll stopped, wrapping round to the earliest.
+ */
+export function openTurnQuery(turns: AgentTurn[], after = 0): TurnQuery | null {
+  const open = turns.filter(isTurnOpen).map(turn => turn.turnNo)
+  if (!open.length) return null
+  const next = open.filter(turnNo => turnNo > after)
+  return { fromTurn: Math.min(...(next.length ? next : open)) }
 }
 
 /**
@@ -113,7 +121,8 @@ export const FIELD_LABELS: Record<string, string> = {
   name: '名称', modelId: '模型', prompt: '提示词', skillIds: '技能', description: '用途', content: '技能内容',
 }
 
-export const isConflict = (error: unknown) => error instanceof ApiError && error.status === 409
+/** The service's code for saving against a configuration or skill version that is no longer current. */
+export const isStaleVersion = (error: unknown) => error instanceof ApiError && error.status === 409 && error.code === 'stale_version'
 export const isMissing = (error: unknown) => error instanceof ApiError && error.status === 404
 
 const clock = new Intl.DateTimeFormat('zh-CN', {

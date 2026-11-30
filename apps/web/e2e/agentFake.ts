@@ -133,8 +133,9 @@ export class AgentFake {
     return { items: all.slice(start, end).reverse(), nextCursor: start > 0 ? String(start + 1) : null, hasMoreAfter: false }
   }
 
-  private conflict(route: Route, detail: string) {
-    return route.fulfill({ status: 409, json: { detail } })
+  /** Conflicts carry the service's stable codes (stale_version, agent_started, agent_busy, skill_mounted). */
+  private conflict(route: Route, code: string, detail: string) {
+    return route.fulfill({ status: 409, json: { code, detail } })
   }
 
   async install(page: Page, username = 'fixture-director') {
@@ -165,11 +166,11 @@ export class AgentFake {
       const skill = this.skills.find(item => item.id === parts[1])
       if (!skill) return missing()
       if (method === 'PATCH') {
-        if (body.version !== skill.version) return this.conflict(route, 'Skill was changed by another edit.')
+        if (body.version !== skill.version) return this.conflict(route, 'stale_version', 'Skill has changed. Reload it before saving.')
         Object.assign(skill, pick(body, ['name', 'description', 'content']), { version: skill.version + 1 })
       }
       if (method === 'DELETE') {
-        if (this.agents.some(agent => agent.skillIds.includes(skill.id))) return this.conflict(route, 'Skill is still mounted.')
+        if (this.agents.some(agent => agent.skillIds.includes(skill.id))) return this.conflict(route, 'skill_mounted', 'Detach the skill from all Agents before deleting it.')
         this.skills = this.skills.filter(item => item !== skill)
         return route.fulfill({ status: 204 })
       }
@@ -198,15 +199,15 @@ export class AgentFake {
       return route.fulfill({ json: this.agentDetail(agent) })
     }
     if (method === 'PATCH') {
-      if (body.configVersion !== agent.configVersion) return this.conflict(route, 'Agent configuration was changed by another edit.')
+      if (body.configVersion !== agent.configVersion) return this.conflict(route, 'stale_version', 'Agent configuration has changed. Reload it before saving.')
       const model = body.modelId ? this.models.find(item => item.id === body.modelId)! : undefined
       Object.assign(agent, pick(body, ['name', 'prompt', 'skillIds']), model ? { modelId: model.id, modelName: model.name } : {},
         { configVersion: agent.configVersion + 1 })
     }
     if (method === 'DELETE') {
-      if (agent.status === 'started') return this.conflict(route, 'Stop the agent before deleting it.')
+      if (agent.status === 'started') return this.conflict(route, 'agent_started', 'Stop the Agent before deleting it.')
       if (this.sessionsOf(agent.id).some(session => session.status === 'processing')) {
-        return this.conflict(route, 'The agent still has requests in progress.')
+        return this.conflict(route, 'agent_busy', 'The Agent still has unfinished or unverified runs.')
       }
       this.agents = this.agents.filter(item => item !== agent)
       this.sessions = this.sessions.filter(item => item.agentId !== agent.id)

@@ -365,7 +365,6 @@ test('service outages are reported and stale edits keep the typed changes', asyn
   await expect(dialog.getByLabel('名称')).toBeDisabled()
   release()
   await expect(dialog.getByRole('alert')).toContainText('已在别处保存了第 2 版')
-  await expect(dialog.getByRole('alert')).toContainText('Agent configuration was changed by another edit.')
   await expect(dialog.getByLabel('名称')).toHaveValue('短剧主笔')
   await expect(dialog.getByLabel('模型')).toHaveValue('fixture-text-b')
   await dialog.getByRole('button', { name: '保存' }).click()
@@ -373,6 +372,19 @@ test('service outages are reported and stale edits keep the typed changes', asyn
   await expect(header(page).getByRole('heading')).toHaveText('短剧主笔')
   // The retry sent only the name, so the other member's model change survives.
   expect(writer).toMatchObject({ configVersion: 3, name: '短剧主笔', modelId: 'fixture-text-b' })
+
+  // Any other conflict keeps the draft as typed and shows the service's reason, even if the
+  // version moved meanwhile.
+  await header(page).getByRole('button', { name: '编辑' }).click()
+  await dialog.getByLabel('提示词').fill('新的提示词')
+  Object.assign(writer, { configVersion: 4, prompt: '别人的提示词' })
+  await page.route(`**/api/v1/agents/${writer.id}`, async route => {
+    if (route.request().method() !== 'PATCH') return route.fallback()
+    await route.fulfill({ status: 409, json: { code: 'agent_model_unavailable', detail: 'The Agent model is no longer configured.' } })
+  })
+  await dialog.getByRole('button', { name: '保存' }).click()
+  await expect(dialog.getByRole('alert')).toHaveText('保存失败：The Agent model is no longer configured.')
+  await expect(dialog.getByLabel('提示词')).toHaveValue('新的提示词')
 })
 
 test('new turns keep arriving while an old turn stays open across many pages', async ({ page }) => {
@@ -395,4 +407,15 @@ test('new turns keep arriving while an old turn stays open across many pages', a
   fake.finish(later.id, { reply: '较晚的回复' })
   await expect(turn(page, 15)).toContainText('较晚的回复')
   await expect(turn(page, 1)).toContainText('处理中')
+
+  // More separate open turns than one poll refreshes: the next poll continues where it stopped.
+  const open = []
+  for (let index = 16; index <= 29; index++) {
+    const item = fake.request(writer.id, `请求 ${index}`, '长会话')
+    if (index % 2) open.push(item)
+    else fake.finish(item.id, { reply: `回复 ${index}` })
+  }
+  await expect(turn(page, 29)).toContainText('处理中')
+  fake.finish(open.at(-1)!.id, { reply: '最后的回复' })
+  await expect(turn(page, 29)).toContainText('最后的回复')
 })
