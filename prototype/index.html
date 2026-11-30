@@ -5,14 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>片场 · AI 短剧工作室</title>
 <link rel="stylesheet" href="prototype.css">
+<link rel="stylesheet" href="agent.css">
 <script src="prototype.js" defer></script>
+<script src="agent.js" defer></script>
 </head>
 <body>
 <header class="masthead">
   <div class="brand"><span class="brand-icon" aria-hidden="true">▥</span><strong>片场</strong><span class="brand-note">AI 短剧工作室</span></div>
+  <nav class="studio-nav" aria-label="工作区"><button type="button" id="show-projects" aria-pressed="true">项目</button><button type="button" id="show-agents" aria-pressed="false">Agent 管理</button></nav>
   <div class="header-actions"><span class="workspace"><span class="signal"></span> 制作工作台</span><button id="theme-toggle" type="button" aria-label="切换深色主题">☾ 深色</button></div>
 </header>
-<main class="layout">
+<main class="layout" id="project-workspace">
   <aside class="projects pane" aria-label="项目">
     <div class="pane-heading"><h2>项目列表</h2><button id="new-project" class="new-button" type="button">＋ 新建</button></div>
     <div id="projects"></div>
@@ -42,6 +45,26 @@
     <div id="asset-controls"></div><div id="asset-list" class="asset-list"></div>
   </aside>
 </main>
+<main id="agent-workspace" class="agent-workspace" hidden>
+  <section class="agent-mast pane">
+    <div class="agent-mast-mark" aria-hidden="true">✦</div><h1>Agent 管理</h1>
+    <nav aria-label="管理目录"><button type="button" id="agents-tab" aria-pressed="true">专业 Agent</button><button type="button" id="skills-tab" aria-pressed="false">技能库</button></nav>
+  </section>
+  <section id="agent-page" class="agent-columns" aria-label="专业 Agent">
+    <aside class="pane agent-directory"><div class="agent-pane-heading"><h2>专业 Agent</h2><button type="button" id="add-agent" class="new-button">＋ 新建</button></div><div id="agent-list" class="agent-list"></div></aside>
+    <aside class="pane agent-directory"><div class="agent-pane-heading"><h2>会话</h2><span id="session-count"></span></div><div id="session-list" class="agent-list"></div></aside>
+    <section class="pane agent-conversation" aria-label="会话记录">
+      <header id="agent-context"></header>
+      <div id="session-context"></div>
+      <div id="conversation-log" aria-label="会话消息" aria-live="polite" class="conversation-log"></div>
+    </section>
+  </section>
+  <section id="skills-page" class="skills-columns" aria-label="技能库" hidden>
+    <aside class="pane agent-directory"><div class="agent-pane-heading"><h2>技能库</h2><button type="button" id="add-skill" class="new-button">＋ 新建</button></div><div id="skill-list" class="agent-list"></div></aside>
+    <section class="pane skill-detail" id="skill-detail" aria-label="技能详情"></section>
+  </section>
+</main>
+<dialog id="agent-dialog" class="studio-dialog"><form id="agent-form"></form></dialog>
 <dialog id="create-dialog">
   <form id="create-form">
     <div class="dialog-heading"><h2>创建项目</h2><button type="button" data-close="create-dialog" aria-label="关闭">×</button></div>
