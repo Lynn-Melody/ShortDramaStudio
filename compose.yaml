@@ -134,8 +134,9 @@ services:
     <<: *backend
     command: ["python", "apps/agents/manage.py", "migrate", "--noinput"]
     environment: *agent-db-env
-    volumes:
+    volumes: &agent-source
       - ./apps/agents:/workspace/apps/agents
+      - ./apps/backend:/workspace/apps/backend:ro
     depends_on:
       agents-db-init:
         condition: service_completed_successfully
@@ -150,8 +151,7 @@ services:
       STUDIO_AGENT_VERIFIER_TOKEN: ${STUDIO_AGENT_VERIFIER_TOKEN:-}
       STUDIO_AGENT_MODELS: ${STUDIO_AGENT_MODELS:-}
       STUDIO_AGENT_ROLES: ${STUDIO_AGENT_ROLES:-}
-    volumes:
-      - ./apps/agents:/workspace/apps/agents
+    volumes: *agent-source
     depends_on:
       agents-migrate:
         condition: service_completed_successfully
@@ -166,8 +166,7 @@ services:
     env_file:
       - path: ./infra/agent-provider.env
         required: false
-    volumes:
-      - ./apps/agents:/workspace/apps/agents
+    volumes: *agent-source
     depends_on:
       agents-migrate:
         condition: service_completed_successfully
