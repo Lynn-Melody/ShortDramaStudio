@@ -632,19 +632,24 @@ test('an unmounted skill deleted after import is no longer offered after another
   expect(fake.agentNamed('改写')).toMatchObject({ prompt: '新的提示', skillIds: [] })
 })
 
-test('an unmounted skill deleted after import stays hidden though the loaded list still has it', async ({ page }) => {
+test('an unmounted skill deleted after import is not offered by the list loaded before the next import', async ({ page }) => {
   const fake = new AgentFake()
   const scenes = fake.addSkill('分场结构')
   const cast = fake.addSkill('角色一致性')
   await openAgents(page, fake)
-  // While `stale` is set, list polls answer with the library as it was plus a marker skill with a
-  // new ID each time, whose appearance shows that poll has reached the page.
+  // In `stale` mode list polls answer with the library as it was plus a marker skill, whose
+  // appearance shows that poll has reached the page. `import` answers the next read as the library
+  // is (the import's own read) and every read after it too.
   const summary = (skill: { id: string; name: string }) => ({ id: skill.id, name: skill.name, description: '', version: 1 })
-  let stale: { id: string; name: string }[] | null = null
-  let marker = 0
-  await page.route(/\/api\/v1\/skills\?limit=200$/, route => stale
-    ? route.fulfill({ json: { items: [...stale, { id: `00000000-0000-4000-9000-${String(marker).padStart(12, '0')}`, name: `轮询标记 ${marker}` }].map(summary), nextCursor: null } })
-    : route.fallback())
+  let mode: 'fresh' | 'stale' | 'import' = 'fresh'
+  await page.route(/\/api\/v1\/skills\?limit=200$/, route => {
+    if (mode !== 'stale') {
+      mode = 'fresh'
+      return route.fallback()
+    }
+    const marker = { id: '00000000-0000-4000-9000-000000000001', name: '轮询标记' }
+    return route.fulfill({ json: { items: [scenes, cast, marker].map(summary), nextCursor: null } })
+  })
 
   await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
   const create = page.getByRole('dialog', { name: '新建专业 Agent' })
@@ -654,20 +659,54 @@ test('an unmounted skill deleted after import stays hidden though the loaded lis
 
   // The skill is deleted, but the list the form has loaded still shows it.
   fake.skills = fake.skills.filter(skill => skill !== cast)
-  stale = [scenes, cast]
-  marker = 1
-  await expect(create.getByLabel('轮询标记 1')).toBeVisible()
+  mode = 'stale'
+  await expect(create.getByLabel('轮询标记')).toBeVisible()
   await expect(create.getByLabel('角色一致性')).toBeVisible()
 
-  // The import reads the library as it is; later polls still answer with the old list.
-  stale = null
+  // Once the import is applied the list it found outdated no longer offers the deleted skill, even
+  // before the list is read again.
+  mode = 'import'
   await chooseTemplate(page, create, '改写.md', '---\nname: 改写\n---\n新的提示')
   await expect(create.getByRole('status')).toHaveText('已导入「改写.md」。')
-  stale = [scenes, cast]
-  marker = 2
-  await expect(create.getByLabel('轮询标记 2')).toBeVisible()
+  expect(await create.getByLabel('角色一致性').count()).toBe(0)
+  // The list then catches up with the library.
+  await expect(create.getByLabel('轮询标记')).toHaveCount(0)
   await expect(create.getByLabel('角色一致性')).toHaveCount(0)
   await expect(create.getByLabel('分场结构')).toBeVisible()
+})
+
+test('a skill created while an import waits for models is listed', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.addSkill('分场结构')
+  await openAgents(page, fake)
+  // The model list fails to load, so the import reads it again; that read is then held while a
+  // new skill is created and a list poll brings it in.
+  let modelsHeld = false
+  let releaseModels = () => {}
+  const released = new Promise<void>(resolve => { releaseModels = resolve })
+  await page.route('**/api/v1/agent-models', async route => {
+    if (!modelsHeld) return route.fulfill({ status: 503, json: { code: 'agent_service_unavailable', detail: 'down' } })
+    await released
+    return route.fallback()
+  })
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await expect(create.getByLabel('分场结构')).toBeVisible()
+  await expect(create.getByText('模型列表读取失败')).toBeVisible()
+
+  modelsHeld = true
+  await chooseTemplate(page, create, '编剧.md', '---\nmodel: fixture-text-a\n---\n提示')
+  await expect(create.getByRole('button', { name: '正在导入' })).toBeVisible()
+  fake.addSkill('新建技能')
+  await expect(create.getByLabel('新建技能')).toBeVisible()
+  releaseModels()
+  await expect(create.getByRole('status')).toHaveText('已导入「编剧.md」。')
+  await expect(create.getByLabel('模型')).toHaveValue('fixture-text-a')
+  expect(await create.getByLabel('新建技能').count()).toBe(1)
+  // It stays listed through later reads of the list as well.
+  fake.addSkill('再建技能')
+  await expect(create.getByLabel('再建技能')).toBeVisible()
+  await expect(create.getByLabel('新建技能')).toBeVisible()
 })
 
 test('a list response from before the import cannot bring back a skill the import found deleted', async ({ page }) => {

@@ -32,9 +32,9 @@ export function AgentForm({ agent, onSaved, onCancel }: {
   const [importing, setImporting] = useState(false)
   // Skills a template mounted, listed even while they sit on pages the skill list has not loaded.
   const [importedSkills, setImportedSkills] = useState<SkillSummary[]>([])
-  // Listed skills an import found gone from the library and not mounted; hidden before the list's
-  // next poll drops them, so they cannot be mounted again.
-  const [goneSkillIds, setGoneSkillIds] = useState<ReadonlySet<string>>(new Set())
+  // Listed skills an import found gone from the library and not mounted, hidden until the list is
+  // next refreshed (it was at version `at`), so they cannot be mounted again meanwhile.
+  const [gone, setGone] = useState<{ ids: ReadonlySet<string>; at: number } | null>(null)
   const save = useVersionedSave({
     initial: agent, draftOf, setDraft, versionOf: detail => detail.configVersion,
     readLatest: () => client.fetchQuery({ queryKey: agentKeys.agent(agent!.id), queryFn: () => agentApi.agent(agent!.id) }),
@@ -54,18 +54,25 @@ export function AgentForm({ agent, onSaved, onCancel }: {
   // Product requires a prompt on creation; an existing agent saved with an empty one stays editable.
   const promptMissing = !agent && !draft.prompt.trim()
   const listed = new Set(skills.items.map(skill => skill.id))
+  const hidden = gone && gone.at === skills.query.dataUpdatedAt ? gone.ids : null
   const skillOptions = [
-    ...skills.items.filter(skill => !goneSkillIds.has(skill.id)),
+    ...skills.items.filter(skill => !hidden?.has(skill.id)),
     ...importedSkills.filter(skill => !listed.has(skill.id)),
   ]
 
   // Template skills are matched by name against the whole library; the ones mounted keep their
   // checkbox whatever page the list has reached. Fields stay locked meanwhile.
   const importTemplate = async (text: string, fileName: string) => {
+    let listedAtRead = { ids: [] as string[], at: 0 }
     const [modelList, skillList] = await Promise.all([
       client.fetchQuery({ queryKey: agentKeys.models, queryFn: agentApi.models, staleTime: 60_000 })
         .then(list => list.items, () => null),
-      readAllSkills().catch(() => null),
+      // The list as cached when the library read returns is what the read can judge.
+      readAllSkills().then(items => {
+        const state = client.getQueryState<InfiniteData<SkillList>>(agentKeys.skills)
+        listedAtRead = { ids: state?.data?.pages.flatMap(page => page.items.map(skill => skill.id)) ?? [], at: state?.dataUpdatedAt ?? 0 }
+        return items
+      }).catch(() => null),
     ])
     const catalog = { models: modelList, skills: skillList }
     const imported = agentFromTemplate(text, fileName, draft, catalog)
@@ -79,9 +86,7 @@ export function AgentForm({ agent, onSaved, onCancel }: {
         ...skillList.filter(skill => mountedIds.includes(skill.id)),
         ...previous.filter(skill => mountedIds.includes(skill.id) && !inLibrary.has(skill.id)),
       ])
-      // Judged against the list as cached now, including pages that arrived while the library was read.
-      const cached = client.getQueryData<InfiniteData<SkillList>>(agentKeys.skills)?.pages.flatMap(page => page.items) ?? []
-      setGoneSkillIds(new Set(cached.map(skill => skill.id).filter(id => !inLibrary.has(id) && !mountedIds.includes(id))))
+      setGone({ ids: new Set(listedAtRead.ids.filter(id => !inLibrary.has(id) && !mountedIds.includes(id))), at: listedAtRead.at })
       // Read the list again soon, so it catches up with the library just read; a read in flight,
       // such as a page the user asked for, is left to finish rather than cancelled.
       void client.invalidateQueries({ queryKey: agentKeys.skills }, { cancelRefetch: false })
