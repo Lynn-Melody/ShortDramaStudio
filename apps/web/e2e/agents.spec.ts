@@ -423,3 +423,104 @@ test('new turns keep arriving while an old turn stays open across many pages', a
   fake.finish(earliest.id, { reply: '第一轮终于完成' })
   await expect(turn(page, 1)).toContainText('第一轮终于完成', { timeout: 5_000 })
 })
+
+async function chooseTemplate(page: Page, dialog: ReturnType<Page['getByRole']>, name: string, text: string | Buffer) {
+  const chooser = page.waitForEvent('filechooser')
+  await dialog.getByRole('button', { name: '从 .md 导入' }).click()
+  await (await chooser).setFiles({ name, mimeType: 'text/markdown', buffer: Buffer.isBuffer(text) ? text : Buffer.from(text) })
+}
+
+async function downloaded(page: Page, click: () => Promise<void>) {
+  const download = page.waitForEvent('download')
+  await click()
+  const file = await download
+  return { name: file.suggestedFilename(), text: readFileSync(await file.path(), 'utf8') }
+}
+
+test('an exported agent template creates the same agent, and unmatched or broken templates are reported', async ({ page }) => {
+  const fake = new AgentFake()
+  // One skill per page, so matching by name must read the whole library.
+  fake.pageSize = 1
+  const scenes = fake.addSkill('分场结构')
+  const cast = fake.addSkill('角色一致性')
+  fake.addSkill('重名')
+  fake.addSkill('重名')
+  const source = fake.addAgent('悬疑编剧', { skillIds: [cast.id, scenes.id] })
+  Object.assign(source, { modelId: 'fixture-text-b', modelName: '测试模型 B', prompt: '第一行\n---\n# 不是标题\n' })
+  await openAgents(page, fake)
+
+  await agentList(page).getByRole('button', { name: /悬疑编剧/ }).click()
+  const exported = await downloaded(page, () => header(page).getByRole('button', { name: '导出' }).click())
+  expect(exported).toEqual({
+    name: '悬疑编剧.md',
+    text: '---\nname: 悬疑编剧\nmodel: fixture-text-b\nskills:\n  - 角色一致性\n  - 分场结构\n---\n\n第一行\n---\n# 不是标题\n\n',
+  })
+
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await create.getByLabel('名称').fill('手填的名称')
+  await chooseTemplate(page, create, exported.name, exported.text)
+  await expect(create.getByRole('status')).toHaveText('已导入「悬疑编剧.md」。')
+  await expect(create.getByLabel('名称')).toHaveValue('悬疑编剧')
+  await expect(create.getByLabel('模型')).toHaveValue('fixture-text-b')
+  await expect(create.getByLabel('提示词')).toHaveValue(source.prompt)
+  await expect(create.getByLabel('分场结构')).toBeChecked()
+  await expect(create.getByLabel('角色一致性')).toBeChecked()
+
+  // A broken file is refused and leaves the form as it was.
+  await chooseTemplate(page, create, 'broken.md', '---\nname: 坏模板\n正文')
+  await expect(create.getByRole('alert')).toHaveText('导入失败：frontmatter 缺少结尾的「---」。')
+  await chooseTemplate(page, create, 'gbk.md', Buffer.from([0xd6, 0xd0, 0xce, 0xc4]))
+  await expect(create.getByRole('alert')).toHaveText('导入失败：模板文件不是 UTF-8 编码。')
+  await expect(create.getByLabel('名称')).toHaveValue('悬疑编剧')
+
+  await create.getByLabel('名称').fill('悬疑编剧（副本）')
+  await create.getByRole('button', { name: '保存' }).click()
+  await expect(create).toBeHidden()
+  expect(fake.agentNamed('悬疑编剧（副本）')).toMatchObject({
+    modelId: 'fixture-text-b', prompt: source.prompt, skillIds: [cast.id, scenes.id], status: 'stopped',
+  })
+
+  // Models and skills that cannot be matched are listed; the rest is filled in.
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  await chooseTemplate(page, create, '分镜.md', '---\nmodel: 不存在的模型\nskills: [分场结构, 镜头语言, 重名]\ntools: Read\n---\n拆分镜头。')
+  const status = create.getByRole('status')
+  await expect(status).toContainText('已导入「分镜.md」，请检查：')
+  await expect(status.getByRole('listitem')).toHaveText([
+    '已忽略未识别的字段：tools', '模型「不存在的模型」不可用，请手动选择。', '未找到技能：镜头语言', '有多个同名技能，请手动勾选：重名',
+  ])
+  await expect(create.getByLabel('名称')).toHaveValue('分镜')
+  await expect(create.getByLabel('模型')).toHaveValue('')
+  await expect(create.getByLabel('提示词')).toHaveValue('拆分镜头。')
+  await expect(create.getByLabel('分场结构')).toBeChecked()
+  await expect(create.getByLabel('角色一致性')).not.toBeChecked()
+  await expect(create.getByRole('button', { name: '保存' })).toBeDisabled()
+  await create.getByRole('button', { name: '取消' }).click()
+
+  // Editing an agent does not offer import.
+  await header(page).getByRole('button', { name: '编辑' }).click()
+  await expect(page.getByRole('dialog', { name: '编辑 Agent' }).getByRole('button', { name: '从 .md 导入' })).toHaveCount(0)
+})
+
+test('a skill exports to a template that creates the same skill', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.addSkill('镜头语言', '根据情绪选择景别。\n\n近景用于情绪。', '分镜: 景别规则')
+  await openAgents(page, fake)
+  await page.getByRole('button', { name: '技能库' }).click()
+
+  const exported = await downloaded(page, () => skillDetail(page).getByRole('button', { name: '导出' }).click())
+  expect(exported).toEqual({
+    name: '镜头语言.md',
+    text: '---\nname: 镜头语言\ndescription: "分镜: 景别规则"\n---\n\n根据情绪选择景别。\n\n近景用于情绪。\n',
+  })
+
+  await skillList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建技能' })
+  await chooseTemplate(page, create, exported.name, exported.text.replace('name: 镜头语言', 'name: 镜头语言 v2'))
+  await expect(create.getByLabel('名称')).toHaveValue('镜头语言 v2')
+  await expect(create.getByLabel('用途（可选）')).toHaveValue('分镜: 景别规则')
+  await expect(create.getByLabel('技能内容')).toHaveValue('根据情绪选择景别。\n\n近景用于情绪。')
+  await create.getByRole('button', { name: '保存' }).click()
+  await expect(create).toBeHidden()
+  expect(fake.skills.at(-1)).toMatchObject({ name: '镜头语言 v2', description: '分镜: 景别规则', content: '根据情绪选择景别。\n\n近景用于情绪。' })
+})

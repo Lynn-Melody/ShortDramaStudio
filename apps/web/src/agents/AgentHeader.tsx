@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { agentApi, type AgentDetail, type AgentSession, type AgentSummary } from './agentApi'
 import { AGENT_STATUS, deletionBlock, describeError } from './agentModel'
 import { AgentForm } from './AgentForm'
+import { agentTemplate, downloadTemplate, templateFileName } from './mdTemplate'
 import { Confirm, Modal } from './Modal'
 import { afterAgentDeleted, afterAgentSaved } from './queries'
 
@@ -51,6 +52,8 @@ export function AgentHeader({ summary, detail, sessions, onDeleted }: {
       <div className="agent-actions">
         <button type="button" disabled={toggle.isPending} onClick={() => toggle.mutate()}>{started ? '停止' : '启动'}</button>
         <button type="button" disabled={!detail} onClick={() => setDialog({ kind: 'edit' })}>编辑</button>
+        <button type="button" disabled={!detail}
+          onClick={() => detail && downloadTemplate(templateFileName(detail.name, 'agent'), agentTemplate(detail))}>导出</button>
         <button type="button" className="danger" onClick={() => {
           remove.reset()
           const reason = deletionBlock(agent, sessions)

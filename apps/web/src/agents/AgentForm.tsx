@@ -1,7 +1,9 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useState } from 'react'
-import { agentApi, agentKeys, type AgentDetail } from './agentApi'
+import { agentApi, agentKeys, type AgentDetail, type SkillSummary } from './agentApi'
 import { changedFields, describeError, toggleSkill } from './agentModel'
+import { agentFromTemplate } from './mdTemplate'
+import { TemplateImport } from './TemplateImport'
 import { useVersionedSave } from './useVersionedSave'
 import { afterAgentSaved, useModels, useSkills } from './queries'
 
@@ -46,6 +48,31 @@ export function AgentForm({ agent, onSaved, onCancel }: {
   // Product requires a prompt on creation; an existing agent saved with an empty one stays editable.
   const promptMissing = !agent && !draft.prompt.trim()
 
+  // Template skills are matched by name against the whole library, so read every page first; the
+  // form's own list loads its remaining pages too, so every skill the template mounts is shown.
+  const allSkills = async () => {
+    const items: SkillSummary[] = []
+    let cursor: string | undefined
+    do {
+      const page = await agentApi.skills(cursor)
+      items.push(...page.items)
+      cursor = page.nextCursor ?? undefined
+    } while (cursor)
+    let shown = skills.query
+    while (shown.hasNextPage && !shown.isFetchNextPageError) shown = await shown.fetchNextPage()
+    return items
+  }
+  const importTemplate = async (text: string, fileName: string) => {
+    const [modelList, skillList] = await Promise.all([
+      client.fetchQuery({ queryKey: agentKeys.models, queryFn: agentApi.models, staleTime: 60_000 })
+        .then(list => list.items, () => null),
+      allSkills().catch(() => null),
+    ])
+    const imported = agentFromTemplate(text, fileName, draft, { models: modelList, skills: skillList })
+    setDraft(imported.draft)
+    return imported.notices
+  }
+
   const submit = (event: FormEvent) => {
     event.preventDefault()
     void save.submit({ ...draft, name: draft.name.trim() })
@@ -53,6 +80,7 @@ export function AgentForm({ agent, onSaved, onCancel }: {
 
   return (
     <form onSubmit={submit}>
+      {!agent && <TemplateImport disabled={save.busy} apply={importTemplate} />}
       <fieldset className="form-fields" disabled={save.busy}>
       <label htmlFor="agent-name">名称</label>
       <input id="agent-name" required maxLength={200} value={draft.name} onChange={event => set('name', event.target.value)} />

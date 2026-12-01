@@ -2,7 +2,9 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useState } from 'react'
 import { agentApi, agentKeys, type SkillDetail } from './agentApi'
 import { changedFields, describeError } from './agentModel'
+import { downloadTemplate, skillFromTemplate, skillTemplate, templateFileName } from './mdTemplate'
 import { Confirm, Modal } from './Modal'
+import { TemplateImport } from './TemplateImport'
 import { afterSkillChanged, afterSkillDeleted, useSkill, useSkills } from './queries'
 import { useVersionedSave } from './useVersionedSave'
 
@@ -85,6 +87,7 @@ function SkillView({ skill, onEdit, onDelete }: { skill: SkillDetail; onEdit: ()
         <h2>{skill.name}</h2>
         <div className="agent-actions">
           <button type="button" onClick={onEdit}>编辑</button>
+          <button type="button" onClick={() => downloadTemplate(templateFileName(skill.name, 'skill'), skillTemplate(skill))}>导出</button>
           <button type="button" className="danger" disabled={mounted} onClick={onDelete}>删除</button>
         </div>
       </div>
@@ -136,8 +139,15 @@ function SkillForm({ skill, onSaved, onCancel }: {
     void save.submit({ ...draft, name: draft.name.trim(), description: draft.description.trim() })
   }
 
+  const importTemplate = async (text: string, fileName: string) => {
+    const imported = skillFromTemplate(text, fileName, draft)
+    setDraft(imported.draft)
+    return imported.notices
+  }
+
   return (
     <form onSubmit={submit}>
+      {!skill && <TemplateImport disabled={save.busy} apply={importTemplate} />}
       <fieldset className="form-fields" disabled={save.busy}>
       <label htmlFor="skill-name">名称</label>
       <input id="skill-name" required maxLength={200} value={draft.name} onChange={event => set('name', event.target.value)} />
