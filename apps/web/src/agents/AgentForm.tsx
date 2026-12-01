@@ -1,11 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useState } from 'react'
-import { agentApi, agentKeys, type AgentDetail, type SkillSummary } from './agentApi'
+import { agentApi, agentKeys, type AgentDetail } from './agentApi'
 import { changedFields, describeError, toggleSkill } from './agentModel'
 import { agentFromTemplate } from './mdTemplate'
 import { TemplateImport } from './TemplateImport'
 import { useVersionedSave } from './useVersionedSave'
-import { afterAgentSaved, useModels, useSkills } from './queries'
+import { afterAgentSaved, loadAllSkills, useModels, useSkills } from './queries'
 
 const MAX_SKILLS = 50
 const MAX_TEXT = 50_000
@@ -29,6 +29,7 @@ export function AgentForm({ agent, onSaved, onCancel }: {
   const models = useModels()
   const skills = useSkills()
   const [draft, setDraft] = useState(() => draftOf(agent))
+  const [importing, setImporting] = useState(false)
   const save = useVersionedSave({
     initial: agent, draftOf, setDraft, versionOf: detail => detail.configVersion,
     readLatest: () => client.fetchQuery({ queryKey: agentKeys.agent(agent!.id), queryFn: () => agentApi.agent(agent!.id) }),
@@ -48,40 +49,30 @@ export function AgentForm({ agent, onSaved, onCancel }: {
   // Product requires a prompt on creation; an existing agent saved with an empty one stays editable.
   const promptMissing = !agent && !draft.prompt.trim()
 
-  // Template skills are matched by name against the whole library, so read every page first; the
-  // form's own list loads its remaining pages too, so every skill the template mounts is shown.
-  const allSkills = async () => {
-    const items: SkillSummary[] = []
-    let cursor: string | undefined
-    do {
-      const page = await agentApi.skills(cursor)
-      items.push(...page.items)
-      cursor = page.nextCursor ?? undefined
-    } while (cursor)
-    let shown = skills.query
-    while (shown.hasNextPage && !shown.isFetchNextPageError) shown = await shown.fetchNextPage()
-    return items
-  }
+  // Template skills are matched by name against the whole library, read into the list this form
+  // shows, so every skill the template mounts has its checkbox. Fields stay locked meanwhile.
   const importTemplate = async (text: string, fileName: string) => {
     const [modelList, skillList] = await Promise.all([
       client.fetchQuery({ queryKey: agentKeys.models, queryFn: agentApi.models, staleTime: 60_000 })
         .then(list => list.items, () => null),
-      allSkills().catch(() => null),
+      loadAllSkills(client).catch(() => null),
     ])
-    const imported = agentFromTemplate(text, fileName, draft, { models: modelList, skills: skillList })
-    setDraft(imported.draft)
-    return imported.notices
+    const catalog = { models: modelList, skills: skillList }
+    const { notices } = agentFromTemplate(text, fileName, draft, catalog)
+    setDraft(latest => agentFromTemplate(text, fileName, latest, catalog).draft)
+    return notices
   }
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
+    if (importing) return
     void save.submit({ ...draft, name: draft.name.trim() })
   }
 
   return (
     <form onSubmit={submit}>
-      {!agent && <TemplateImport disabled={save.busy} apply={importTemplate} />}
-      <fieldset className="form-fields" disabled={save.busy}>
+      {!agent && <TemplateImport disabled={save.busy} apply={importTemplate} onBusyChange={setImporting} />}
+      <fieldset className="form-fields" disabled={save.busy || importing}>
       <label htmlFor="agent-name">名称</label>
       <input id="agent-name" required maxLength={200} value={draft.name} onChange={event => set('name', event.target.value)} />
       <label htmlFor="agent-model">模型</label>
@@ -115,7 +106,7 @@ export function AgentForm({ agent, onSaved, onCancel }: {
       <div className="agent-actions">
         <button type="button" onClick={onCancel}>取消</button>
         <button type="submit" className="primary"
-          disabled={save.busy || !draft.name.trim() || !draft.modelId || promptMissing || tooManySkills}>保存</button>
+          disabled={save.busy || importing || !draft.name.trim() || !draft.modelId || promptMissing || tooManySkills}>保存</button>
       </div>
     </form>
   )

@@ -524,3 +524,51 @@ test('a skill exports to a template that creates the same skill', async ({ page 
   await expect(create).toBeHidden()
   expect(fake.skills.at(-1)).toMatchObject({ name: '镜头语言 v2', description: '分镜: 景别规则', content: '根据情绪选择景别。\n\n近景用于情绪。' })
 })
+
+test('importing locks the form until applied, shows skills from later pages and mounts none if the library fails', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.pageSize = 1
+  fake.addSkill('分场结构')
+  const cast = fake.addSkill('角色一致性')
+  await openAgents(page, fake)
+  let release = () => {}
+  const held = new Promise<void>(resolve => { release = resolve })
+  let failing = false
+  // Later skill pages wait, then fail once `failing` is set; the first page is answered as usual.
+  await page.route(/\/api\/v1\/skills\?.*cursor=/, async route => {
+    await held
+    if (failing) return route.fulfill({ status: 503, json: { code: 'agent_service_unavailable', detail: 'down' } })
+    return route.fallback()
+  })
+
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await create.getByLabel('模型').selectOption({ label: '测试模型 A' })
+  await create.getByLabel('名称').fill('手填')
+  await chooseTemplate(page, create, '编剧.md', '---\nskills: [角色一致性]\n---\n提示')
+  await expect(create.getByRole('button', { name: '正在导入' })).toBeDisabled()
+  await expect(create.getByLabel('名称')).toBeDisabled()
+  await expect(create.getByLabel('模型')).toBeDisabled()
+  await expect(create.getByRole('button', { name: '保存' })).toBeDisabled()
+  release()
+
+  await expect(create.getByRole('status')).toHaveText('已导入「编剧.md」。')
+  await expect(create.getByLabel('名称')).toBeEnabled()
+  await expect(create.getByLabel('名称')).toHaveValue('编剧')
+  await expect(create.getByLabel('模型')).toHaveValue('fixture-text-a')
+  // The skill sits on the second page, which the form now lists as well.
+  await expect(create.getByLabel('角色一致性')).toBeChecked()
+  await expect(create.getByLabel('分场结构')).not.toBeChecked()
+
+  failing = true
+  await chooseTemplate(page, create, '分镜.md', '---\nskills: [分场结构]\n---\n拆分镜头。')
+  await expect(create.getByRole('status')).toContainText('技能库读取失败，未导入技能：分场结构')
+  await expect(create.getByLabel('提示词')).toHaveValue('拆分镜头。')
+  await expect(create.getByLabel('角色一致性')).toBeChecked()
+  await expect(create.getByLabel('分场结构')).not.toBeChecked()
+
+  failing = false
+  await create.getByRole('button', { name: '保存' }).click()
+  await expect(create).toBeHidden()
+  expect(fake.agentNamed('分镜')).toMatchObject({ modelId: 'fixture-text-a', prompt: '拆分镜头。', skillIds: [cast.id] })
+})

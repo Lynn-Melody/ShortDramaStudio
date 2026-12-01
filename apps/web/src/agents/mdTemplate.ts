@@ -15,7 +15,8 @@ export const MAX_TEXT = 50_000
 export const MAX_DESCRIPTION = 2000
 
 type Value = string | string[]
-export type Template = { fields: Record<string, Value>; body: string }
+/** A null field holds a value outside the supported subset: refused if used, ignored otherwise. */
+export type Template = { fields: Record<string, Value | null>; body: string }
 
 export class TemplateError extends Error {}
 
@@ -29,31 +30,37 @@ export async function readTemplateFile(file: File): Promise<string> {
   }
 }
 
-const DELIMITER = /^---[ \t]*$/
-const CLOSING = /^(---|\.\.\.)[ \t]*$/
+const OPENING = /^---[ \t]*(\r?\n|$)/
+const CLOSING = /^(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/m
 const ENTRY = /^([A-Za-z_][\w-]*)[ \t]*:(?:[ \t]+(.*))?$/
 
+/**
+ * Split a template into frontmatter fields and body. The body keeps its own line breaks; only the
+ * blank line after the frontmatter and the file's final line break, both in the line-break style
+ * the file starts with, are dropped, so whatever formatTemplate writes reads back unchanged.
+ */
 export function parseTemplate(text: string): Template {
-  const lines = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n')
-  if (!DELIMITER.test(lines[0])) return { fields: {}, body: trimBody(lines.join('\n'), false) }
-  const end = lines.findIndex((line, index) => index > 0 && CLOSING.test(line))
-  if (end < 0) throw new TemplateError('frontmatter 缺少结尾的「---」。')
-  return { fields: parseFields(lines.slice(1, end)), body: trimBody(lines.slice(end + 1).join('\n'), true) }
+  const source = text.replace(/^\uFEFF/, '')
+  const opening = OPENING.exec(source)
+  if (!opening) return { fields: {}, body: dropFinalBreak(source, /\r?\n/.exec(source)?.[0] ?? '\n') }
+  const rest = source.slice(opening[0].length)
+  const closing = CLOSING.exec(rest)
+  if (!closing) throw new TemplateError('frontmatter 缺少结尾的「---」。')
+  const eol = opening[1] || '\n'
+  let body = rest.slice(closing.index + closing[0].length)
+  if (body.startsWith(eol)) body = body.slice(eol.length)
+  return { fields: parseFields(rest.slice(0, closing.index).split(/\r?\n/)), body: dropFinalBreak(body, eol) }
 }
 
-/** Drop the blank line that separates frontmatter from the body, and the file's final newline. */
-function trimBody(body: string, separated: boolean) {
-  const start = separated && body.startsWith('\n') ? 1 : 0
-  const stop = body.endsWith('\n') && body.length > start ? body.length - 1 : body.length
-  return body.slice(start, stop)
-}
+const dropFinalBreak = (body: string, eol: string) => (body.endsWith(eol) ? body.slice(0, -eol.length) : body)
 
 const isBlank = (line: string) => !line.trim() || line.trimStart().startsWith('#')
 const isIndented = (line: string) => /^[ \t]/.test(line)
 const listItem = (line: string) => /^[ \t]*-(?:[ \t]+(.*))?$/.exec(line)
 
+/** Every line must be a `key: value` entry or belong to one; otherwise the whole file is refused. */
 function parseFields(lines: string[]) {
-  const fields: Record<string, Value> = {}
+  const fields: Template['fields'] = {}
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]
     if (isBlank(line)) continue
@@ -73,25 +80,21 @@ function parseFields(lines: string[]) {
       fields[key] = parseValue(raw.trim(), block)
     } catch (error) {
       if (!(error instanceof TemplateError)) throw error
-      // Other tools' keys may use YAML this reader does not take; only the keys templates use must parse.
-      if (KNOWN_KEYS.has(key)) throw new TemplateError(`frontmatter 字段「${key}」的格式无法识别。`)
-      fields[key] = ''
+      fields[key] = null
     }
   }
   return fields
 }
 
-const KNOWN_KEYS = new Set(['name', 'model', 'skills', 'description'])
-
 function parseValue(value: string, block: string[]): Value {
   if (/^[|>][+-]?$/.test(value)) return blockText(block, value.startsWith('>'))
   const content = block.filter(line => !isBlank(line))
   if (content.length) {
-    if (value) throw new TemplateError('value and block')
+    if (value && !value.startsWith('#')) throw new TemplateError('value and block')
     return content.map(line => {
       const item = listItem(line)
       if (!item) throw new TemplateError('not a list')
-      return scalar((item[1] ?? '').trim())
+      return scalar(item[1] ?? '')
     })
   }
   if (value.startsWith('[')) return flowList(value)
@@ -104,31 +107,46 @@ function blockText(block: string[], folded: boolean) {
   return (folded ? lines.join('\n').replace(/([^\n])\n(?=[^\n])/g, '$1 ') : lines.join('\n')).trimEnd()
 }
 
-function scalar(value: string): string {
+const DOUBLE = /^"((?:[^"\\]|\\.)*)"[ \t]*(?:#.*)?$/
+const SINGLE = /^'((?:[^']|'')*)'[ \t]*(?:#.*)?$/
+
+/** A quoted or plain scalar; anything YAML would read as a structure or alias is refused. */
+function scalar(raw: string): string {
+  const value = raw.trim()
   if (value.startsWith('"')) {
-    try {
-      const parsed: unknown = JSON.parse(value)
-      if (typeof parsed === 'string') return parsed
-    } catch { /* reported below */ }
+    const match = DOUBLE.exec(value)
+    if (match) {
+      try {
+        return JSON.parse(`"${match[1]}"`) as string
+      } catch { /* a YAML escape JSON does not share */ }
+    }
     throw new TemplateError('bad double-quoted string')
   }
   if (value.startsWith("'")) {
-    if (!/^'(?:[^']|'')*'$/.test(value)) throw new TemplateError('bad single-quoted string')
-    return value.slice(1, -1).replace(/''/g, "'")
+    const match = SINGLE.exec(value)
+    if (!match) throw new TemplateError('bad single-quoted string')
+    return match[1].replace(/''/g, "'")
   }
-  return value.replace(/[ \t]+#.*$/, '').trim()
+  const plain = value.replace(/(?:^|[ \t]+)#.*$/, '').trim()
+  if (/^[[\]{}&*!|>%@`]/.test(plain) || /^[-?:](?:[ \t]|$)/.test(plain) || /:(?:[ \t]|$)/.test(plain)) {
+    throw new TemplateError('not a plain scalar')
+  }
+  return plain
 }
 
-function flowList(value: string): string[] {
+function flowList(raw: string): string[] {
+  const value = raw.replace(/\][ \t]+#.*$/, ']')
   if (!value.endsWith(']')) throw new TemplateError('unclosed list')
-  const inner = value.slice(1, -1)
   const items: string[] = []
   let current = ''
   let quote = ''
-  for (const char of inner) {
+  let escaped = false
+  for (const char of value.slice(1, -1)) {
     if (quote) {
       current += char
-      if (char === quote) quote = ''
+      if (escaped) escaped = false
+      else if (quote === '"' && char === '\\') escaped = true
+      else if (char === quote) quote = ''
     } else if (char === '"' || char === "'") {
       quote = char
       current += char
@@ -172,9 +190,12 @@ export function templateFileName(name: string, fallback: string) {
   return `${safe || fallback}.md`
 }
 
+const unreadable = (key: string) => new TemplateError(`frontmatter 字段「${key}」的格式无法识别。`)
+
 function stringField(template: Template, key: string) {
   const value = template.fields[key]
   if (value === undefined) return undefined
+  if (value === null) throw unreadable(key)
   if (typeof value !== 'string') throw new TemplateError(`frontmatter 字段「${key}」应为文本。`)
   return value
 }
@@ -182,15 +203,20 @@ function stringField(template: Template, key: string) {
 function listField(template: Template, key: string) {
   const value = template.fields[key]
   if (value === undefined) return undefined
+  if (value === null) throw unreadable(key)
   if (typeof value === 'string') return value ? [value] : []
   return value
 }
 
-function nameOf(template: Template, fileName: string) {
-  const name = (stringField(template, 'name') ?? fileStem(fileName)).trim()
-  if (name.length > MAX_NAME) throw new TemplateError(`名称不能超过 ${MAX_NAME} 字。`)
-  return name
+/** Names and descriptions are edited in single-line inputs, which would hide their line breaks. */
+function singleLine(value: string, label: string, max: number) {
+  if (/[\r\n]/.test(value)) throw new TemplateError(`${label}不能包含换行。`)
+  if (value.length > max) throw new TemplateError(`${label}不能超过 ${max} 字。`)
+  return value
 }
+
+const nameOf = (template: Template, fileName: string) =>
+  singleLine((stringField(template, 'name') ?? fileStem(fileName)).trim(), '名称', MAX_NAME)
 
 function checkBody(body: string, label: string) {
   if (body.length > MAX_TEXT) throw new TemplateError(`${label}不能超过 ${MAX_TEXT} 字。`)
@@ -259,14 +285,11 @@ export type SkillDraft = { name: string; description: string; content: string }
 
 export function skillFromTemplate(text: string, fileName: string, current: SkillDraft): Imported<SkillDraft> {
   const template = parseTemplate(text)
-  const description = stringField(template, 'description')?.trim()
-  if (description !== undefined && description.length > MAX_DESCRIPTION) {
-    throw new TemplateError(`用途不能超过 ${MAX_DESCRIPTION} 字。`)
-  }
+  const given = stringField(template, 'description')?.trim()
   return {
     draft: {
       name: nameOf(template, fileName),
-      description: description ?? current.description,
+      description: given === undefined ? current.description : singleLine(given, '用途', MAX_DESCRIPTION),
       content: checkBody(template.body, '技能内容'),
     },
     notices: unknownFields(template, ['name', 'description']),

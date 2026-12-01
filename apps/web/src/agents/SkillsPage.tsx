@@ -121,6 +121,7 @@ function SkillForm({ skill, onSaved, onCancel }: {
 }) {
   const client = useQueryClient()
   const [draft, setDraft] = useState(() => draftOf(skill))
+  const [importing, setImporting] = useState(false)
   const save = useVersionedSave({
     initial: skill, draftOf, setDraft, versionOf: detail => detail.version,
     readLatest: () => client.fetchQuery({ queryKey: agentKeys.skill(skill!.id), queryFn: () => agentApi.skill(skill!.id) }),
@@ -136,19 +137,20 @@ function SkillForm({ skill, onSaved, onCancel }: {
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
+    if (importing) return
     void save.submit({ ...draft, name: draft.name.trim(), description: draft.description.trim() })
   }
 
   const importTemplate = async (text: string, fileName: string) => {
-    const imported = skillFromTemplate(text, fileName, draft)
-    setDraft(imported.draft)
-    return imported.notices
+    const { notices } = skillFromTemplate(text, fileName, draft)
+    setDraft(latest => skillFromTemplate(text, fileName, latest).draft)
+    return notices
   }
 
   return (
     <form onSubmit={submit}>
-      {!skill && <TemplateImport disabled={save.busy} apply={importTemplate} />}
-      <fieldset className="form-fields" disabled={save.busy}>
+      {!skill && <TemplateImport disabled={save.busy} apply={importTemplate} onBusyChange={setImporting} />}
+      <fieldset className="form-fields" disabled={save.busy || importing}>
       <label htmlFor="skill-name">名称</label>
       <input id="skill-name" required maxLength={200} value={draft.name} onChange={event => set('name', event.target.value)} />
       <label htmlFor="skill-description">用途（可选）</label>
@@ -160,7 +162,7 @@ function SkillForm({ skill, onSaved, onCancel }: {
       {save.message && <p role="alert" className="error">{save.message}</p>}
       <div className="agent-actions">
         <button type="button" onClick={onCancel}>取消</button>
-        <button type="submit" className="primary" disabled={save.busy || !draft.name.trim() || !draft.content.trim()}>保存</button>
+        <button type="submit" className="primary" disabled={save.busy || importing || !draft.name.trim() || !draft.content.trim()}>保存</button>
       </div>
     </form>
   )

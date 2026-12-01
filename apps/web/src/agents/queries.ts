@@ -1,7 +1,7 @@
 import { type InfiniteData, type QueryClient, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 import { usePollInterval } from '../hooks'
-import { agentApi, agentKeys, type AgentDetail, type SkillDetail } from './agentApi'
+import { agentApi, agentKeys, type AgentDetail, type SkillDetail, type SkillList } from './agentApi'
 import { addOlderTurns, mergeTurns, type TurnLog } from './agentModel'
 import { pollTurns } from './turnPolling'
 
@@ -72,6 +72,31 @@ export function useTurnLog(agentId: string, sessionId: string) {
       latest && latest.olderCursor === cursor ? addOlderTurns(latest, page.items, page.nextCursor) : latest)
   }, [client, agentId, sessionId])
   return { query, loadOlder }
+}
+
+/**
+ * Read every page of the skill library into the cached list the forms show, so skills matched by
+ * name are the skills listed. Throws if any page fails; the list is then read again as usual.
+ */
+export async function loadAllSkills(client: QueryClient) {
+  // A poll finishing later would write back fewer pages.
+  await client.cancelQueries({ queryKey: agentKeys.skills })
+  try {
+    const pages: SkillList[] = []
+    const pageParams: (string | undefined)[] = []
+    let cursor: string | undefined
+    do {
+      pageParams.push(cursor)
+      const page = await agentApi.skills(cursor)
+      pages.push(page)
+      cursor = page.nextCursor ?? undefined
+    } while (cursor)
+    client.setQueryData<InfiniteData<SkillList>>(agentKeys.skills, { pages, pageParams })
+    return pages.flatMap(page => page.items)
+  } catch (error) {
+    void client.invalidateQueries({ queryKey: agentKeys.skills })
+    throw error
+  }
 }
 
 /** Remove a deleted item from a cached cursor list at once, before the list is read again. */

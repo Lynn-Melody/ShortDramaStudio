@@ -6,11 +6,13 @@ type Outcome = { fileName: string; notices: string[] } | { error: string }
 
 /**
  * Pick a `.md` template to fill in a new-item form. `apply` reads the text into the form and returns
- * what the user should check; if it throws, the form is left as it was.
+ * what the user should check; if it throws, the form is left as it was. `onBusyChange` lets the form
+ * lock its fields and saving until the import has been applied.
  */
-export function TemplateImport({ disabled, apply }: {
+export function TemplateImport({ disabled, apply, onBusyChange }: {
   disabled?: boolean
   apply: (text: string, fileName: string) => Promise<string[]>
+  onBusyChange: (busy: boolean) => void
 }) {
   const input = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
@@ -18,6 +20,7 @@ export function TemplateImport({ disabled, apply }: {
 
   const choose = async (file: File) => {
     setBusy(true)
+    onBusyChange(true)
     setOutcome(null)
     try {
       const notices = await apply(await readTemplateFile(file), file.name)
@@ -26,9 +29,11 @@ export function TemplateImport({ disabled, apply }: {
       setOutcome({ error: error instanceof TemplateError ? error.message : describeError(error) })
     } finally {
       setBusy(false)
+      onBusyChange(false)
     }
   }
 
+  const imported = outcome && 'fileName' in outcome ? outcome : null
   return (
     <div className="template-import">
       <div className="template-import-row">
@@ -44,12 +49,11 @@ export function TemplateImport({ disabled, apply }: {
           if (file) void choose(file)
         }} />
       {outcome && 'error' in outcome && <p role="alert" className="error">导入失败：{outcome.error}</p>}
-      {outcome && 'fileName' in outcome && (
-        <div role="status" className="template-notices">
-          <p>已导入「{outcome.fileName}」{outcome.notices.length ? '，请检查：' : '。'}</p>
-          {outcome.notices.length > 0 && <ul>{outcome.notices.map(notice => <li key={notice}>{notice}</li>)}</ul>}
-        </div>
-      )}
+      {/* Mounted before any result, so screen readers announce the result and its notices together. */}
+      <div role="status" className="template-notices">
+        {imported && <p>已导入「{imported.fileName}」{imported.notices.length ? '，请检查：' : '。'}</p>}
+        {imported && imported.notices.length > 0 && <ul>{imported.notices.map(notice => <li key={notice}>{notice}</li>)}</ul>}
+      </div>
     </div>
   )
 }
