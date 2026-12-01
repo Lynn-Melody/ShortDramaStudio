@@ -706,7 +706,40 @@ test('a list response from before the import cannot bring back a skill the impor
   await expect(create.getByRole('status')).toHaveText('已导入「编剧.md」。')
   // Checked well within the 2 s poll interval, before a fresh poll could drop the skill anyway.
   await expect(create.getByLabel('镜头语言')).toHaveCount(0, { timeout: 500 })
-  // Later polls read the library as it is.
-  await expect(create.getByLabel('分场结构')).toBeVisible()
+  // A skill created after the import shows once a later poll has been applied, which it still is not.
+  fake.addSkill('新建技能')
+  await expect(create.getByLabel('新建技能')).toBeVisible()
   await expect(create.getByLabel('镜头语言')).toHaveCount(0)
+})
+
+test('a page of skills requested before an import still arrives', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.pageSize = 1
+  fake.addSkill('分场结构')
+  fake.addSkill('角色一致性')
+  await openAgents(page, fake)
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await expect(create.getByLabel('分场结构')).toBeVisible()
+
+  // The page the user asks for is held until the import has been applied.
+  let releasePage = () => {}
+  const pageHeld = new Promise<void>(resolve => { releasePage = resolve })
+  let asked = () => {}
+  const pageAsked = new Promise<void>(resolve => { asked = resolve })
+  let first = true
+  await page.route(/\/api\/v1\/skills\?.*cursor=/, async route => {
+    if (!first) return route.fallback()
+    first = false
+    asked()
+    await pageHeld
+    return route.fallback()
+  })
+  await create.getByRole('button', { name: '加载更多技能' }).click()
+  await pageAsked
+  await chooseTemplate(page, create, '编剧.md', '---\nmodel: fixture-text-a\n---\n提示')
+  await expect(create.getByRole('status')).toHaveText('已导入「编剧.md」。')
+  releasePage()
+  await expect(create.getByLabel('角色一致性')).toBeVisible()
+  await expect(create.getByLabel('角色一致性')).not.toBeChecked()
 })

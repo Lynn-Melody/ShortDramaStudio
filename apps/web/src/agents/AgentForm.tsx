@@ -62,8 +62,6 @@ export function AgentForm({ agent, onSaved, onCancel }: {
   // Template skills are matched by name against the whole library; the ones mounted keep their
   // checkbox whatever page the list has reached. Fields stay locked meanwhile.
   const importTemplate = async (text: string, fileName: string) => {
-    // A list response requested before the library is read may predate a deletion; drop it.
-    await client.cancelQueries({ queryKey: agentKeys.skills })
     const [modelList, skillList] = await Promise.all([
       client.fetchQuery({ queryKey: agentKeys.models, queryFn: agentApi.models, staleTime: 60_000 })
         .then(list => list.items, () => null),
@@ -84,6 +82,9 @@ export function AgentForm({ agent, onSaved, onCancel }: {
       // Judged against the list as cached now, including pages that arrived while the library was read.
       const cached = client.getQueryData<InfiniteData<SkillList>>(agentKeys.skills)?.pages.flatMap(page => page.items) ?? []
       setGoneSkillIds(new Set(cached.map(skill => skill.id).filter(id => !inLibrary.has(id) && !mountedIds.includes(id))))
+      // Read the list again soon, so it catches up with the library just read; a read in flight,
+      // such as a page the user asked for, is left to finish rather than cancelled.
+      void client.invalidateQueries({ queryKey: agentKeys.skills }, { cancelRefetch: false })
     }
     return imported.notices
   }
