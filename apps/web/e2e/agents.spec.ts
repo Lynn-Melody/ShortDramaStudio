@@ -564,9 +564,12 @@ test('importing locks the form until applied, shows skills from later pages and 
   await expect(create.getByLabel('角色一致性')).toBeChecked()
   await expect(create.getByLabel('分场结构')).not.toBeChecked()
   await expect(create.getByRole('button', { name: '加载更多技能' })).toBeVisible()
-  await page.waitForResponse(response => /\/api\/v1\/skills\?limit=200$/.test(response.url()))
+  // Renaming the first-page skill shows when a poll of the list has been applied.
+  fake.skills[0].name = '分场结构 v2'
+  await expect(create.getByLabel('分场结构 v2')).toBeVisible()
   await create.getByLabel('角色一致性').uncheck()
-  await page.waitForResponse(response => /\/api\/v1\/skills\?limit=200$/.test(response.url()))
+  fake.skills[0].name = '分场结构 v3'
+  await expect(create.getByLabel('分场结构 v3')).toBeVisible()
   await expect(create.getByLabel('角色一致性')).not.toBeChecked()
   await create.getByLabel('角色一致性').check()
 
@@ -581,4 +584,28 @@ test('importing locks the form until applied, shows skills from later pages and 
   await create.getByRole('button', { name: '保存' }).click()
   await expect(create).toBeHidden()
   expect(fake.agentNamed('分镜')).toMatchObject({ modelId: 'fixture-text-a', prompt: '拆分镜头。', skillIds: [cast.id] })
+})
+
+test('a mounted skill deleted after import stays listed through another import, so it can be unmounted', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.pageSize = 1
+  fake.addSkill('分场结构')
+  const cast = fake.addSkill('角色一致性')
+  await openAgents(page, fake)
+
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await chooseTemplate(page, create, '编剧.md', '---\nmodel: fixture-text-a\nskills: [角色一致性]\n---\n提示')
+  await expect(create.getByLabel('角色一致性')).toBeChecked()
+
+  // The skill is deleted elsewhere; a template that names no skills keeps the mounted one listed.
+  fake.skills = fake.skills.filter(skill => skill !== cast)
+  await chooseTemplate(page, create, '改写.md', '---\nname: 改写\n---\n新的提示')
+  await expect(create.getByRole('status')).toHaveText('已导入「改写.md」。')
+  await expect(create.getByLabel('提示词')).toHaveValue('新的提示')
+  await expect(create.getByLabel('角色一致性')).toBeChecked()
+  await create.getByLabel('角色一致性').uncheck()
+  await create.getByRole('button', { name: '保存' }).click()
+  await expect(create).toBeHidden()
+  expect(fake.agentNamed('改写')).toMatchObject({ prompt: '新的提示', skillIds: [] })
 })

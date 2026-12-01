@@ -64,7 +64,11 @@ export function AgentForm({ agent, onSaved, onCancel }: {
     const catalog = { models: modelList, skills: skillList }
     const imported = agentFromTemplate(text, fileName, draft, catalog)
     setDraft(latest => agentFromTemplate(text, fileName, latest, catalog).draft)
-    if (skillList) setImportedSkills(skillList.filter(skill => imported.draft.skillIds.includes(skill.id)))
+    // Add to the listed skills, never drop any: the draft may still mount one the library no longer has.
+    if (skillList) {
+      const mounted = skillList.filter(skill => imported.draft.skillIds.includes(skill.id))
+      setImportedSkills(previous => [...previous.filter(skill => !mounted.some(item => item.id === skill.id)), ...mounted])
+    }
     return imported.notices
   }
 
