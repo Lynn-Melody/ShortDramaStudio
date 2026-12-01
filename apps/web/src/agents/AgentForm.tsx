@@ -1,6 +1,6 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { type InfiniteData, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useState } from 'react'
-import { agentApi, agentKeys, type AgentDetail, type SkillSummary } from './agentApi'
+import { agentApi, agentKeys, type AgentDetail, type SkillList, type SkillSummary } from './agentApi'
 import { changedFields, describeError, toggleSkill } from './agentModel'
 import { agentFromTemplate } from './mdTemplate'
 import { TemplateImport } from './TemplateImport'
@@ -62,6 +62,8 @@ export function AgentForm({ agent, onSaved, onCancel }: {
   // Template skills are matched by name against the whole library; the ones mounted keep their
   // checkbox whatever page the list has reached. Fields stay locked meanwhile.
   const importTemplate = async (text: string, fileName: string) => {
+    // A list response requested before the library is read may predate a deletion; drop it.
+    await client.cancelQueries({ queryKey: agentKeys.skills })
     const [modelList, skillList] = await Promise.all([
       client.fetchQuery({ queryKey: agentKeys.models, queryFn: agentApi.models, staleTime: 60_000 })
         .then(list => list.items, () => null),
@@ -79,8 +81,9 @@ export function AgentForm({ agent, onSaved, onCancel }: {
         ...skillList.filter(skill => mountedIds.includes(skill.id)),
         ...previous.filter(skill => mountedIds.includes(skill.id) && !inLibrary.has(skill.id)),
       ])
-      setGoneSkillIds(new Set(skills.items.map(skill => skill.id)
-        .filter(id => !inLibrary.has(id) && !mountedIds.includes(id))))
+      // Judged against the list as cached now, including pages that arrived while the library was read.
+      const cached = client.getQueryData<InfiniteData<SkillList>>(agentKeys.skills)?.pages.flatMap(page => page.items) ?? []
+      setGoneSkillIds(new Set(cached.map(skill => skill.id).filter(id => !inLibrary.has(id) && !mountedIds.includes(id))))
     }
     return imported.notices
   }

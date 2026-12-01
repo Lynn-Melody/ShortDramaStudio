@@ -669,3 +669,44 @@ test('an unmounted skill deleted after import stays hidden though the loaded lis
   await expect(create.getByLabel('角色一致性')).toHaveCount(0)
   await expect(create.getByLabel('分场结构')).toBeVisible()
 })
+
+test('a list response from before the import cannot bring back a skill the import found deleted', async ({ page }) => {
+  const fake = new AgentFake()
+  const scenes = fake.addSkill('分场结构')
+  await openAgents(page, fake)
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await expect(create.getByLabel('分场结构')).toBeVisible()
+
+  // The next list poll is held and later answered as the library was before 镜头语言 was deleted;
+  // the import's own read waits until that old answer has been sent.
+  const deleted = { id: '00000000-0000-4000-9000-000000000001', name: '镜头语言', description: '', version: 1 }
+  let answerOld = () => {}
+  const held = new Promise<void>(resolve => {
+    let calls = 0
+    let openImportRead = () => {}
+    const importRead = new Promise<void>(open => { openImportRead = open })
+    void page.route(/\/api\/v1\/skills\?limit=200$/, async route => {
+      calls++
+      if (calls === 1) {
+        answerOld = () => {
+          void route.fulfill({ json: { items: [{ ...scenes, description: '' }, deleted].map(({ id, name, description, version }) => ({ id, name, description, version })), nextCursor: null } })
+          openImportRead()
+        }
+        resolve()
+        return
+      }
+      if (calls === 2) await importRead
+      return route.fallback()
+    })
+  })
+  await held
+  await chooseTemplate(page, create, '编剧.md', '---\nmodel: fixture-text-a\n---\n提示')
+  answerOld()
+  await expect(create.getByRole('status')).toHaveText('已导入「编剧.md」。')
+  // Checked well within the 2 s poll interval, before a fresh poll could drop the skill anyway.
+  await expect(create.getByLabel('镜头语言')).toHaveCount(0, { timeout: 500 })
+  // Later polls read the library as it is.
+  await expect(create.getByLabel('分场结构')).toBeVisible()
+  await expect(create.getByLabel('镜头语言')).toHaveCount(0)
+})
