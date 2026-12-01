@@ -64,10 +64,15 @@ export function AgentForm({ agent, onSaved, onCancel }: {
     const catalog = { models: modelList, skills: skillList }
     const imported = agentFromTemplate(text, fileName, draft, catalog)
     setDraft(latest => agentFromTemplate(text, fileName, latest, catalog).draft)
-    // Add to the listed skills, never drop any: the draft may still mount one the library no longer has.
+    // List the skills now mounted: from the library as just read, or, for one it no longer has, the
+    // summary listed before, so it can still be unmounted. Unmounted ones that are gone drop out.
     if (skillList) {
-      const mounted = skillList.filter(skill => imported.draft.skillIds.includes(skill.id))
-      setImportedSkills(previous => [...previous.filter(skill => !mounted.some(item => item.id === skill.id)), ...mounted])
+      const mountedIds = imported.draft.skillIds
+      const inLibrary = new Set(skillList.map(skill => skill.id))
+      setImportedSkills(previous => [
+        ...skillList.filter(skill => mountedIds.includes(skill.id)),
+        ...previous.filter(skill => mountedIds.includes(skill.id) && !inLibrary.has(skill.id)),
+      ])
     }
     return imported.notices
   }

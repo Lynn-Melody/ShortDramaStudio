@@ -609,3 +609,25 @@ test('a mounted skill deleted after import stays listed through another import, 
   await expect(create).toBeHidden()
   expect(fake.agentNamed('改写')).toMatchObject({ prompt: '新的提示', skillIds: [] })
 })
+
+test('an unmounted skill deleted after import is no longer offered after another import', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.pageSize = 1
+  fake.addSkill('分场结构')
+  const cast = fake.addSkill('角色一致性')
+  await openAgents(page, fake)
+
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await chooseTemplate(page, create, '编剧.md', '---\nmodel: fixture-text-a\nskills: [角色一致性]\n---\n提示')
+  await expect(create.getByLabel('角色一致性')).toBeChecked()
+  await create.getByLabel('角色一致性').uncheck()
+
+  fake.skills = fake.skills.filter(skill => skill !== cast)
+  await chooseTemplate(page, create, '改写.md', '---\nname: 改写\n---\n新的提示')
+  await expect(create.getByRole('status')).toHaveText('已导入「改写.md」。')
+  await expect(create.getByLabel('角色一致性')).toHaveCount(0)
+  await create.getByRole('button', { name: '保存' }).click()
+  await expect(create).toBeHidden()
+  expect(fake.agentNamed('改写')).toMatchObject({ prompt: '新的提示', skillIds: [] })
+})
