@@ -32,6 +32,9 @@ export function AgentForm({ agent, onSaved, onCancel }: {
   const [importing, setImporting] = useState(false)
   // Skills a template mounted, listed even while they sit on pages the skill list has not loaded.
   const [importedSkills, setImportedSkills] = useState<SkillSummary[]>([])
+  // Listed skills an import found gone from the library and not mounted; hidden before the list's
+  // next poll drops them, so they cannot be mounted again.
+  const [goneSkillIds, setGoneSkillIds] = useState<ReadonlySet<string>>(new Set())
   const save = useVersionedSave({
     initial: agent, draftOf, setDraft, versionOf: detail => detail.configVersion,
     readLatest: () => client.fetchQuery({ queryKey: agentKeys.agent(agent!.id), queryFn: () => agentApi.agent(agent!.id) }),
@@ -51,7 +54,10 @@ export function AgentForm({ agent, onSaved, onCancel }: {
   // Product requires a prompt on creation; an existing agent saved with an empty one stays editable.
   const promptMissing = !agent && !draft.prompt.trim()
   const listed = new Set(skills.items.map(skill => skill.id))
-  const skillOptions = [...skills.items, ...importedSkills.filter(skill => !listed.has(skill.id))]
+  const skillOptions = [
+    ...skills.items.filter(skill => !goneSkillIds.has(skill.id)),
+    ...importedSkills.filter(skill => !listed.has(skill.id)),
+  ]
 
   // Template skills are matched by name against the whole library; the ones mounted keep their
   // checkbox whatever page the list has reached. Fields stay locked meanwhile.
@@ -73,6 +79,8 @@ export function AgentForm({ agent, onSaved, onCancel }: {
         ...skillList.filter(skill => mountedIds.includes(skill.id)),
         ...previous.filter(skill => mountedIds.includes(skill.id) && !inLibrary.has(skill.id)),
       ])
+      setGoneSkillIds(new Set(skills.items.map(skill => skill.id)
+        .filter(id => !inLibrary.has(id) && !mountedIds.includes(id))))
     }
     return imported.notices
   }

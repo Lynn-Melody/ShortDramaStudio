@@ -631,3 +631,41 @@ test('an unmounted skill deleted after import is no longer offered after another
   await expect(create).toBeHidden()
   expect(fake.agentNamed('改写')).toMatchObject({ prompt: '新的提示', skillIds: [] })
 })
+
+test('an unmounted skill deleted after import stays hidden though the loaded list still has it', async ({ page }) => {
+  const fake = new AgentFake()
+  const scenes = fake.addSkill('分场结构')
+  const cast = fake.addSkill('角色一致性')
+  await openAgents(page, fake)
+  // While `stale` is set, list polls answer with the library as it was plus a marker skill with a
+  // new ID each time, whose appearance shows that poll has reached the page.
+  const summary = (skill: { id: string; name: string }) => ({ id: skill.id, name: skill.name, description: '', version: 1 })
+  let stale: { id: string; name: string }[] | null = null
+  let marker = 0
+  await page.route(/\/api\/v1\/skills\?limit=200$/, route => stale
+    ? route.fulfill({ json: { items: [...stale, { id: `00000000-0000-4000-9000-${String(marker).padStart(12, '0')}`, name: `轮询标记 ${marker}` }].map(summary), nextCursor: null } })
+    : route.fallback())
+
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await chooseTemplate(page, create, '编剧.md', '---\nmodel: fixture-text-a\nskills: [角色一致性]\n---\n提示')
+  await expect(create.getByLabel('角色一致性')).toBeChecked()
+  await create.getByLabel('角色一致性').uncheck()
+
+  // The skill is deleted, but the list the form has loaded still shows it.
+  fake.skills = fake.skills.filter(skill => skill !== cast)
+  stale = [scenes, cast]
+  marker = 1
+  await expect(create.getByLabel('轮询标记 1')).toBeVisible()
+  await expect(create.getByLabel('角色一致性')).toBeVisible()
+
+  // The import reads the library as it is; later polls still answer with the old list.
+  stale = null
+  await chooseTemplate(page, create, '改写.md', '---\nname: 改写\n---\n新的提示')
+  await expect(create.getByRole('status')).toHaveText('已导入「改写.md」。')
+  stale = [scenes, cast]
+  marker = 2
+  await expect(create.getByLabel('轮询标记 2')).toBeVisible()
+  await expect(create.getByLabel('角色一致性')).toHaveCount(0)
+  await expect(create.getByLabel('分场结构')).toBeVisible()
+})
