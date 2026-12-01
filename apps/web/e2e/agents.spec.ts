@@ -493,6 +493,9 @@ test('an exported agent template creates the same agent, and unmatched or broken
   await expect(create.getByLabel('模型')).toHaveValue('')
   await expect(create.getByLabel('提示词')).toHaveValue('拆分镜头。')
   await expect(create.getByLabel('分场结构')).toBeChecked()
+  // Unmounted skills on pages the list has not loaded appear only after loading more.
+  await expect(create.getByLabel('角色一致性')).toHaveCount(0)
+  await create.getByRole('button', { name: '加载更多技能' }).click()
   await expect(create.getByLabel('角色一致性')).not.toBeChecked()
   await expect(create.getByRole('button', { name: '保存' })).toBeDisabled()
   await create.getByRole('button', { name: '取消' }).click()
@@ -556,9 +559,16 @@ test('importing locks the form until applied, shows skills from later pages and 
   await expect(create.getByLabel('名称')).toBeEnabled()
   await expect(create.getByLabel('名称')).toHaveValue('编剧')
   await expect(create.getByLabel('模型')).toHaveValue('fixture-text-a')
-  // The skill sits on the second page, which the form now lists as well.
+  // The skill sits on a page the form's list has not loaded; it stays listed through later polls
+  // of that list, and can be unmounted and mounted again.
   await expect(create.getByLabel('角色一致性')).toBeChecked()
   await expect(create.getByLabel('分场结构')).not.toBeChecked()
+  await expect(create.getByRole('button', { name: '加载更多技能' })).toBeVisible()
+  await page.waitForResponse(response => /\/api\/v1\/skills\?limit=200$/.test(response.url()))
+  await create.getByLabel('角色一致性').uncheck()
+  await page.waitForResponse(response => /\/api\/v1\/skills\?limit=200$/.test(response.url()))
+  await expect(create.getByLabel('角色一致性')).not.toBeChecked()
+  await create.getByLabel('角色一致性').check()
 
   failing = true
   await chooseTemplate(page, create, '分镜.md', '---\nskills: [分场结构]\n---\n拆分镜头。')

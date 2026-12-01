@@ -1,11 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useState } from 'react'
-import { agentApi, agentKeys, type AgentDetail } from './agentApi'
+import { agentApi, agentKeys, type AgentDetail, type SkillSummary } from './agentApi'
 import { changedFields, describeError, toggleSkill } from './agentModel'
 import { agentFromTemplate } from './mdTemplate'
 import { TemplateImport } from './TemplateImport'
 import { useVersionedSave } from './useVersionedSave'
-import { afterAgentSaved, loadAllSkills, useModels, useSkills } from './queries'
+import { afterAgentSaved, readAllSkills, useModels, useSkills } from './queries'
 
 const MAX_SKILLS = 50
 const MAX_TEXT = 50_000
@@ -30,6 +30,8 @@ export function AgentForm({ agent, onSaved, onCancel }: {
   const skills = useSkills()
   const [draft, setDraft] = useState(() => draftOf(agent))
   const [importing, setImporting] = useState(false)
+  // Skills a template mounted, listed even while they sit on pages the skill list has not loaded.
+  const [importedSkills, setImportedSkills] = useState<SkillSummary[]>([])
   const save = useVersionedSave({
     initial: agent, draftOf, setDraft, versionOf: detail => detail.configVersion,
     readLatest: () => client.fetchQuery({ queryKey: agentKeys.agent(agent!.id), queryFn: () => agentApi.agent(agent!.id) }),
@@ -48,19 +50,22 @@ export function AgentForm({ agent, onSaved, onCancel }: {
   const tooManySkills = draft.skillIds.length > MAX_SKILLS
   // Product requires a prompt on creation; an existing agent saved with an empty one stays editable.
   const promptMissing = !agent && !draft.prompt.trim()
+  const listed = new Set(skills.items.map(skill => skill.id))
+  const skillOptions = [...skills.items, ...importedSkills.filter(skill => !listed.has(skill.id))]
 
-  // Template skills are matched by name against the whole library, read into the list this form
-  // shows, so every skill the template mounts has its checkbox. Fields stay locked meanwhile.
+  // Template skills are matched by name against the whole library; the ones mounted keep their
+  // checkbox whatever page the list has reached. Fields stay locked meanwhile.
   const importTemplate = async (text: string, fileName: string) => {
     const [modelList, skillList] = await Promise.all([
       client.fetchQuery({ queryKey: agentKeys.models, queryFn: agentApi.models, staleTime: 60_000 })
         .then(list => list.items, () => null),
-      loadAllSkills(client).catch(() => null),
+      readAllSkills().catch(() => null),
     ])
     const catalog = { models: modelList, skills: skillList }
-    const { notices } = agentFromTemplate(text, fileName, draft, catalog)
+    const imported = agentFromTemplate(text, fileName, draft, catalog)
     setDraft(latest => agentFromTemplate(text, fileName, latest, catalog).draft)
-    return notices
+    if (skillList) setImportedSkills(skillList.filter(skill => imported.draft.skillIds.includes(skill.id)))
+    return imported.notices
   }
 
   const submit = (event: FormEvent) => {
@@ -87,14 +92,14 @@ export function AgentForm({ agent, onSaved, onCancel }: {
         onChange={event => set('prompt', event.target.value)} />
       <fieldset>
         <legend>挂载技能</legend>
-        {skills.items.map(skill => (
+        {skillOptions.map(skill => (
           <label key={skill.id}>
             <input type="checkbox" checked={draft.skillIds.includes(skill.id)}
               onChange={event => set('skillIds', toggleSkill(draft.skillIds, skill.id, event.target.checked))} />
             {skill.name}
           </label>
         ))}
-        {skills.query.isSuccess && !skills.items.length && <p className="agent-subtle">技能库暂无技能</p>}
+        {skills.query.isSuccess && !skillOptions.length && <p className="agent-subtle">技能库暂无技能</p>}
         {skills.query.isError && <p role="alert" className="error">技能读取失败：{describeError(skills.query.error)}</p>}
         {skills.query.hasNextPage && (
           <button type="button" className="more" onClick={() => skills.query.fetchNextPage()}>加载更多技能</button>

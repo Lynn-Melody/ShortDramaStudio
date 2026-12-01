@@ -45,12 +45,24 @@ describe('template parsing', () => {
     expect(parseTemplate(`${BOM}第一行\r\n第二行\r\n`)).toEqual({ fields: {}, body: '第一行\r\n第二行' })
     expect(parseTemplate('正文\n\n')).toEqual({ fields: {}, body: '正文\n' })
     expect(parseTemplate('---\r\nname: 甲\r\n---\r\n\r\n一\r\n二\r\n')).toEqual({ fields: { name: '甲' }, body: '一\r\n二' })
-    expect(parseTemplate('---\nname: 甲\n---\n正文\r').body).toBe('正文\r')
+    expect(parseTemplate('---\nname: 甲\n---\n正文\r').body).toBe('正文')
+    expect(parseTemplate('甲\r\n乙\n')).toEqual({ fields: {}, body: '甲\r\n乙' })
+    expect(parseTemplate('---\rname: 甲\r---\r正文\r')).toEqual({ fields: { name: '甲' }, body: '正文' })
   })
 
-  it('reads escaped quotes in lists and comments after quoted values', () => {
+  it('reads every body back unchanged after export, whatever its line breaks', () => {
+    const bodies = ['', 'x', 'x\r', '\r', '\n', '\r\n', 'x\r\n', '\r\nx', '\rx\n\r', '\n\nx\n\n', 'a\n---\nb', '---']
+    for (const content of bodies) {
+      const text = skillTemplate({ id: 's', name: '甲', description: '', content, version: 1, agents: [] })
+      expect(skillFromTemplate(text, 'a.md', { name: '', description: '', content: '' }).draft.content).toBe(content)
+    }
+  })
+
+  it('reads escaped quotes in lists and comments after quoted values or the closing bracket', () => {
     expect(parseTemplate('---\nskills: ["a\\", b", \'c, d\', e] # 注释\nname: "甲" # 注释\n---\n').fields)
       .toEqual({ skills: ['a", b', 'c, d', 'e'], name: '甲' })
+    expect(parseTemplate('---\nskills: ["剪辑] #参考", 分镜]\n---\n').fields).toEqual({ skills: ['剪辑] #参考', '分镜'] })
+    expect(parseTemplate('---\nskills: [a] b\n---\n').fields).toEqual({ skills: null })
   })
 
   it('rejects unclosed frontmatter and lines that are not entries', () => {

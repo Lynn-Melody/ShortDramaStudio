@@ -30,29 +30,27 @@ export async function readTemplateFile(file: File): Promise<string> {
   }
 }
 
-const OPENING = /^---[ \t]*(\r?\n|$)/
-const CLOSING = /^(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/m
+// A line break is CRLF, LF or a lone CR, and a file may mix them.
+const BREAK = /\r\n|\r|\n/
+const OPENING = /^---[ \t]*(?:\r\n|\r|\n|$)/
+const CLOSING = /^(?:---|\.\.\.)[ \t]*(?:\r\n|\r|\n|$)/m
 const ENTRY = /^([A-Za-z_][\w-]*)[ \t]*:(?:[ \t]+(.*))?$/
 
 /**
- * Split a template into frontmatter fields and body. The body keeps its own line breaks; only the
- * blank line after the frontmatter and the file's final line break, both in the line-break style
- * the file starts with, are dropped, so whatever formatTemplate writes reads back unchanged.
+ * Split a template into frontmatter fields and body. The body keeps its own line breaks; only one
+ * line break right after the frontmatter (the blank separator line) and one at the very end of the
+ * file are dropped, so whatever formatTemplate writes reads back unchanged.
  */
 export function parseTemplate(text: string): Template {
   const source = text.replace(/^\uFEFF/, '')
   const opening = OPENING.exec(source)
-  if (!opening) return { fields: {}, body: dropFinalBreak(source, /\r?\n/.exec(source)?.[0] ?? '\n') }
+  if (!opening) return { fields: {}, body: source.replace(/(?:\r\n|\r|\n)$/, '') }
   const rest = source.slice(opening[0].length)
   const closing = CLOSING.exec(rest)
   if (!closing) throw new TemplateError('frontmatter 缺少结尾的「---」。')
-  const eol = opening[1] || '\n'
-  let body = rest.slice(closing.index + closing[0].length)
-  if (body.startsWith(eol)) body = body.slice(eol.length)
-  return { fields: parseFields(rest.slice(0, closing.index).split(/\r?\n/)), body: dropFinalBreak(body, eol) }
+  const body = rest.slice(closing.index + closing[0].length).replace(/^(?:\r\n|\r|\n)/, '')
+  return { fields: parseFields(rest.slice(0, closing.index).split(BREAK)), body: body.replace(/(?:\r\n|\r|\n)$/, '') }
 }
-
-const dropFinalBreak = (body: string, eol: string) => (body.endsWith(eol) ? body.slice(0, -eol.length) : body)
 
 const isBlank = (line: string) => !line.trim() || line.trimStart().startsWith('#')
 const isIndented = (line: string) => /^[ \t]/.test(line)
@@ -134,14 +132,15 @@ function scalar(raw: string): string {
   return plain
 }
 
-function flowList(raw: string): string[] {
-  const value = raw.replace(/\][ \t]+#.*$/, ']')
-  if (!value.endsWith(']')) throw new TemplateError('unclosed list')
+/** A `[a, "b", 'c']` list; a comment may follow the closing bracket, outside any quotes. */
+function flowList(value: string): string[] {
   const items: string[] = []
   let current = ''
   let quote = ''
   let escaped = false
-  for (const char of value.slice(1, -1)) {
+  let end = -1
+  for (let index = 1; index < value.length && end < 0; index++) {
+    const char = value[index]
     if (quote) {
       current += char
       if (escaped) escaped = false
@@ -153,9 +152,12 @@ function flowList(raw: string): string[] {
     } else if (char === ',') {
       items.push(current)
       current = ''
+    } else if (char === ']') {
+      end = index
     } else current += char
   }
-  if (quote) throw new TemplateError('unclosed quote')
+  if (end < 0) throw new TemplateError('unclosed list')
+  if (!/^(?:[ \t]+#.*)?$/.test(value.slice(end + 1))) throw new TemplateError('text after list')
   items.push(current)
   const parsed = items.map(item => item.trim())
   if (parsed.length === 1 && !parsed[0]) return []
@@ -171,7 +173,8 @@ export function formatTemplate(fields: [string, Value][], body: string) {
     else if (!value.length) lines.push(`${key}: []`)
     else lines.push(`${key}:`, ...value.map(item => `  - ${quote(item)}`))
   }
-  lines.push('---', '', `${body}\n`)
+  // The reader drops one final line break; after a lone CR, a LF would join it into one CRLF.
+  lines.push('---', '', `${body}${body.endsWith('\r') ? '\r' : '\n'}`)
   return lines.join('\n')
 }
 
