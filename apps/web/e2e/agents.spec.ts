@@ -423,3 +423,362 @@ test('new turns keep arriving while an old turn stays open across many pages', a
   fake.finish(earliest.id, { reply: '第一轮终于完成' })
   await expect(turn(page, 1)).toContainText('第一轮终于完成', { timeout: 5_000 })
 })
+
+async function chooseTemplate(page: Page, dialog: ReturnType<Page['getByRole']>, name: string, text: string | Buffer) {
+  const chooser = page.waitForEvent('filechooser')
+  await dialog.getByRole('button', { name: '从 .md 导入' }).click()
+  await (await chooser).setFiles({ name, mimeType: 'text/markdown', buffer: Buffer.isBuffer(text) ? text : Buffer.from(text) })
+}
+
+async function downloaded(page: Page, click: () => Promise<void>) {
+  const download = page.waitForEvent('download')
+  await click()
+  const file = await download
+  return { name: file.suggestedFilename(), text: readFileSync(await file.path(), 'utf8') }
+}
+
+test('an exported agent template creates the same agent, and unmatched or broken templates are reported', async ({ page }) => {
+  const fake = new AgentFake()
+  // One skill per page, so matching by name must read the whole library.
+  fake.pageSize = 1
+  const scenes = fake.addSkill('分场结构')
+  const cast = fake.addSkill('角色一致性')
+  fake.addSkill('重名')
+  fake.addSkill('重名')
+  const source = fake.addAgent('悬疑编剧', { skillIds: [cast.id, scenes.id] })
+  Object.assign(source, { modelId: 'fixture-text-b', modelName: '测试模型 B', prompt: '第一行\n---\n# 不是标题\n' })
+  await openAgents(page, fake)
+
+  await agentList(page).getByRole('button', { name: /悬疑编剧/ }).click()
+  const exported = await downloaded(page, () => header(page).getByRole('button', { name: '导出' }).click())
+  expect(exported).toEqual({
+    name: '悬疑编剧.md',
+    text: '---\nname: 悬疑编剧\nmodel: fixture-text-b\nskills:\n  - 角色一致性\n  - 分场结构\n---\n\n第一行\n---\n# 不是标题\n\n',
+  })
+
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await create.getByLabel('名称').fill('手填的名称')
+  await chooseTemplate(page, create, exported.name, exported.text)
+  await expect(create.getByRole('status')).toHaveText('已导入「悬疑编剧.md」。')
+  await expect(create.getByLabel('名称')).toHaveValue('悬疑编剧')
+  await expect(create.getByLabel('模型')).toHaveValue('fixture-text-b')
+  await expect(create.getByLabel('提示词')).toHaveValue(source.prompt)
+  await expect(create.getByLabel('分场结构')).toBeChecked()
+  await expect(create.getByLabel('角色一致性')).toBeChecked()
+
+  // A broken file is refused and leaves the form as it was.
+  await chooseTemplate(page, create, 'broken.md', '---\nname: 坏模板\n正文')
+  await expect(create.getByRole('alert')).toHaveText('导入失败：frontmatter 缺少结尾的「---」。')
+  await chooseTemplate(page, create, 'gbk.md', Buffer.from([0xd6, 0xd0, 0xce, 0xc4]))
+  await expect(create.getByRole('alert')).toHaveText('导入失败：模板文件不是 UTF-8 编码。')
+  await expect(create.getByLabel('名称')).toHaveValue('悬疑编剧')
+
+  await create.getByLabel('名称').fill('悬疑编剧（副本）')
+  await create.getByRole('button', { name: '保存' }).click()
+  await expect(create).toBeHidden()
+  expect(fake.agentNamed('悬疑编剧（副本）')).toMatchObject({
+    modelId: 'fixture-text-b', prompt: source.prompt, skillIds: [cast.id, scenes.id], status: 'stopped',
+  })
+
+  // Models and skills that cannot be matched are listed; the rest is filled in.
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  await chooseTemplate(page, create, '分镜.md', '---\nmodel: 不存在的模型\nskills: [分场结构, 镜头语言, 重名]\ntools: Read\n---\n拆分镜头。')
+  const status = create.getByRole('status')
+  await expect(status).toContainText('已导入「分镜.md」，请检查：')
+  await expect(status.getByRole('listitem')).toHaveText([
+    '已忽略未识别的字段：tools', '模型「不存在的模型」不可用，请手动选择。', '未找到技能：镜头语言', '有多个同名技能，请手动勾选：重名',
+  ])
+  await expect(create.getByLabel('名称')).toHaveValue('分镜')
+  await expect(create.getByLabel('模型')).toHaveValue('')
+  await expect(create.getByLabel('提示词')).toHaveValue('拆分镜头。')
+  await expect(create.getByLabel('分场结构')).toBeChecked()
+  // Unmounted skills on pages the list has not loaded appear only after loading more.
+  await expect(create.getByLabel('角色一致性')).toHaveCount(0)
+  await create.getByRole('button', { name: '加载更多技能' }).click()
+  await expect(create.getByLabel('角色一致性')).not.toBeChecked()
+  await expect(create.getByRole('button', { name: '保存' })).toBeDisabled()
+  await create.getByRole('button', { name: '取消' }).click()
+
+  // Editing an agent does not offer import.
+  await header(page).getByRole('button', { name: '编辑' }).click()
+  await expect(page.getByRole('dialog', { name: '编辑 Agent' }).getByRole('button', { name: '从 .md 导入' })).toHaveCount(0)
+})
+
+test('a skill exports to a template that creates the same skill', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.addSkill('镜头语言', '根据情绪选择景别。\n\n近景用于情绪。', '分镜: 景别规则')
+  await openAgents(page, fake)
+  await page.getByRole('button', { name: '技能库' }).click()
+
+  const exported = await downloaded(page, () => skillDetail(page).getByRole('button', { name: '导出' }).click())
+  expect(exported).toEqual({
+    name: '镜头语言.md',
+    text: '---\nname: 镜头语言\ndescription: "分镜: 景别规则"\n---\n\n根据情绪选择景别。\n\n近景用于情绪。\n',
+  })
+
+  await skillList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建技能' })
+  await chooseTemplate(page, create, exported.name, exported.text.replace('name: 镜头语言', 'name: 镜头语言 v2'))
+  await expect(create.getByLabel('名称')).toHaveValue('镜头语言 v2')
+  await expect(create.getByLabel('用途（可选）')).toHaveValue('分镜: 景别规则')
+  await expect(create.getByLabel('技能内容')).toHaveValue('根据情绪选择景别。\n\n近景用于情绪。')
+  await create.getByRole('button', { name: '保存' }).click()
+  await expect(create).toBeHidden()
+  expect(fake.skills.at(-1)).toMatchObject({ name: '镜头语言 v2', description: '分镜: 景别规则', content: '根据情绪选择景别。\n\n近景用于情绪。' })
+})
+
+test('importing locks the form until applied, shows skills from later pages and mounts none if the library fails', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.pageSize = 1
+  fake.addSkill('分场结构')
+  const cast = fake.addSkill('角色一致性')
+  await openAgents(page, fake)
+  let release = () => {}
+  const held = new Promise<void>(resolve => { release = resolve })
+  let failing = false
+  // Later skill pages wait, then fail once `failing` is set; the first page is answered as usual.
+  await page.route(/\/api\/v1\/skills\?.*cursor=/, async route => {
+    await held
+    if (failing) return route.fulfill({ status: 503, json: { code: 'agent_service_unavailable', detail: 'down' } })
+    return route.fallback()
+  })
+
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await create.getByLabel('模型').selectOption({ label: '测试模型 A' })
+  await create.getByLabel('名称').fill('手填')
+  await chooseTemplate(page, create, '编剧.md', '---\nskills: [角色一致性]\n---\n提示')
+  await expect(create.getByRole('button', { name: '正在导入' })).toBeDisabled()
+  await expect(create.getByLabel('名称')).toBeDisabled()
+  await expect(create.getByLabel('模型')).toBeDisabled()
+  await expect(create.getByRole('button', { name: '保存' })).toBeDisabled()
+  release()
+
+  await expect(create.getByRole('status')).toHaveText('已导入「编剧.md」。')
+  await expect(create.getByLabel('名称')).toBeEnabled()
+  await expect(create.getByLabel('名称')).toHaveValue('编剧')
+  await expect(create.getByLabel('模型')).toHaveValue('fixture-text-a')
+  // The skill sits on a page the form's list has not loaded; it stays listed through later polls
+  // of that list, and can be unmounted and mounted again.
+  await expect(create.getByLabel('角色一致性')).toBeChecked()
+  await expect(create.getByLabel('分场结构')).not.toBeChecked()
+  await expect(create.getByRole('button', { name: '加载更多技能' })).toBeVisible()
+  // Renaming the first-page skill shows when a poll of the list has been applied.
+  fake.skills[0].name = '分场结构 v2'
+  await expect(create.getByLabel('分场结构 v2')).toBeVisible()
+  await create.getByLabel('角色一致性').uncheck()
+  fake.skills[0].name = '分场结构 v3'
+  await expect(create.getByLabel('分场结构 v3')).toBeVisible()
+  await expect(create.getByLabel('角色一致性')).not.toBeChecked()
+  await create.getByLabel('角色一致性').check()
+
+  failing = true
+  await chooseTemplate(page, create, '分镜.md', '---\nskills: [分场结构]\n---\n拆分镜头。')
+  await expect(create.getByRole('status')).toContainText('技能库读取失败，未导入技能：分场结构')
+  await expect(create.getByLabel('提示词')).toHaveValue('拆分镜头。')
+  await expect(create.getByLabel('角色一致性')).toBeChecked()
+  await expect(create.getByLabel('分场结构')).not.toBeChecked()
+
+  failing = false
+  await create.getByRole('button', { name: '保存' }).click()
+  await expect(create).toBeHidden()
+  expect(fake.agentNamed('分镜')).toMatchObject({ modelId: 'fixture-text-a', prompt: '拆分镜头。', skillIds: [cast.id] })
+})
+
+test('a mounted skill deleted after import stays listed through another import, so it can be unmounted', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.pageSize = 1
+  fake.addSkill('分场结构')
+  const cast = fake.addSkill('角色一致性')
+  await openAgents(page, fake)
+
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await chooseTemplate(page, create, '编剧.md', '---\nmodel: fixture-text-a\nskills: [角色一致性]\n---\n提示')
+  await expect(create.getByLabel('角色一致性')).toBeChecked()
+
+  // The skill is deleted elsewhere; a template that names no skills keeps the mounted one listed.
+  fake.skills = fake.skills.filter(skill => skill !== cast)
+  await chooseTemplate(page, create, '改写.md', '---\nname: 改写\n---\n新的提示')
+  await expect(create.getByRole('status')).toHaveText('已导入「改写.md」。')
+  await expect(create.getByLabel('提示词')).toHaveValue('新的提示')
+  await expect(create.getByLabel('角色一致性')).toBeChecked()
+  await create.getByLabel('角色一致性').uncheck()
+  await create.getByRole('button', { name: '保存' }).click()
+  await expect(create).toBeHidden()
+  expect(fake.agentNamed('改写')).toMatchObject({ prompt: '新的提示', skillIds: [] })
+})
+
+test('an unmounted skill deleted after import is no longer offered after another import', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.pageSize = 1
+  fake.addSkill('分场结构')
+  const cast = fake.addSkill('角色一致性')
+  await openAgents(page, fake)
+
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await chooseTemplate(page, create, '编剧.md', '---\nmodel: fixture-text-a\nskills: [角色一致性]\n---\n提示')
+  await expect(create.getByLabel('角色一致性')).toBeChecked()
+  await create.getByLabel('角色一致性').uncheck()
+
+  fake.skills = fake.skills.filter(skill => skill !== cast)
+  await chooseTemplate(page, create, '改写.md', '---\nname: 改写\n---\n新的提示')
+  await expect(create.getByRole('status')).toHaveText('已导入「改写.md」。')
+  await expect(create.getByLabel('角色一致性')).toHaveCount(0)
+  await create.getByRole('button', { name: '保存' }).click()
+  await expect(create).toBeHidden()
+  expect(fake.agentNamed('改写')).toMatchObject({ prompt: '新的提示', skillIds: [] })
+})
+
+test('an unmounted skill deleted after import is not offered by the list loaded before the next import', async ({ page }) => {
+  const fake = new AgentFake()
+  const scenes = fake.addSkill('分场结构')
+  const cast = fake.addSkill('角色一致性')
+  await openAgents(page, fake)
+  // In `stale` mode list polls answer with the library as it was plus a marker skill, whose
+  // appearance shows that poll has reached the page. `import` answers the next read as the library
+  // is (the import's own read) and every read after it too.
+  const summary = (skill: { id: string; name: string }) => ({ id: skill.id, name: skill.name, description: '', version: 1 })
+  let mode: 'fresh' | 'stale' | 'import' = 'fresh'
+  await page.route(/\/api\/v1\/skills\?limit=200$/, route => {
+    if (mode !== 'stale') {
+      mode = 'fresh'
+      return route.fallback()
+    }
+    const marker = { id: '00000000-0000-4000-9000-000000000001', name: '轮询标记' }
+    return route.fulfill({ json: { items: [scenes, cast, marker].map(summary), nextCursor: null } })
+  })
+
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await chooseTemplate(page, create, '编剧.md', '---\nmodel: fixture-text-a\nskills: [角色一致性]\n---\n提示')
+  await expect(create.getByLabel('角色一致性')).toBeChecked()
+  await create.getByLabel('角色一致性').uncheck()
+
+  // The skill is deleted, but the list the form has loaded still shows it.
+  fake.skills = fake.skills.filter(skill => skill !== cast)
+  mode = 'stale'
+  await expect(create.getByLabel('轮询标记')).toBeVisible()
+  await expect(create.getByLabel('角色一致性')).toBeVisible()
+
+  // Once the import is applied the list it found outdated no longer offers the deleted skill, even
+  // before the list is read again.
+  mode = 'import'
+  await chooseTemplate(page, create, '改写.md', '---\nname: 改写\n---\n新的提示')
+  await expect(create.getByRole('status')).toHaveText('已导入「改写.md」。')
+  expect(await create.getByLabel('角色一致性').count()).toBe(0)
+  // The list then catches up with the library.
+  await expect(create.getByLabel('轮询标记')).toHaveCount(0)
+  await expect(create.getByLabel('角色一致性')).toHaveCount(0)
+  await expect(create.getByLabel('分场结构')).toBeVisible()
+})
+
+test('a skill created while an import waits for models is listed', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.addSkill('分场结构')
+  await openAgents(page, fake)
+  // The model list fails to load, so the import reads it again; that read is then held while a
+  // new skill is created and a list poll brings it in.
+  let modelsHeld = false
+  let releaseModels = () => {}
+  const released = new Promise<void>(resolve => { releaseModels = resolve })
+  await page.route('**/api/v1/agent-models', async route => {
+    if (!modelsHeld) return route.fulfill({ status: 503, json: { code: 'agent_service_unavailable', detail: 'down' } })
+    await released
+    return route.fallback()
+  })
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await expect(create.getByLabel('分场结构')).toBeVisible()
+  await expect(create.getByText('模型列表读取失败')).toBeVisible()
+
+  modelsHeld = true
+  await chooseTemplate(page, create, '编剧.md', '---\nmodel: fixture-text-a\n---\n提示')
+  await expect(create.getByRole('button', { name: '正在导入' })).toBeVisible()
+  fake.addSkill('新建技能')
+  await expect(create.getByLabel('新建技能')).toBeVisible()
+  releaseModels()
+  await expect(create.getByRole('status')).toHaveText('已导入「编剧.md」。')
+  await expect(create.getByLabel('模型')).toHaveValue('fixture-text-a')
+  expect(await create.getByLabel('新建技能').count()).toBe(1)
+  // It stays listed through later reads of the list as well.
+  fake.addSkill('再建技能')
+  await expect(create.getByLabel('再建技能')).toBeVisible()
+  await expect(create.getByLabel('新建技能')).toBeVisible()
+})
+
+test('a list response from before the import cannot bring back a skill the import found deleted', async ({ page }) => {
+  const fake = new AgentFake()
+  const scenes = fake.addSkill('分场结构')
+  await openAgents(page, fake)
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await expect(create.getByLabel('分场结构')).toBeVisible()
+
+  // The next list poll is held and later answered as the library was before 镜头语言 was deleted;
+  // the import's own read waits until that old answer has been sent.
+  const deleted = { id: '00000000-0000-4000-9000-000000000001', name: '镜头语言', description: '', version: 1 }
+  let answerOld = () => {}
+  const held = new Promise<void>(resolve => {
+    let calls = 0
+    let openImportRead = () => {}
+    const importRead = new Promise<void>(open => { openImportRead = open })
+    void page.route(/\/api\/v1\/skills\?limit=200$/, async route => {
+      calls++
+      if (calls === 1) {
+        answerOld = () => {
+          void route.fulfill({ json: { items: [{ ...scenes, description: '' }, deleted].map(({ id, name, description, version }) => ({ id, name, description, version })), nextCursor: null } })
+          openImportRead()
+        }
+        resolve()
+        return
+      }
+      if (calls === 2) await importRead
+      return route.fallback()
+    })
+  })
+  await held
+  await chooseTemplate(page, create, '编剧.md', '---\nmodel: fixture-text-a\n---\n提示')
+  answerOld()
+  await expect(create.getByRole('status')).toHaveText('已导入「编剧.md」。')
+  // Checked well within the 2 s poll interval, before a fresh poll could drop the skill anyway.
+  await expect(create.getByLabel('镜头语言')).toHaveCount(0, { timeout: 500 })
+  // A skill created after the import shows once a later poll has been applied, which it still is not.
+  fake.addSkill('新建技能')
+  await expect(create.getByLabel('新建技能')).toBeVisible()
+  await expect(create.getByLabel('镜头语言')).toHaveCount(0)
+})
+
+test('a page of skills requested before an import still arrives', async ({ page }) => {
+  const fake = new AgentFake()
+  fake.pageSize = 1
+  fake.addSkill('分场结构')
+  fake.addSkill('角色一致性')
+  await openAgents(page, fake)
+  await agentList(page).getByRole('button', { name: '＋ 新建' }).click()
+  const create = page.getByRole('dialog', { name: '新建专业 Agent' })
+  await expect(create.getByLabel('分场结构')).toBeVisible()
+
+  // The page the user asks for is held until the import has been applied.
+  let releasePage = () => {}
+  const pageHeld = new Promise<void>(resolve => { releasePage = resolve })
+  let asked = () => {}
+  const pageAsked = new Promise<void>(resolve => { asked = resolve })
+  let first = true
+  await page.route(/\/api\/v1\/skills\?.*cursor=/, async route => {
+    if (!first) return route.fallback()
+    first = false
+    asked()
+    await pageHeld
+    return route.fallback()
+  })
+  await create.getByRole('button', { name: '加载更多技能' }).click()
+  await pageAsked
+  await chooseTemplate(page, create, '编剧.md', '---\nmodel: fixture-text-a\n---\n提示')
+  await expect(create.getByRole('status')).toHaveText('已导入「编剧.md」。')
+  releasePage()
+  await expect(create.getByLabel('角色一致性')).toBeVisible()
+  await expect(create.getByLabel('角色一致性')).not.toBeChecked()
+})
