@@ -34,7 +34,7 @@ def episode_script(agent_ids=None):
     adopted = reviewed_draft(
         graph, entry, "episode-script",
         "依据固定的分集大纲、全剧设定、人物和素材，按短剧编剧岗位约定返回本集分场正文 script。",
-        "以下分集剧本",
+        "依据平台固定的分集大纲、全剧设定、人物和素材审核分集剧本。",
     )
     graph.complete(adopted, "组装分集剧本结果", "$input.first().json", (3300, 400))
     next(node for node in graph.nodes if node["name"] == graph.result)["position"] = [3520, 650]

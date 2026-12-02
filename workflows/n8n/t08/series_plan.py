@@ -43,7 +43,7 @@ AGENT_SLOTS = ("writer", "reviewer", "artDirector")
 
 DRAFT_PROMPT = "按全剧规划岗位约定交付 title、world、characters、episodes。Idea 已在平台固定输入中。"
 REVIEW_PROMPT = (
-    "依据固定 Idea 审核以下全剧规划。decision 只能为通过、建议修改、定向返工。"
+    "decision 只能为通过、建议修改、定向返工。"
     "将可选意见放进 suggestions、必改项放进 requiredChanges。"
     "每条意见填写 location、evidence、impact、acceptance。通过时两个数组为空。"
 )
@@ -66,8 +66,8 @@ def data(node):
     return f"{first(node)}.result.data"
 
 
-def reviewed_draft(graph, entry, key, draft_instruction, review_subject):
-    review_instruction = REVIEW_PROMPT.replace("以下全剧规划", review_subject)
+def reviewed_draft(graph, entry, key, draft_instruction, review_context):
+    review_instruction = review_context + REVIEW_PROMPT
     draft = graph.agent(entry, name="编剧初稿", role="screenwriter", version=f"{key}-draft-v1",
                         key=f"{key}.draft", agent="writer", prompt=prompt(draft_instruction), x=880, y=0)
     review = graph.agent(draft, name="剧本初审", role="script_reviewer", version=f"{key}-review-v1",
@@ -109,7 +109,7 @@ def reviewed_draft(graph, entry, key, draft_instruction, review_subject):
 def build(agent_ids=None):
     graph = Graph("series_plan", "T08 全剧规划")
     entry = graph.dispatch(agent_ids or dict.fromkeys(AGENT_SLOTS, ""))
-    adopted = reviewed_draft(graph, entry, "series-plan", DRAFT_PROMPT, "以下全剧规划")
+    adopted = reviewed_draft(graph, entry, "series-plan", DRAFT_PROMPT, "依据平台固定 Idea 审核全剧规划。")
     art = graph.agent(adopted, name="美术总监", role="art_director", version="series-plan-art-v1",
                       key="series-plan.art", agent="artDirector", prompt=prompt(ART_PROMPT, plan=first(adopted)),
                       x=3300, y=400)
