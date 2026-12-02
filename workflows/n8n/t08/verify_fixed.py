@@ -8,11 +8,27 @@ from os import environ
 from time import monotonic, sleep
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
+from generate import WORKFLOWS
 from graph import ROOT
 import series_plan
 
 TEMPLATES = ROOT.parent.parent / "production-templates"
 TEMPLATE_BY_SLOT = {"writer": "短剧编剧", "reviewer": "剧本审核", "artDirector": "美术总监"}
+ADDITIONAL_SLOTS = {
+    "episodeWriter": "短剧编剧", "director": "导演", "imageProducer": "图片制作",
+    "storyboardDirector": "分镜导演", "soundDirector": "声音导演",
+    "videoProducer": "视频制作", "editor": "后期剪辑",
+}
+WORKFLOW_SLOTS = {
+    "series_plan": tuple(TEMPLATE_BY_SLOT),
+    "episode_script": ("episodeWriter", "reviewer"),
+    "episode_breakdown": ("director",),
+    "visual_asset": ("imageProducer",),
+    "shot_image": ("storyboardDirector", "imageProducer"),
+    "shot_audio": ("soundDirector",),
+    "shot_video": ("storyboardDirector", "videoProducer"),
+    "episode_edit": ("editor",),
+}
 
 
 def template(name):
@@ -38,19 +54,28 @@ class Workbench:
         return project["id"]
 
 
-def configure(client, output):
+def configure(client, output, full=False):
     skill_name = "场记与连续性"
     skill = client.request("/skills", {"name": skill_name, "description": "", "content": template(skill_name)})
     ids = {}
-    for slot, name in TEMPLATE_BY_SLOT.items():
+    templates = {**TEMPLATE_BY_SLOT, **ADDITIONAL_SLOTS} if full else TEMPLATE_BY_SLOT
+    for slot, name in templates.items():
         agent = client.request("/agents", {
             "name": f"T08 联调 {name}", "modelId": f"t08-{slot}",
             "prompt": template(name), "skillIds": [skill["id"]],
         })
         client.request(f"/agents/{agent['id']}/start", {})
         ids[slot] = agent["id"]
-    workflow = series_plan.build(ids)
-    output.write_text(json.dumps(workflow, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if full:
+        output.mkdir(parents=True, exist_ok=True)
+        for name, build in WORKFLOWS.items():
+            configured = {slot: ids[slot] for slot in WORKFLOW_SLOTS[name]}
+            if name == "episode_script":
+                configured["writer"] = configured.pop("episodeWriter")
+            path = output / f"t08-{name.replace('_', '-')}.json"
+            path.write_text(json.dumps(build(configured), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    else:
+        output.write_text(json.dumps(series_plan.build(ids), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(ids))
 
 
@@ -116,6 +141,24 @@ def smoke(client, expected, webhook):
     raise RuntimeError(f"Planning did not reach {expected} for project {project}")
 
 
+def smoke_full(client):
+    project = client.project("A ghost train returns.")
+    root = f"/projects/{project}"
+    print(json.dumps({"projectId": project}), flush=True)
+    deadline = monotonic() + 180
+    while monotonic() < deadline:
+        detail = client.request(root)
+        if detail["blockedCount"]:
+            raise RuntimeError(client.request(f"{root}/tasks?blocked=true"))
+        if detail["status"] == "completed":
+            episodes = client.request(f"{root}/episodes")["results"]
+            assert len(episodes) == 2 and all(ep["shotCount"] == 2 and ep["delivered"] for ep in episodes), episodes
+            print(json.dumps({"projectId": project, "episodes": episodes, "progress": detail["progress"]}))
+            return
+        sleep(1)
+    raise RuntimeError(f"Production did not complete for project {project}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8000")
@@ -123,11 +166,17 @@ def main():
     parser.add_argument("--webhook", help="Replay the completed execution and verify it is deduplicated.")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--configure", type=Path)
+    action.add_argument("--configure-all", type=Path)
+    action.add_argument("--full", action="store_true")
     action.add_argument("--smoke", choices=("completed", "failed"))
     args = parser.parse_args()
     client = Workbench(args.url, args.username, environ["T08_WORKBENCH_PASSWORD"])
     if args.configure:
         configure(client, args.configure)
+    elif args.configure_all:
+        configure(client, args.configure_all, full=True)
+    elif args.full:
+        smoke_full(client)
     else:
         smoke(client, args.smoke, args.webhook)
 

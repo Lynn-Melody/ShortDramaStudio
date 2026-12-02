@@ -1,0 +1,973 @@
+{
+  "id": "t08EpisodeEdit",
+  "name": "T08 分集剪辑联调",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "t08-episode-edit",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c4b27bf9-3766-56fe-9cef-0753d6e57477",
+      "name": "Dispatch",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "58ddc64b-8a74-5773-9d58-7f0e7b034091",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08DispatchHeader",
+          "name": "T08 webhook dispatch"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/accept",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (({ projectId, taskId, executionId, schemaVersion }) => ({ projectId, taskId, executionId, schemaVersion }))($json.body) }}"
+      },
+      "id": "8444107f-b427-5b36-8d52-ac13fbadb3b5",
+      "name": "Accept",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: $json.status } }}",
+        "options": {}
+      },
+      "id": "6ed58277-ac55-59ec-b9c9-476407db7394",
+      "name": "Acknowledge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "if ($('Accept').first().json.status !== 'accepted') return [];\nreturn [{ json: {\n  \"editor\": \"\"\n} }];"
+      },
+      "id": "e73e3c1f-3757-5b62-bb2d-1cd2034c1b07",
+      "name": "Agent configuration",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/result",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "0fe3a60e-38ee-54b3-94ff-e46f74a31b36",
+      "name": "Submit result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5060,
+        220
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/status",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $('Dispatch').first().json.body.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $('Dispatch').first().json.body.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $('Dispatch').first().json.body.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "593dbd58-c49e-5459-a8d3-ea51ffd1a01b",
+      "name": "分集剪辑联调方案 · platform status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"editor\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for editor.\");\n}\nconst prompt = \"以平台固定的镜头顺序和声音版本提出剪辑和混音说明，供合成交付联调。\" + '\\n' + JSON.stringify({  });\nconst sessionName = executionId + \"/editor\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode_edit.plan\", role: \"postproduction_editor\", stepVersion: \"edit-fixture-v1\", preserveTurns: [], inputRefs: [] } }];"
+      },
+      "id": "7dff92f9-d3f7-5cb3-877f-05c14b7b3f55",
+      "name": "分集剪辑联调方案 · prepare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://agents:8010/internal/v1/agent-runs",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "1fc85086-2e8e-582a-96cc-1a1e00b17107",
+      "name": "分集剪辑联调方案 · submit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08AgentHeader",
+          "name": "T08 Agent run"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://agents:8010/internal/v1/agent-runs/{{ $(\"\\u5206\\u96c6\\u526a\\u8f91\\u8054\\u8c03\\u65b9\\u6848 \\u00b7 submit\").first().json.id }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $(\"\\u5206\\u96c6\\u526a\\u8f91\\u8054\\u8c03\\u65b9\\u6848 \\u00b7 prepare\").first().json.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $(\"\\u5206\\u96c6\\u526a\\u8f91\\u8054\\u8c03\\u65b9\\u6848 \\u00b7 prepare\").first().json.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $(\"\\u5206\\u96c6\\u526a\\u8f91\\u8054\\u8c03\\u65b9\\u6848 \\u00b7 prepare\").first().json.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "bfb4310e-57fa-50f8-9a10-9b33d2131277",
+      "name": "分集剪辑联调方案 · poll",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08AgentHeader",
+          "name": "T08 Agent run"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f721b260-e9f6-5fc6-942e-d17477191bf9",
+              "leftValue": "={{ !['succeeded', 'failed', 'expired'].includes($json.status) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ee515a11-8a5d-5469-9f31-461773086527",
+      "name": "分集剪辑联调方案 · pending",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 2,
+        "unit": "seconds"
+      },
+      "id": "9a4c9daa-bc37-5be3-8ef3-3d213d43667f",
+      "name": "分集剪辑联调方案 · wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        -210
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt) ? $input.all() : [];"
+      },
+      "id": "9e2e5de9-cb72-54a3-ad86-25f14d5f6459",
+      "name": "分集剪辑联调方案 · before deadline",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -210
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ed35f075-4c8b-52fb-88c4-62391727ffad",
+              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"edit-fixture-v1\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "fa97627b-0c11-5710-83e4-cc6eb8d7e4b0",
+      "name": "分集剪辑联调方案 · succeeded",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "if (!['failed', 'succeeded'].includes($input.first().json.status)) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, outcome: 'failed', errorCode: \"agent_step_failed\", message: \"\\u5206\\u96c6\\u526a\\u8f91\\u8054\\u8c03\\u65b9\\u6848 did not yield the expected Agent output.\" } }];"
+      },
+      "id": "1c175d69-3951-5962-8f1a-49ab46c6121e",
+      "name": "分集剪辑联调方案 · failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all();"
+      },
+      "id": "89219b2b-1f63-5e30-b847-2d06a9f239d1",
+      "name": "分集剪辑联调方案 · output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/status",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $('Dispatch').first().json.body.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $('Dispatch').first().json.body.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $('Dispatch').first().json.body.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "3f6a76b2-1c91-5b4e-9daa-f27b80152b18",
+      "name": "Check before media generation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, taskType: $(\"Dispatch\").first().json.body.taskType, deadlineAt: $('Dispatch').first().json.body.deadlineAt, input: $(\"Accept\").first().json.input, plan: $(\"\\u5206\\u96c6\\u526a\\u8f91\\u8054\\u8c03\\u65b9\\u6848 \\u00b7 output\").first().json.result.data } }];"
+      },
+      "id": "d94c1c13-c7ed-506b-80cc-6f60785f9f08",
+      "name": "Prepare media request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://t08-media:8021/generate",
+        "options": {
+          "timeout": 120000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.executionId }}"
+            }
+          ]
+        }
+      },
+      "id": "5627e971-4843-57ef-ae91-a784caf9fd05",
+      "name": "Generate media",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08MediaHeader",
+          "name": "T08 media tool"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst { jobId } = $input.first().json;\nif (typeof jobId !== 'string' || !jobId.trim() || jobId.length > 200) throw new Error('Missing media job ID.');\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, provider: 't08-media-tool', jobId } }];"
+      },
+      "id": "6a52f7f5-da6d-5a68-a5d8-d4170b611a04",
+      "name": "Prepare media registration",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/provider-jobs/media",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "78563623-e500-56fe-96b5-542916261e43",
+      "name": "Register media job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3520,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $('Accept').first().json.input;\nconst { taskType } = $('Dispatch').first().json.body;\nconst { files } = $('Generate media').first().json;\nconst episodeKey = 'production:e' + input.episodeNumber;\nconst shotKey = episodeKey + ':s' + input.shotNumber;\nconst maximumDuration = 86400000;\nlet data = {};\nlet outputs = [];\nfunction output(slot, assetKey, kind) {\n  return { slot, assetKey, kind, title: assetKey };\n}\nswitch (taskType) {\n  case 'character_asset':\n  case 'scene_asset':\n  case 'prop_asset':\n    outputs = [output('main', input.asset.assetKey, input.asset.kind)];\n    data = { selectedSlot: 'main' };\n    break;\n  case 'shot_image':\n    outputs = [output('main', shotKey + ':image', 'image')];\n    data = { selectedSlot: 'main' };\n    break;\n  case 'shot_video': {\n    const durationMs = files[0]?.durationMs;\n    if (!Number.isInteger(durationMs) || durationMs < input.targetDurationMs || durationMs > maximumDuration) {\n      throw new Error('Video duration does not cover the shot target.');\n    }\n    outputs = [output('main', shotKey + ':video', 'video')];\n    data = { selectedSlot: 'main', durationMs };\n    break;\n  }\n  case 'shot_sound':\n    outputs = input.sound.map((cue, index) => output('sound-' + (index + 1), shotKey + ':sound:' + (index + 1), 'audio'));\n    data = { takes: input.sound.map((cue, index) => ({ cueId: cue.cueId, slot: outputs[index].slot })) };\n    break;\n  case 'shot_dialogue': {\n    let nextStart = 0;\n    outputs = input.dialogue.map((line, index) => output('line-' + (index + 1), shotKey + ':dialogue:' + (index + 1), 'audio'));\n    data = { takes: input.dialogue.map((line, index) => {\n      const slot = outputs[index].slot;\n      const durationMs = files.find(file => file.slot === slot)?.durationMs;\n      if (!Number.isInteger(durationMs) || durationMs < 1 || nextStart + durationMs + 250 > maximumDuration) {\n        throw new Error('Invalid measured dialogue duration.');\n      }\n      const startMs = nextStart;\n      const endMs = startMs + durationMs;\n      nextStart = endMs + 100;\n      return { lineId: line.lineId, slot, startMs, durationMs, endMs };\n    }) };\n    break;\n  }\n  case 'episode_edit':\n    outputs = ['video', 'subtitles', 'timeline'].map(slot => output(slot, episodeKey + ':' + slot, slot));\n    break;\n  default:\n    throw new Error('Unexpected media task type.');\n}\nif (outputs.length !== files.length) throw new Error('Media output count mismatch.');\nconst contentPatterns = {\n  character: /^image\\//, scene: /^image\\//, prop: /^image\\//, image: /^image\\//,\n  audio: /^audio\\//, video: /^video\\//, subtitles: /^text\\/vtt$/, timeline: /^application\\/json$/,\n};\nconst uploads = outputs.map(({ slot, kind }) => {\n  const file = files.find(candidate => candidate.slot === slot);\n  if (!file || !Number.isSafeInteger(file.sizeBytes) || file.sizeBytes < 1 || file.sizeBytes > 5 * 1024 ** 3\n      || typeof file.contentType !== 'string' || !contentPatterns[kind].test(file.contentType)) {\n    throw new Error('Invalid file manifest for slot ' + slot);\n  }\n  return { slot, sizeBytes: file.sizeBytes, contentType: file.contentType };\n});\nreturn [{ json: { data, outputs, uploads } }];"
+      },
+      "id": "382ed335-9a1b-5e1c-a25f-c2fd67d0a559",
+      "name": "Validate media manifest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn $input.first().json.uploads.map(upload => ({ json: { ...{ projectId, taskId, executionId, schemaVersion }, ...upload } }));"
+      },
+      "id": "8fda3425-c5d1-53f3-b37d-e9cf6652d3b1",
+      "name": "Prepare upload grants",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/uploads",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "c7feaf22-5e00-59c3-85ee-1cd64c14c330",
+      "name": "Authorize uploads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4180,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const uploads = $(\"Validate media manifest\").first().json.uploads;\nconst jobId = $(\"Generate media\").first().json.jobId;\nconst grants = $input.all().map((entry, index) => ({ slot: uploads[index].slot, ...entry.json }));\nreturn [{ json: { jobId, grants } }];"
+      },
+      "id": "a2379933-3f66-5401-adeb-daf7c6566341",
+      "name": "Collect signed grants",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://t08-media:8021/upload",
+        "options": {
+          "timeout": 120000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "f35cfed5-e336-502e-9c8a-5377e69e6eaf",
+      "name": "Write private media",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4620,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08MediaHeader",
+          "name": "T08 media tool"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst { data, outputs } = $(\"Validate media manifest\").first().json;\nconst { grants } = $(\"Collect signed grants\").first().json;\nconst uploadIds = new Map(grants.map(grant => [grant.slot, grant.uploadId]));\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, outcome: 'completed', data, outputs: outputs.map(output => ({ ...output, uploadId: uploadIds.get(output.slot) })) } }];"
+      },
+      "id": "0917eab0-e209-5f08-9426-a62c4ee35cc2",
+      "name": "Submit media result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4840,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Dispatch": {
+      "main": [
+        [
+          {
+            "node": "Accept",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accept": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge": {
+      "main": [
+        [
+          {
+            "node": "Agent configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent configuration": {
+      "main": [
+        [
+          {
+            "node": "分集剪辑联调方案 · platform status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "分集剪辑联调方案 · platform status": {
+      "main": [
+        [
+          {
+            "node": "分集剪辑联调方案 · prepare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "分集剪辑联调方案 · prepare": {
+      "main": [
+        [
+          {
+            "node": "分集剪辑联调方案 · submit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "分集剪辑联调方案 · submit": {
+      "main": [
+        [
+          {
+            "node": "分集剪辑联调方案 · poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "分集剪辑联调方案 · poll": {
+      "main": [
+        [
+          {
+            "node": "分集剪辑联调方案 · pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "分集剪辑联调方案 · pending": {
+      "main": [
+        [
+          {
+            "node": "分集剪辑联调方案 · wait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "分集剪辑联调方案 · succeeded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "分集剪辑联调方案 · wait": {
+      "main": [
+        [
+          {
+            "node": "分集剪辑联调方案 · before deadline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "分集剪辑联调方案 · before deadline": {
+      "main": [
+        [
+          {
+            "node": "分集剪辑联调方案 · poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "分集剪辑联调方案 · succeeded": {
+      "main": [
+        [
+          {
+            "node": "分集剪辑联调方案 · output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "分集剪辑联调方案 · failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "分集剪辑联调方案 · failed": {
+      "main": [
+        [
+          {
+            "node": "Submit result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "分集剪辑联调方案 · output": {
+      "main": [
+        [
+          {
+            "node": "Check before media generation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check before media generation": {
+      "main": [
+        [
+          {
+            "node": "Prepare media request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare media request": {
+      "main": [
+        [
+          {
+            "node": "Generate media",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate media": {
+      "main": [
+        [
+          {
+            "node": "Prepare media registration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare media registration": {
+      "main": [
+        [
+          {
+            "node": "Register media job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Register media job": {
+      "main": [
+        [
+          {
+            "node": "Validate media manifest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate media manifest": {
+      "main": [
+        [
+          {
+            "node": "Prepare upload grants",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare upload grants": {
+      "main": [
+        [
+          {
+            "node": "Authorize uploads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authorize uploads": {
+      "main": [
+        [
+          {
+            "node": "Collect signed grants",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect signed grants": {
+      "main": [
+        [
+          {
+            "node": "Write private media",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write private media": {
+      "main": [
+        [
+          {
+            "node": "Submit media result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Submit media result": {
+      "main": [
+        [
+          {
+            "node": "Submit result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true
+  }
+}
