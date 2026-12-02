@@ -1,0 +1,79 @@
+"""Structured production after series planning."""
+
+from graph import Graph, failed, first
+from series_plan import ASSET_KEY, REVIEW, TEXT, TITLE, data, items, prompt, record, reviewed_draft
+
+IDENTIFIER = {"type": "string", "maxLength": 100, "pattern": r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"}
+ASSET = record(assetKey=ASSET_KEY, kind={"enum": ["character", "scene", "prop"]},
+               title=TITLE, description=TEXT)
+SCRIPT = record(script=TEXT)
+SCRIPT_REVISION = {"type": "object", "oneOf": [
+    record(action={"const": "retain"}, rationale=TEXT),
+    record(action={"const": "revise"}, rationale=TEXT, draft=SCRIPT),
+]}
+SHOT = record(
+    sceneId=ASSET_KEY, description=TEXT,
+    estimatedDurationMs={"type": "integer", "minimum": 1, "maximum": 86_400_000},
+    assetKeys={**items(ASSET_KEY), "uniqueItems": True},
+    dialogue=items(record(lineId=IDENTIFIER, speaker=TITLE, text=TEXT,
+                          delivery={"enum": ["lip_sync", "voiceover", "in_world"]})),
+    sound=items(record(cueId=IDENTIFIER, description=TEXT)),
+)
+BREAKDOWN = record(shots=items(SHOT, 1), assets=items(ASSET))
+ROLE_VERSIONS = {
+    "screenwriter": {"episode-script-draft-v1": SCRIPT, "episode-script-revision-v1": SCRIPT_REVISION},
+    "script_reviewer": {"episode-script-review-v1": REVIEW},
+    "director": {"episode-breakdown-v1": BREAKDOWN},
+}
+
+
+
+def episode_script(agent_ids=None):
+    graph = Graph("episode_script", "T08 分集剧本")
+    entry = graph.dispatch(agent_ids or {"writer": "", "reviewer": ""})
+    adopted = reviewed_draft(
+        graph, entry, "episode-script",
+        "依据固定的分集大纲、全剧设定、人物和素材，按短剧编剧岗位约定返回本集分场正文 script。",
+        "依据平台固定的分集大纲、全剧设定、人物和素材审核分集剧本。",
+    )
+    graph.complete(adopted, "组装分集剧本结果", "$input.first().json", (3300, 400))
+    next(node for node in graph.nodes if node["name"] == graph.result)["position"] = [3520, 650]
+    return graph.export()
+
+
+def episode_breakdown(agent_ids=None):
+    graph = Graph("episode_breakdown", "T08 分集剧本结构化")
+    entry = graph.dispatch(agent_ids or {"director": ""})
+    result = graph.agent(
+        entry, name="导演分镜", role="director", version="episode-breakdown-v1",
+        key="episode-breakdown.plan", agent="director", x=880, y=0,
+        prompt=prompt("将平台固定的分集剧本按顺序拆成 shots。沿用已有素材的 assetKey，"
+                      "只在 assets 声明本集新增素材。sceneId 必须指向场景素材。"
+                      "填写 estimatedDurationMs、assetKeys、dialogue 和 sound。"
+                      "同镜的 lineId 与 cueId 在各自列表中唯一。"),
+    )
+    validated = graph.code("核对分镜的素材引用", f"""
+const input = {first('Accept')}.input;
+const breakdown = {data(result)};
+const assets = new Map(input.assets.map(asset => [asset.assetKey, asset.kind]));
+let valid = true;
+for (const asset of breakdown.assets) {{
+  if (assets.has(asset.assetKey)) valid = false;
+  assets.set(asset.assetKey, asset.kind);
+}}
+for (const shot of breakdown.shots) {{
+  if (assets.get(shot.sceneId) !== 'scene' || shot.assetKeys.some(key => !assets.has(key))) valid = false;
+  if (new Set(shot.dialogue.map(line => line.lineId)).size !== shot.dialogue.length) valid = false;
+  if (new Set(shot.sound.map(cue => cue.cueId)).size !== shot.sound.length) valid = false;
+}}
+return [{{ json: {{ valid, breakdown }} }}];
+""", (2420, 0))
+    valid = graph.check("分镜与素材引用有效", "$json.valid === true", (2640, 0))
+    bad = graph.code("分镜退回", failed("invalid_breakdown", "The breakdown contains invalid or duplicate references."),
+                     (2860, 180))
+    graph.chain(result, validated, valid)
+    graph.connect(valid, bad, 1)
+    graph.connect(bad, graph.result)
+    graph.complete(valid, "组装分镜结果", "$input.first().json.breakdown", (2860, 0))
+    next(node for node in graph.nodes if node["name"] == graph.result)["position"] = [3080, 0]
+    return graph.export()

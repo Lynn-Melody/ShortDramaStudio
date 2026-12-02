@@ -14,3 +14,100 @@
 ```powershell
 docker compose exec api python apps/backend/manage.py shell -c "from production.services import create_project; from scheduler.worker import configured_scheduler; project, _ = create_project('A ghost train returns.'); configured_scheduler().set_enabled(project.pk, True); print(project.pk)"
 ```
+
+
+## T08 全剧规划
+
+导入 [t08-series-plan.json](t08-series-plan.json) 后，在画布上可以看到编剧初稿、初审、一次返工和复审、美术总监以及平台回传。生成源在 [t08](t08)。修改源后从仓库根目录运行：
+
+```powershell
+python workflows/n8n/t08/generate.py
+python workflows/n8n/t08/generate.py --check
+```
+
+配置三个 n8n Header Auth 凭据，并在导入后按节点用途绑定：
+
+| 用途 | 凭据名称 | 请求头 | 值 |
+| --- | --- | --- | --- |
+| Worker 派发 | T08 webhook dispatch | `X-Studio-Dispatch-Token` | `STUDIO_N8N_DISPATCH_TOKEN` |
+| 平台接单、状态和回传 | T08 platform workflow | `Authorization` | `Bearer <STUDIO_WORKFLOW_SERVICE_TOKEN>` |
+| Agent 接单和轮询 | T08 Agent run | `Authorization` | `Bearer <STUDIO_AGENT_RUN_TOKEN>` |
+
+在「Agent configuration」节点填入已启动的 `writer`、`reviewer` 和 `artDirector` 的 UUID。工作流使用 `series-plan-draft-v1`、`series-plan-review-v1`、`series-plan-revision-v1` 和 `series-plan-art-v1` 的岗位契约，配置源见 [series_plan.py](t08/series_plan.py)。同一执行中，编剧和审核各使用自己的会话。改稿和复审使用新的步骤键，并保留各自的上一轮。仅有可选意见时，编剧可说明理由并保留初稿。有必改项却保留初稿，或复审仍有未处理意见时，回传 `script_review_limit`。美术接到的是最终采用稿。
+
+接单响应只有 `accepted` 会进入生产。Agent 调用前检查平台活动状态，保留 Worker 派发中的原始截止时间，由 Agent 平台授权校验。已经接单的 Agent 轮询至终态或截止时间。网络或外呼状态不明时由平台超时处理，并按 [调用与核查](../../docs/agent-service-api.md#调用与核查)保留证据。请使用工作台重试入口进行新的执行。
+
+### 固定模型联调
+
+1. 在仓库根目录新建 git 忽略的目录 `.cache/t08`。运行 `python workflows/n8n/t08/generate.py --fixed-env .cache/t08/registry.env`。生成的文件提供 `STUDIO_AGENT_MODELS` 和 `STUDIO_AGENT_ROLES`。
+2. 在 Compose 使用的 `.env` 设置上述三个凭据及独立的 `STUDIO_WORKFLOW_VERIFIER_TOKEN`、`STUDIO_AGENT_VERIFIER_TOKEN`。设置 `STUDIO_N8N_WEBHOOKS='{"series_plan":"http://n8n:5678/webhook/t08-series-plan"}'`。运行 `docker compose --env-file .env --env-file .cache/t08/registry.env up -d`。
+3. 在工作台创建并启动对应的固定 Agent，或创建测试账号 `t08-smoke`，将其密码放进当前终端的 `T08_WORKBENCH_PASSWORD`，运行 `python workflows/n8n/t08/verify_fixed.py --configure .cache/t08/series-plan.json`。这会通过公开 API 创建三名固定 Agent，将仓库的编剧、审核、美术总监提示词和场记技能装入配置，并生成包含 Agent UUID 的本地导入文件。
+4. 在 n8n 导入、绑定凭据并发布。执行下列命令用工作台公开 API 创建项目、核对任务推进和三个 Agent 轮次。通过 `--webhook` 启用重放检查时，将派发凭据放进当前终端的 `STUDIO_N8N_DISPATCH_TOKEN`。
+
+```powershell
+python workflows/n8n/t08/verify_fixed.py --smoke completed --webhook http://127.0.0.1:5678/webhook/t08-series-plan
+```
+
+预期回传剧名 `Night Service`、第 1 集 `Last Train` 的大纲，并创建 `global_assets`。重放返回 `already_processed`，每个岗位仍只保留原执行的一条轮次。固定模型覆盖数据形状和流程，实际提示词与技能质量用真实模型输出评估。
+
+
+## T08 完整链路样例
+
+| 工作流键 | 导入文件 | Agent 步骤 |
+| --- | --- | --- |
+| `series_plan` | [全剧规划](t08-series-plan.json) | 编剧、审核、美术总监 |
+| `episode_script` | [分集剧本](t08-episode-script.json) | 编剧、审核 |
+| `episode_breakdown` | [分集结构化](t08-episode-breakdown.json) | 导演 |
+| `visual_asset` | [关键视觉素材](t08-visual-asset.json) | 图片制作 |
+| `shot_image` | [分镜图](t08-shot-image.json) | 分镜导演、图片制作 |
+| `shot_audio` | [分镜音频](t08-shot-audio.json) | 声音导演。空音效直接回传 |
+| `shot_video` | [分镜视频](t08-shot-video.json) | 分镜导演、视频制作 |
+| `episode_edit` | [分集剪辑联调](t08-episode-edit.json) | 后期剪辑，输出样例交付 |
+
+1. 使用上节的工作流和 Agent 凭据。为媒体工具另建 Header Auth 凭据 `T08 media tool`，头名为 `Authorization`，值为 `Bearer <T08_MEDIA_TOKEN>`。给本地媒体工具使用单独的随机测试值。
+2. 生成两集四镜固定模型注册文件，设置八条 Webhook 映射，再启动 Compose。示例以 `studio-t08` 为 Compose 项目名；使用别的名称时同步修改媒体容器所加入的网络。
+
+```powershell
+New-Item -ItemType Directory -Force .cache/t08 | Out-Null
+python workflows/n8n/t08/generate.py --case full --fixed-env .cache/t08/registry.env
+$mapping = @{}
+foreach ($key in 'series_plan','episode_script','episode_breakdown','visual_asset','shot_image','shot_audio','shot_video','episode_edit') {
+    $mapping[$key] = "http://n8n:5678/webhook/t08-$($key.Replace('_','-'))"
+}
+$env:STUDIO_N8N_WEBHOOKS = ConvertTo-Json $mapping -Compress
+docker compose -p studio-t08 --env-file .env --env-file .cache/t08/registry.env up -d --wait
+```
+
+3. 在同一 Compose 网络中启动只供联调的媒体工具。镜像使用仓库现有的渲染开发镜像及其 FFmpeg。环境中的 `T08_MEDIA_TOKEN` 与 n8n 对应凭据一致。
+
+```powershell
+$fixture = (Resolve-Path workflows/n8n/t08).Path
+docker run -d --name studio-t08-media --network studio-t08_default --network-alias t08-media -e T08_MEDIA_TOKEN --mount "type=bind,source=$fixture,target=/fixture,readonly" --mount "type=volume,source=studio-t08_fixture,target=/jobs" --entrypoint python short-drama-studio-render:dev /fixture/media_fixture.py
+```
+
+4. 用上节的工作台账号和密码，生成含相应 Agent UUID 的八条本地导入文件。将生成文件导入 n8n、绑定四个凭据并发布。
+
+```powershell
+python workflows/n8n/t08/verify_fixed.py --configure-all .cache/t08/imports
+python workflows/n8n/t08/verify_fixed.py --full
+```
+
+两个分集各有两个镜头，其中一个有对白和音效，另一个没有。验证程序等待项目完成，并经工作台公开 API 检查每集两镜且已交付。联调工具产生可读的 PNG、静音 WAV、纯色 MP4、VTT 和样例 JSON 时间轴，校验目标是私有上传、素材采用及任务推进。成片画面生成、配音和 T09 渲染需要生产工具。为真实模型生成岗位注册文件时使用 `python workflows/n8n/t08/generate.py --roles-env .cache/t08/roles.env`，再按 [Agent 服务接入](../../docs/agent-service-api.md#模型和岗位配置)提供生产模型配置。
+
+### 媒体工具与私有上传
+
+`Generate media` 将当前执行身份、可信截止时间、固定输入和 Agent 方案发给配置的媒体工具 `POST /generate`，`Idempotency-Key` 使用执行 ID。工具必须为同一键与输入保留同一作业和产物，返回 `{jobId, files:[{slot, contentType, sizeBytes, durationMs?}]}`。时长取实际产物。处理完成后报告作业 ID；工作流用平台接口登记该 ID，再按固定输入验证产物和申请上传。
+
+- 关键素材、分镜图和分镜视频使用 `main`；对白、音效分别按输入顺序使用 `line-1`、`sound-1` 及后续编号。分集交付使用 `video`、`subtitles`、`timeline`。
+- `POST /upload` 接收 `{jobId, grants}`，每项授权包含槽位、平台签名地址和写入所需请求头。工具按 [素材接入约定](../../docs/media-integration.md#上传私有对象)写入同一份字节。成功后工作流才提交包含 `uploadId` 的生产回传。
+- 工具调用状态不明时，工作流保留当前执行，由核查方在确认 n8n 停止后按执行 ID 查询工具作业，并结合平台和 Agent 记录完成核查。联调工具的作业目录以执行 ID 命名，可用于核对该次生成的清单。
+- 生产工具需获得输入中固定素材版本的受限读取权限，然后接入对应图像、音频、视频供应商。现有执行级输入读授权由 Agent 服务使用。T08 样例通过版本引用验证交接，T09 的真实时间轴格式和渲染调用待接入。
+
+### 本地检查
+
+```powershell
+python workflows/n8n/t08/generate.py --check
+node --test workflows/n8n/t08/series_plan.test.mjs
+```
+
+节点逻辑测试覆盖定向返工、更换步骤键并保留原轮次、可选建议后的原稿采用、复审上限、Agent 失败、待核查运行超时以及重复派发。另可在 Compose 用 `--case invalid` 生成固定注册文件，重建 `agents`，并运行 `python workflows/n8n/t08/verify_fixed.py --smoke failed`，验证 Schema 拒绝后的实际失败回传。

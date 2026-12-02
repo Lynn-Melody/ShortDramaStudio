@@ -1,0 +1,2471 @@
+{
+  "id": "t08SeriesPlan",
+  "name": "T08 全剧规划",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "t08-series-plan",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "b9f974b2-dfbf-566d-8e6f-d3a89f43b315",
+      "name": "Dispatch",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "03a52f9c-f5ab-56f7-8450-dc1666523032",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08DispatchHeader",
+          "name": "T08 webhook dispatch"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/accept",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (({ projectId, taskId, executionId, schemaVersion }) => ({ projectId, taskId, executionId, schemaVersion }))($json.body) }}"
+      },
+      "id": "bf0dfb15-9340-5e25-b596-6807ad0872af",
+      "name": "Accept",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: $json.status } }}",
+        "options": {}
+      },
+      "id": "d3eeaf31-9464-567f-a694-3a33695a2b2c",
+      "name": "Acknowledge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "if ($('Accept').first().json.status !== 'accepted') return [];\nreturn [{ json: {\n  \"writer\": \"\",\n  \"reviewer\": \"\",\n  \"artDirector\": \"\"\n} }];"
+      },
+      "id": "8bfe637e-4d1a-552f-9467-2feee419fb6b",
+      "name": "Agent configuration",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/result",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "c7a72103-f19b-5228-8930-bbca83afaa04",
+      "name": "Submit result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5060,
+        650
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/status",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $('Dispatch').first().json.body.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $('Dispatch').first().json.body.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $('Dispatch').first().json.body.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "2883f741-0bef-57ba-99f3-ad030dd8e340",
+      "name": "编剧初稿 · platform status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"writer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for writer.\");\n}\nconst prompt = \"按全剧规划岗位约定交付 title、world、characters、episodes。Idea 已在平台固定输入中。\" + '\\n' + JSON.stringify({  });\nconst sessionName = executionId + \"/writer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"series-plan.draft\", role: \"screenwriter\", stepVersion: \"series-plan-draft-v1\", preserveTurns: [], inputRefs: [] } }];"
+      },
+      "id": "25d949a6-f513-59fd-9674-efab6c785574",
+      "name": "编剧初稿 · prepare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://agents:8010/internal/v1/agent-runs",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "8689e15e-7290-596c-a8f4-2c9dc1b8e965",
+      "name": "编剧初稿 · submit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08AgentHeader",
+          "name": "T08 Agent run"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://agents:8010/internal/v1/agent-runs/{{ $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 submit\").first().json.id }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 prepare\").first().json.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 prepare\").first().json.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 prepare\").first().json.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "cc52b0a6-4d98-53bd-963b-ff7eb0657d23",
+      "name": "编剧初稿 · poll",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08AgentHeader",
+          "name": "T08 Agent run"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c6a3b2b9-ef0b-5b9a-b086-545ee05ecf0c",
+              "leftValue": "={{ !['succeeded', 'failed', 'expired'].includes($json.status) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ccb0bfb5-dde3-5ac6-96cf-e34ad8d50a73",
+      "name": "编剧初稿 · pending",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 2,
+        "unit": "seconds"
+      },
+      "id": "3e0e7614-ec02-50d1-bc9d-6cd8d62ee461",
+      "name": "编剧初稿 · wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        -210
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt) ? $input.all() : [];"
+      },
+      "id": "f84c68d3-1dd7-58c3-8277-1b93ba8c5cec",
+      "name": "编剧初稿 · before deadline",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -210
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b571e556-d3d1-5bf7-b450-018a0bd32d39",
+              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"series-plan-draft-v1\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d8b981a4-d497-5f92-b245-e6234f271e52",
+      "name": "编剧初稿 · succeeded",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "if (!['failed', 'succeeded'].includes($input.first().json.status)) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, outcome: 'failed', errorCode: \"agent_step_failed\", message: \"\\u7f16\\u5267\\u521d\\u7a3f did not yield the expected Agent output.\" } }];"
+      },
+      "id": "c155c6fe-c8a5-5301-807a-cafae3afb617",
+      "name": "编剧初稿 · failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all();"
+      },
+      "id": "fb664a78-d276-5de9-8820-1d292c99d47b",
+      "name": "编剧初稿 · output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/status",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $('Dispatch').first().json.body.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $('Dispatch').first().json.body.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $('Dispatch').first().json.body.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "58f19663-e37d-559b-af31-10982105a87a",
+      "name": "剧本初审 · platform status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"reviewer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for reviewer.\");\n}\nconst prompt = \"依据平台固定 Idea 审核全剧规划。decision 只能为通过、建议修改、定向返工。将可选意见放进 suggestions、必改项放进 requiredChanges。每条意见填写 location、evidence、impact、acceptance。通过时两个数组为空。\" + '\\n' + JSON.stringify({ draft: $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/reviewer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"series-plan.review\", role: \"script_reviewer\", stepVersion: \"series-plan-review-v1\", preserveTurns: [], inputRefs: [] } }];"
+      },
+      "id": "74250687-e6c6-5f2b-8517-31bb7f352adc",
+      "name": "剧本初审 · prepare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://agents:8010/internal/v1/agent-runs",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "7f45af8d-1b7e-5bc7-886e-dd17149c85a0",
+      "name": "剧本初审 · submit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08AgentHeader",
+          "name": "T08 Agent run"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://agents:8010/internal/v1/agent-runs/{{ $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 submit\").first().json.id }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 prepare\").first().json.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 prepare\").first().json.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 prepare\").first().json.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "71d5cbe1-a2e3-559c-9b6e-41cb13701ec6",
+      "name": "剧本初审 · poll",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08AgentHeader",
+          "name": "T08 Agent run"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "dc17f998-46de-5835-913d-ecbe2327142f",
+              "leftValue": "={{ !['succeeded', 'failed', 'expired'].includes($json.status) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f6bbb505-119a-5454-b053-1bf0846d0d41",
+      "name": "剧本初审 · pending",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 2,
+        "unit": "seconds"
+      },
+      "id": "3a7c4cfb-1bbf-52a4-b4e3-7d9a2d1a9cf8",
+      "name": "剧本初审 · wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        190
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt) ? $input.all() : [];"
+      },
+      "id": "6ebce583-74ab-51fe-9f66-32ecb2535ec3",
+      "name": "剧本初审 · before deadline",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        190
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "9f269fd5-7d6d-5259-9d5b-ebb6c26143a5",
+              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"series-plan-review-v1\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "fe3c2bab-94b1-537d-8382-c18b831f5ca5",
+      "name": "剧本初审 · succeeded",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "if (!['failed', 'succeeded'].includes($input.first().json.status)) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, outcome: 'failed', errorCode: \"agent_step_failed\", message: \"\\u5267\\u672c\\u521d\\u5ba1 did not yield the expected Agent output.\" } }];"
+      },
+      "id": "f655fafb-9940-5b01-ac16-dd0b4b65b45d",
+      "name": "剧本初审 · failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all();"
+      },
+      "id": "d736a999-be25-5675-8d1d-3b9fca5a85e3",
+      "name": "剧本初审 · output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3634eed5-8ee5-5377-af07-42367a67c02f",
+              "leftValue": "={{ $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.result.data.decision === '通过' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "91de0974-f506-5111-9a05-3232b3222e2e",
+      "name": "初审通过",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/status",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $('Dispatch').first().json.body.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $('Dispatch').first().json.body.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $('Dispatch').first().json.body.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "dc4a2a74-c437-5c77-9539-cf3583a0b9a7",
+      "name": "编剧返工 · platform status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        800
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"writer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for writer.\");\n}\nconst prompt = \"逐条回应审核意见，在 rationale 中说明取舍。若仅有可选建议且全部保留原稿，返回 action=retain。有改动时返回 action=revise 和完整 draft。有必改项时必须提交改稿。\" + '\\n' + JSON.stringify({ draft: $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.result.data, review: $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/writer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"series-plan.revise\", role: \"screenwriter\", stepVersion: \"series-plan-revision-v1\", preserveTurns: [$(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.turnNo], inputRefs: [] } }];"
+      },
+      "id": "40ed0794-8163-52da-b03b-1b7f4c584b4a",
+      "name": "编剧返工 · prepare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://agents:8010/internal/v1/agent-runs",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "0ad5965b-d598-59cb-99e4-0525e67a37f1",
+      "name": "编剧返工 · submit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        800
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08AgentHeader",
+          "name": "T08 Agent run"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://agents:8010/internal/v1/agent-runs/{{ $(\"\\u7f16\\u5267\\u8fd4\\u5de5 \\u00b7 submit\").first().json.id }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $(\"\\u7f16\\u5267\\u8fd4\\u5de5 \\u00b7 prepare\").first().json.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $(\"\\u7f16\\u5267\\u8fd4\\u5de5 \\u00b7 prepare\").first().json.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $(\"\\u7f16\\u5267\\u8fd4\\u5de5 \\u00b7 prepare\").first().json.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "31985eb4-5202-59c0-9cd2-d1c9f3243688",
+      "name": "编剧返工 · poll",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        800
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08AgentHeader",
+          "name": "T08 Agent run"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6b790482-8bc3-5101-af77-a9fea1702f0a",
+              "leftValue": "={{ !['succeeded', 'failed', 'expired'].includes($json.status) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3ecbe768-bb2c-5b40-a4f3-a7a07c66b79e",
+      "name": "编剧返工 · pending",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 2,
+        "unit": "seconds"
+      },
+      "id": "69740f36-6968-5271-ad24-0ac0f5a04f6a",
+      "name": "编剧返工 · wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        590
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt) ? $input.all() : [];"
+      },
+      "id": "18805c9c-3e93-55b9-b79f-3c0928ed399c",
+      "name": "编剧返工 · before deadline",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        590
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2884c1bc-cf5e-5ee6-95c0-e820f91b239f",
+              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"series-plan-revision-v1\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "db11659a-c924-5f77-a468-bd0e9d538b06",
+      "name": "编剧返工 · succeeded",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "if (!['failed', 'succeeded'].includes($input.first().json.status)) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, outcome: 'failed', errorCode: \"agent_step_failed\", message: \"\\u7f16\\u5267\\u8fd4\\u5de5 did not yield the expected Agent output.\" } }];"
+      },
+      "id": "9f935c6c-3157-52a1-ae23-2ae3641f0804",
+      "name": "编剧返工 · failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        980
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all();"
+      },
+      "id": "be3503ab-f84d-5bf0-a800-6ae92f3f5891",
+      "name": "编剧返工 · output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "fac0c311-ed45-5c72-a029-68c27d48fa25",
+              "leftValue": "={{ $(\"\\u7f16\\u5267\\u8fd4\\u5de5 \\u00b7 output\").first().json.result.data.action === 'retain' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6ee017b2-de04-5218-98d0-bd48deb0023e",
+      "name": "编剧保留原稿",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f8c70e9d-a40c-5afc-86f5-156b2260073b",
+              "leftValue": "={{ $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.result.data.decision === '建议修改' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ff518969-6f2a-545f-bffe-a5ef0192dc49",
+      "name": "仅有可选建议",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/status",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $('Dispatch').first().json.body.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $('Dispatch').first().json.body.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $('Dispatch').first().json.body.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "109e4de0-d862-5e21-b087-cc16812735f8",
+      "name": "剧本复审 · platform status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        1200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"reviewer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for reviewer.\");\n}\nconst prompt = \"依据平台固定 Idea 审核全剧规划。decision 只能为通过、建议修改、定向返工。将可选意见放进 suggestions、必改项放进 requiredChanges。每条意见填写 location、evidence、impact、acceptance。通过时两个数组为空。复核改稿及此前意见。\" + '\\n' + JSON.stringify({ original: $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.result.data, priorReview: $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.result.data, revision: $(\"\\u7f16\\u5267\\u8fd4\\u5de5 \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/reviewer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"series-plan.recheck\", role: \"script_reviewer\", stepVersion: \"series-plan-review-v1\", preserveTurns: [$(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.turnNo], inputRefs: [] } }];"
+      },
+      "id": "569361d4-adf1-5125-a99b-ac65f6928690",
+      "name": "剧本复审 · prepare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        1200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://agents:8010/internal/v1/agent-runs",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "94b9f730-0802-58c6-853c-4686da0383cb",
+      "name": "剧本复审 · submit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        1200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08AgentHeader",
+          "name": "T08 Agent run"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://agents:8010/internal/v1/agent-runs/{{ $(\"\\u5267\\u672c\\u590d\\u5ba1 \\u00b7 submit\").first().json.id }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $(\"\\u5267\\u672c\\u590d\\u5ba1 \\u00b7 prepare\").first().json.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $(\"\\u5267\\u672c\\u590d\\u5ba1 \\u00b7 prepare\").first().json.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $(\"\\u5267\\u672c\\u590d\\u5ba1 \\u00b7 prepare\").first().json.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "a117fffc-5703-5188-a022-66f5556f9e27",
+      "name": "剧本复审 · poll",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        1200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08AgentHeader",
+          "name": "T08 Agent run"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cd420581-d5a3-511b-affb-8e618fc41219",
+              "leftValue": "={{ !['succeeded', 'failed', 'expired'].includes($json.status) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4373e32f-1a6a-5a2c-82d0-fd416d12d686",
+      "name": "剧本复审 · pending",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        1200
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 2,
+        "unit": "seconds"
+      },
+      "id": "0b506718-694e-511f-90ec-8b9bca1262fb",
+      "name": "剧本复审 · wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        990
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt) ? $input.all() : [];"
+      },
+      "id": "b9cbe370-d3d1-50f5-a8d4-4d434cc315cf",
+      "name": "剧本复审 · before deadline",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        990
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "10d7e251-3a19-5217-a287-67ee171f620e",
+              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"series-plan-review-v1\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "98a930f7-ae02-521a-932b-9ddeeac46484",
+      "name": "剧本复审 · succeeded",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        1200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "if (!['failed', 'succeeded'].includes($input.first().json.status)) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, outcome: 'failed', errorCode: \"agent_step_failed\", message: \"\\u5267\\u672c\\u590d\\u5ba1 did not yield the expected Agent output.\" } }];"
+      },
+      "id": "bba747d0-f186-524d-bcd0-892aa3169075",
+      "name": "剧本复审 · failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        1380
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all();"
+      },
+      "id": "d27032aa-c2f4-58b6-be14-287bb336110e",
+      "name": "剧本复审 · output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        1200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ec08b225-9f39-524f-a2e3-0242ce9b7daf",
+              "leftValue": "={{ $(\"\\u5267\\u672c\\u590d\\u5ba1 \\u00b7 output\").first().json.result.data.decision === '通过' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b2807068-6221-5b3e-95a6-7857b7222012",
+      "name": "复审通过",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        1200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.result.data }];"
+      },
+      "id": "43eb459e-3a41-57d2-ba96-9f6981e281b6",
+      "name": "采用初稿",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: $(\"\\u7f16\\u5267\\u8fd4\\u5de5 \\u00b7 output\").first().json.result.data.draft }];"
+      },
+      "id": "bb2899ba-f8ab-5577-b0ab-114154776009",
+      "name": "采用改稿",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        1200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all();"
+      },
+      "id": "d9e03c7f-5ae2-5dca-9a0d-f87ab0b497b9",
+      "name": "已采用的规划",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, outcome: 'failed', errorCode: \"script_review_limit\", message: \"The draft still requires changes after one revision.\" } }];"
+      },
+      "id": "67bf790a-aa10-5647-86cf-2fbf1d048e46",
+      "name": "审核退回",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/status",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $('Dispatch').first().json.body.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $('Dispatch').first().json.body.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $('Dispatch').first().json.body.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "37aa9d7c-bc09-5b1e-8c88-237f57769a35",
+      "name": "美术总监 · platform status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3300,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"artDirector\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for artDirector.\");\n}\nconst prompt = \"结合固定 Idea 和已采用的全剧规划，交付 visualGuide 和 assets。每个 assetKey 必须唯一。\" + '\\n' + JSON.stringify({ plan: $(\"\\u5df2\\u91c7\\u7528\\u7684\\u89c4\\u5212\").first().json });\nconst sessionName = executionId + \"/artDirector\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"series-plan.art\", role: \"art_director\", stepVersion: \"series-plan-art-v1\", preserveTurns: [], inputRefs: [] } }];"
+      },
+      "id": "081be634-aa8b-50bb-b44c-95cf0a22862f",
+      "name": "美术总监 · prepare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://agents:8010/internal/v1/agent-runs",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "7cee3166-bbbb-57cd-9e92-35ea0a41f2a6",
+      "name": "美术总监 · submit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3740,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08AgentHeader",
+          "name": "T08 Agent run"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://agents:8010/internal/v1/agent-runs/{{ $(\"\\u7f8e\\u672f\\u603b\\u76d1 \\u00b7 submit\").first().json.id }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $(\"\\u7f8e\\u672f\\u603b\\u76d1 \\u00b7 prepare\").first().json.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $(\"\\u7f8e\\u672f\\u603b\\u76d1 \\u00b7 prepare\").first().json.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $(\"\\u7f8e\\u672f\\u603b\\u76d1 \\u00b7 prepare\").first().json.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "47c0095b-8114-5f0c-9e2a-c1b0e56c33b9",
+      "name": "美术总监 · poll",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3960,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08AgentHeader",
+          "name": "T08 Agent run"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "eb9ec174-a93d-5519-9749-3c796d1a1cea",
+              "leftValue": "={{ !['succeeded', 'failed', 'expired'].includes($json.status) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "49fec763-763e-5c61-b304-5893cdf2948f",
+      "name": "美术总监 · pending",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4180,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 2,
+        "unit": "seconds"
+      },
+      "id": "03232b5e-fc9f-574b-8f7e-82cc34bbcd9f",
+      "name": "美术总监 · wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        4180,
+        190
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt) ? $input.all() : [];"
+      },
+      "id": "5e51ea6f-775a-5738-930f-3b2cbd3dd995",
+      "name": "美术总监 · before deadline",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3960,
+        190
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bd8309cb-b30a-5bbf-b40e-2abeb9fd90e3",
+              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"series-plan-art-v1\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e71bfd0d-a134-543a-9e61-66136d44322c",
+      "name": "美术总监 · succeeded",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4400,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "if (!['failed', 'succeeded'].includes($input.first().json.status)) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, outcome: 'failed', errorCode: \"agent_step_failed\", message: \"\\u7f8e\\u672f\\u603b\\u76d1 did not yield the expected Agent output.\" } }];"
+      },
+      "id": "1e5e4499-044f-5fe1-9163-58d341e6978c",
+      "name": "美术总监 · failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all();"
+      },
+      "id": "f61ca5bf-b7ad-51bb-adde-7593eb144cce",
+      "name": "美术总监 · output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4620,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, outcome: 'completed', data: { ...$(\"\\u5df2\\u91c7\\u7528\\u7684\\u89c4\\u5212\").first().json, ...$(\"\\u7f8e\\u672f\\u603b\\u76d1 \\u00b7 output\").first().json.result.data }, outputs: [] } }];"
+      },
+      "id": "5a2450a9-cb03-5411-bad0-9d844e77fc75",
+      "name": "组装全剧规划结果",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4840,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Dispatch": {
+      "main": [
+        [
+          {
+            "node": "Accept",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accept": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge": {
+      "main": [
+        [
+          {
+            "node": "Agent configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent configuration": {
+      "main": [
+        [
+          {
+            "node": "编剧初稿 · platform status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧初稿 · platform status": {
+      "main": [
+        [
+          {
+            "node": "编剧初稿 · prepare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧初稿 · prepare": {
+      "main": [
+        [
+          {
+            "node": "编剧初稿 · submit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧初稿 · submit": {
+      "main": [
+        [
+          {
+            "node": "编剧初稿 · poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧初稿 · poll": {
+      "main": [
+        [
+          {
+            "node": "编剧初稿 · pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧初稿 · pending": {
+      "main": [
+        [
+          {
+            "node": "编剧初稿 · wait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "编剧初稿 · succeeded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧初稿 · wait": {
+      "main": [
+        [
+          {
+            "node": "编剧初稿 · before deadline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧初稿 · before deadline": {
+      "main": [
+        [
+          {
+            "node": "编剧初稿 · poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧初稿 · succeeded": {
+      "main": [
+        [
+          {
+            "node": "编剧初稿 · output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "编剧初稿 · failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧初稿 · failed": {
+      "main": [
+        [
+          {
+            "node": "Submit result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧初稿 · output": {
+      "main": [
+        [
+          {
+            "node": "剧本初审 · platform status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本初审 · platform status": {
+      "main": [
+        [
+          {
+            "node": "剧本初审 · prepare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本初审 · prepare": {
+      "main": [
+        [
+          {
+            "node": "剧本初审 · submit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本初审 · submit": {
+      "main": [
+        [
+          {
+            "node": "剧本初审 · poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本初审 · poll": {
+      "main": [
+        [
+          {
+            "node": "剧本初审 · pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本初审 · pending": {
+      "main": [
+        [
+          {
+            "node": "剧本初审 · wait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "剧本初审 · succeeded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本初审 · wait": {
+      "main": [
+        [
+          {
+            "node": "剧本初审 · before deadline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本初审 · before deadline": {
+      "main": [
+        [
+          {
+            "node": "剧本初审 · poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本初审 · succeeded": {
+      "main": [
+        [
+          {
+            "node": "剧本初审 · output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "剧本初审 · failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本初审 · failed": {
+      "main": [
+        [
+          {
+            "node": "Submit result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本初审 · output": {
+      "main": [
+        [
+          {
+            "node": "初审通过",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "初审通过": {
+      "main": [
+        [
+          {
+            "node": "采用初稿",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "编剧返工 · platform status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧返工 · platform status": {
+      "main": [
+        [
+          {
+            "node": "编剧返工 · prepare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧返工 · prepare": {
+      "main": [
+        [
+          {
+            "node": "编剧返工 · submit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧返工 · submit": {
+      "main": [
+        [
+          {
+            "node": "编剧返工 · poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧返工 · poll": {
+      "main": [
+        [
+          {
+            "node": "编剧返工 · pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧返工 · pending": {
+      "main": [
+        [
+          {
+            "node": "编剧返工 · wait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "编剧返工 · succeeded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧返工 · wait": {
+      "main": [
+        [
+          {
+            "node": "编剧返工 · before deadline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧返工 · before deadline": {
+      "main": [
+        [
+          {
+            "node": "编剧返工 · poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧返工 · succeeded": {
+      "main": [
+        [
+          {
+            "node": "编剧返工 · output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "编剧返工 · failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧返工 · failed": {
+      "main": [
+        [
+          {
+            "node": "Submit result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧返工 · output": {
+      "main": [
+        [
+          {
+            "node": "编剧保留原稿",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "编剧保留原稿": {
+      "main": [
+        [
+          {
+            "node": "仅有可选建议",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "剧本复审 · platform status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本复审 · platform status": {
+      "main": [
+        [
+          {
+            "node": "剧本复审 · prepare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本复审 · prepare": {
+      "main": [
+        [
+          {
+            "node": "剧本复审 · submit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本复审 · submit": {
+      "main": [
+        [
+          {
+            "node": "剧本复审 · poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本复审 · poll": {
+      "main": [
+        [
+          {
+            "node": "剧本复审 · pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本复审 · pending": {
+      "main": [
+        [
+          {
+            "node": "剧本复审 · wait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "剧本复审 · succeeded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本复审 · wait": {
+      "main": [
+        [
+          {
+            "node": "剧本复审 · before deadline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本复审 · before deadline": {
+      "main": [
+        [
+          {
+            "node": "剧本复审 · poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本复审 · succeeded": {
+      "main": [
+        [
+          {
+            "node": "剧本复审 · output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "剧本复审 · failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本复审 · failed": {
+      "main": [
+        [
+          {
+            "node": "Submit result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "剧本复审 · output": {
+      "main": [
+        [
+          {
+            "node": "复审通过",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "采用初稿": {
+      "main": [
+        [
+          {
+            "node": "已采用的规划",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "仅有可选建议": {
+      "main": [
+        [
+          {
+            "node": "采用初稿",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "审核退回",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "复审通过": {
+      "main": [
+        [
+          {
+            "node": "采用改稿",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "审核退回",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "采用改稿": {
+      "main": [
+        [
+          {
+            "node": "已采用的规划",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "审核退回": {
+      "main": [
+        [
+          {
+            "node": "Submit result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "已采用的规划": {
+      "main": [
+        [
+          {
+            "node": "美术总监 · platform status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "美术总监 · platform status": {
+      "main": [
+        [
+          {
+            "node": "美术总监 · prepare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "美术总监 · prepare": {
+      "main": [
+        [
+          {
+            "node": "美术总监 · submit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "美术总监 · submit": {
+      "main": [
+        [
+          {
+            "node": "美术总监 · poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "美术总监 · poll": {
+      "main": [
+        [
+          {
+            "node": "美术总监 · pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "美术总监 · pending": {
+      "main": [
+        [
+          {
+            "node": "美术总监 · wait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "美术总监 · succeeded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "美术总监 · wait": {
+      "main": [
+        [
+          {
+            "node": "美术总监 · before deadline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "美术总监 · before deadline": {
+      "main": [
+        [
+          {
+            "node": "美术总监 · poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "美术总监 · succeeded": {
+      "main": [
+        [
+          {
+            "node": "美术总监 · output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "美术总监 · failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "美术总监 · failed": {
+      "main": [
+        [
+          {
+            "node": "Submit result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "美术总监 · output": {
+      "main": [
+        [
+          {
+            "node": "组装全剧规划结果",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "组装全剧规划结果": {
+      "main": [
+        [
+          {
+            "node": "Submit result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true
+  }
+}

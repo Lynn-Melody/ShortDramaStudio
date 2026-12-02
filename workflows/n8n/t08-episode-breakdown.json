@@ -1,0 +1,694 @@
+{
+  "id": "t08EpisodeBreakdown",
+  "name": "T08 分集剧本结构化",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "t08-episode-breakdown",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "001f8486-f6c2-50cf-8d5e-b4ab30e196d7",
+      "name": "Dispatch",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "946f19f0-7281-51af-9ee1-17a27789a5ee",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08DispatchHeader",
+          "name": "T08 webhook dispatch"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/accept",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (({ projectId, taskId, executionId, schemaVersion }) => ({ projectId, taskId, executionId, schemaVersion }))($json.body) }}"
+      },
+      "id": "13f5afd4-23f9-5bcc-9df3-9a59d84d3483",
+      "name": "Accept",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: $json.status } }}",
+        "options": {}
+      },
+      "id": "8cc4b077-e9c6-5cb5-a500-b9d2c17dbb5c",
+      "name": "Acknowledge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "if ($('Accept').first().json.status !== 'accepted') return [];\nreturn [{ json: {\n  \"director\": \"\"\n} }];"
+      },
+      "id": "89fcad48-ad8b-5710-9953-53a0d83e3b62",
+      "name": "Agent configuration",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/result",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "00823a7d-952b-5a17-9751-54e067d68b53",
+      "name": "Submit result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/status",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $('Dispatch').first().json.body.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $('Dispatch').first().json.body.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $('Dispatch').first().json.body.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "4e2ee6fd-9330-511a-b4c6-d6cad7f601cd",
+      "name": "导演分镜 · platform status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"director\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for director.\");\n}\nconst prompt = \"将平台固定的分集剧本按顺序拆成 shots。沿用已有素材的 assetKey，只在 assets 声明本集新增素材。sceneId 必须指向场景素材。填写 estimatedDurationMs、assetKeys、dialogue 和 sound。同镜的 lineId 与 cueId 在各自列表中唯一。\" + '\\n' + JSON.stringify({  });\nconst sessionName = executionId + \"/director\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-breakdown.plan\", role: \"director\", stepVersion: \"episode-breakdown-v1\", preserveTurns: [], inputRefs: [] } }];"
+      },
+      "id": "0bff4926-c300-5816-a6b9-bf2f2978480a",
+      "name": "导演分镜 · prepare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://agents:8010/internal/v1/agent-runs",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "60b1209e-06ff-5dd8-bdcf-c743af4c90ff",
+      "name": "导演分镜 · submit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08AgentHeader",
+          "name": "T08 Agent run"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://agents:8010/internal/v1/agent-runs/{{ $(\"\\u5bfc\\u6f14\\u5206\\u955c \\u00b7 submit\").first().json.id }}",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "projectId",
+              "value": "={{ $(\"\\u5bfc\\u6f14\\u5206\\u955c \\u00b7 prepare\").first().json.projectId }}"
+            },
+            {
+              "name": "taskId",
+              "value": "={{ $(\"\\u5bfc\\u6f14\\u5206\\u955c \\u00b7 prepare\").first().json.taskId }}"
+            },
+            {
+              "name": "schemaVersion",
+              "value": "={{ $(\"\\u5bfc\\u6f14\\u5206\\u955c \\u00b7 prepare\").first().json.schemaVersion }}"
+            }
+          ]
+        }
+      },
+      "id": "bee60e90-592d-567d-ae8a-297f140991b1",
+      "name": "导演分镜 · poll",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08AgentHeader",
+          "name": "T08 Agent run"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d8bd9c0b-a653-57ee-b055-94073ea5347a",
+              "leftValue": "={{ !['succeeded', 'failed', 'expired'].includes($json.status) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a84dfd6b-9bf9-5b55-ae19-f10aea292b4e",
+      "name": "导演分镜 · pending",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 2,
+        "unit": "seconds"
+      },
+      "id": "4f705eeb-fd10-5ea2-9065-63ecd53d9312",
+      "name": "导演分镜 · wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        -210
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt) ? $input.all() : [];"
+      },
+      "id": "7bcc26a4-73b0-5f8e-b43c-f9577339c49d",
+      "name": "导演分镜 · before deadline",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -210
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f8e3d11e-25be-5d6b-bab4-fc417364a95b",
+              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"episode-breakdown-v1\" }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "84f9dae2-e436-5b80-ab35-f6ace9191c64",
+      "name": "导演分镜 · succeeded",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "if (!['failed', 'succeeded'].includes($input.first().json.status)) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, outcome: 'failed', errorCode: \"agent_step_failed\", message: \"\\u5bfc\\u6f14\\u5206\\u955c did not yield the expected Agent output.\" } }];"
+      },
+      "id": "cd6d40e8-6944-5dc1-b703-af29d435e2f3",
+      "name": "导演分镜 · failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all();"
+      },
+      "id": "38823c53-7458-50a6-8e2c-5db9fee8924f",
+      "name": "导演分镜 · output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst input = $(\"Accept\").first().json.input;\nconst breakdown = $(\"\\u5bfc\\u6f14\\u5206\\u955c \\u00b7 output\").first().json.result.data;\nconst assets = new Map(input.assets.map(asset => [asset.assetKey, asset.kind]));\nlet valid = true;\nfor (const asset of breakdown.assets) {\n  if (assets.has(asset.assetKey)) valid = false;\n  assets.set(asset.assetKey, asset.kind);\n}\nfor (const shot of breakdown.shots) {\n  if (assets.get(shot.sceneId) !== 'scene' || shot.assetKeys.some(key => !assets.has(key))) valid = false;\n  if (new Set(shot.dialogue.map(line => line.lineId)).size !== shot.dialogue.length) valid = false;\n  if (new Set(shot.sound.map(cue => cue.cueId)).size !== shot.sound.length) valid = false;\n}\nreturn [{ json: { valid, breakdown } }];\n"
+      },
+      "id": "e52b5b8b-e442-581f-aa01-5b2dd2442c3b",
+      "name": "核对分镜的素材引用",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "002250e4-f8d9-5e09-8555-265cfefbb9a1",
+              "leftValue": "={{ $json.valid === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a5869fb7-62c5-5e75-b567-f461ec556f07",
+      "name": "分镜与素材引用有效",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, outcome: 'failed', errorCode: \"invalid_breakdown\", message: \"The breakdown contains invalid or duplicate references.\" } }];"
+      },
+      "id": "a52476c1-11d9-5e51-aae6-13a4f26b9891",
+      "name": "分镜退回",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, outcome: 'completed', data: $input.first().json.breakdown, outputs: [] } }];"
+      },
+      "id": "6c376ac8-f7e5-5bbc-836a-0e6ef9a7f90e",
+      "name": "组装分镜结果",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Dispatch": {
+      "main": [
+        [
+          {
+            "node": "Accept",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accept": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge": {
+      "main": [
+        [
+          {
+            "node": "Agent configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent configuration": {
+      "main": [
+        [
+          {
+            "node": "导演分镜 · platform status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "导演分镜 · platform status": {
+      "main": [
+        [
+          {
+            "node": "导演分镜 · prepare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "导演分镜 · prepare": {
+      "main": [
+        [
+          {
+            "node": "导演分镜 · submit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "导演分镜 · submit": {
+      "main": [
+        [
+          {
+            "node": "导演分镜 · poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "导演分镜 · poll": {
+      "main": [
+        [
+          {
+            "node": "导演分镜 · pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "导演分镜 · pending": {
+      "main": [
+        [
+          {
+            "node": "导演分镜 · wait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "导演分镜 · succeeded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "导演分镜 · wait": {
+      "main": [
+        [
+          {
+            "node": "导演分镜 · before deadline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "导演分镜 · before deadline": {
+      "main": [
+        [
+          {
+            "node": "导演分镜 · poll",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "导演分镜 · succeeded": {
+      "main": [
+        [
+          {
+            "node": "导演分镜 · output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "导演分镜 · failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "导演分镜 · failed": {
+      "main": [
+        [
+          {
+            "node": "Submit result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "导演分镜 · output": {
+      "main": [
+        [
+          {
+            "node": "核对分镜的素材引用",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "核对分镜的素材引用": {
+      "main": [
+        [
+          {
+            "node": "分镜与素材引用有效",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "分镜与素材引用有效": {
+      "main": [
+        [
+          {
+            "node": "组装分镜结果",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "分镜退回",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "分镜退回": {
+      "main": [
+        [
+          {
+            "node": "Submit result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "组装分镜结果": {
+      "main": [
+        [
+          {
+            "node": "Submit result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true
+  }
+}
