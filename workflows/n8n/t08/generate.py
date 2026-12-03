@@ -49,9 +49,10 @@ def fixed_models(case):
     if case == "full":
         breakdown["shots"][1]["transition"] = "continue"
     brief = {"instructions": "Use the fixed local media fixture for this step."}
+    episode_script = tasks["episode_script"]["result"]["data"]
     answers = {
         "writer": draft, "reviewer": approved, "artDirector": art, "episodeWriter": {
-            "script": tasks["episode_script"]["result"]["data"]["script"].replace("\\n", "\n"),
+            **episode_script, "script": episode_script["script"].replace("\\n", "\n"),
         },
         "director": breakdown,
         **dict.fromkeys(("imageProducer", "storyboardDirector", "soundDirector", "videoProducer", "editor"), brief),

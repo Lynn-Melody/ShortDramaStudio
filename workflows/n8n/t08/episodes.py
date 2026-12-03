@@ -1,15 +1,21 @@
 """Structured production after series planning."""
 
 from graph import Graph, failed, first
-from series_plan import ASSET_KEY, REVIEW, TEXT, TITLE, data, items, prompt, record, reviewed_draft
+from series_plan import ASSET_KEY, REVIEW, REVISION_PROMPT, TEXT, TITLE, data, items, prompt, record, reviewed_draft
 
 IDENTIFIER = {"type": "string", "maxLength": 100, "pattern": r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"}
 ASSET = record(assetKey=ASSET_KEY, kind={"enum": ["character", "scene", "prop"]},
                title=TITLE, description=TEXT)
 SCRIPT = record(script=TEXT)
+SCRIPT_WITH_HANDOFF = record(script=TEXT, nextEpisodeHandoff={"type": "string", "maxLength": 2000})
+RETAIN_SCRIPT = record(action={"const": "retain"}, rationale=TEXT)
 SCRIPT_REVISION = {"type": "object", "oneOf": [
-    record(action={"const": "retain"}, rationale=TEXT),
+    RETAIN_SCRIPT,
     record(action={"const": "revise"}, rationale=TEXT, draft=SCRIPT),
+]}
+SCRIPT_REVISION_WITH_HANDOFF = {"type": "object", "oneOf": [
+    RETAIN_SCRIPT,
+    record(action={"const": "revise"}, rationale=TEXT, draft=SCRIPT_WITH_HANDOFF),
 ]}
 SHOT = record(
     sceneId=ASSET_KEY, description=TEXT,
@@ -26,8 +32,13 @@ SHOT_V2 = {**SHOT, "required": [*SHOT["required"], "transition"], "properties": 
 }, "if": {"properties": {"transition": {"const": "cut"}}}, "then": {"not": {"required": ["sourceOutMs"]}}}
 BREAKDOWN_V2 = record(shots=items(SHOT_V2, 1), assets=items(ASSET))
 ROLE_VERSIONS = {
-    "screenwriter": {"episode-script-draft-v1": SCRIPT, "episode-script-revision-v1": SCRIPT_REVISION},
-    "script_reviewer": {"episode-script-review-v1": REVIEW},
+    "screenwriter": {
+        "episode-script-draft-v1": SCRIPT,
+        "episode-script-revision-v1": SCRIPT_REVISION,
+        "episode-script-draft-v2": SCRIPT_WITH_HANDOFF,
+        "episode-script-revision-v2": SCRIPT_REVISION_WITH_HANDOFF,
+    },
+    "script_reviewer": {"episode-script-review-v1": REVIEW, "episode-script-review-v2": REVIEW},
     "director": {"episode-breakdown-v1": BREAKDOWN, "episode-breakdown-v2": BREAKDOWN_V2},
 }
 
@@ -38,8 +49,15 @@ def episode_script(agent_ids=None):
     entry = graph.dispatch(agent_ids or {"writer": "", "reviewer": ""})
     adopted = reviewed_draft(
         graph, entry, "episode-script",
-        "依据固定的分集大纲、全剧设定、人物和素材，按短剧编剧岗位约定返回本集分场正文 script。",
-        "依据平台固定的分集大纲、全剧设定、人物和素材审核分集剧本。",
+        "依据平台固定的分集大纲、全剧设定、人物、素材和上一集承接要点 previousEpisodeHandoff（如有），"
+        "返回本集分场正文 script 与下集承接要点 nextEpisodeHandoff。简要交代本集结束时需要承接的人物状态及知情范围、"
+        "关键道具归属与未解伏笔。只写剧本已经建立的事实，无需承接时返回空字符串。",
+        "依据平台固定的分集大纲、全剧设定、人物、素材和上一集承接要点 previousEpisodeHandoff（如有），"
+        "审核分集剧本及同一稿的 nextEpisodeHandoff。核对本集承接和下集要点，"
+        "将矛盾或遗漏的必需承接事实列为必改项。",
+        version="v2",
+        revision_instruction=REVISION_PROMPT + "返工时参考平台固定的 previousEpisodeHandoff（如有），"
+        "提交与改稿对应的 nextEpisodeHandoff。",
     )
     graph.complete(adopted, "组装分集剧本结果", "$input.first().json", (3300, 400))
     next(node for node in graph.nodes if node["name"] == graph.result)["position"] = [3520, 650]

@@ -189,10 +189,12 @@ class EpisodeScriptInput(EpisodeInput):
     episode = EpisodeOutline()
     characters = CharacterProfile(many=True, required=False)
     assets = AssetSpec(many=True)
+    previousEpisodeHandoff = Text(max_length=2000, required=False)
 
 
 class EpisodeScriptData(Object):
     script = Text(trim_whitespace=False)
+    nextEpisodeHandoff = Text(max_length=2000, allow_blank=True, required=False)
 
 
 class EpisodeBreakdownInput(EpisodeInput):

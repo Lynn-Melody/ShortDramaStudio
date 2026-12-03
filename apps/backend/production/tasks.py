@@ -85,10 +85,12 @@ class AllEpisodes(ProductionTask):
 
         if index == 0:
             assets, versions = plan["assets"], self.input["versions"]
+            handoff = None
         else:
             previous = self.child_output(str(index))
             assets, versions = previous["assets"], previous["versions"]
-        return self.wait_for_stage(str(index + 1), MakeEpisode, {
+            handoff = previous.get("nextEpisodeHandoff")
+        episode_input = {
             "episodeNumber": index + 1,
             "episode": plan["episodes"][index],
             "seriesTitle": plan["title"],
@@ -97,7 +99,10 @@ class AllEpisodes(ProductionTask):
             "characters": plan.get("characters", []),
             "assets": assets,
             "versions": versions,
-        })
+        }
+        if handoff:
+            episode_input["previousEpisodeHandoff"] = handoff
+        return self.wait_for_stage(str(index + 1), MakeEpisode, episode_input)
 
 
 class MakeEpisode(ProductionTask):
@@ -112,11 +117,14 @@ class MakeEpisode(ProductionTask):
         scope = {"episodeNumber": self.input["episodeNumber"]}
         guide = self.input["visualGuide"]
         if self.cur_step == 0:
-            return self.wait_for_stage("script", leaves.EpisodeScript, {
+            script_input = {
                 **scope, "seriesTitle": self.input["seriesTitle"], "world": self.input["world"],
                 "episode": self.input["episode"], "visualGuide": guide, "assets": self.input["assets"],
                 "characters": self.input["characters"],
-            })
+            }
+            if handoff := self.input.get("previousEpisodeHandoff"):
+                script_input["previousEpisodeHandoff"] = handoff
+            return self.wait_for_stage("script", leaves.EpisodeScript, script_input)
         if self.cur_step == 1:
             return self.wait_for_stage("breakdown", leaves.EpisodeBreakdown, {
                 **scope, "script": self.child_output("script")["script"], "visualGuide": guide,
@@ -140,10 +148,13 @@ class MakeEpisode(ProductionTask):
             return self.wait_for_stage("edit", leaves.EpisodeEdit, {
                 **scope, "title": self.input["episode"]["title"], "shots": self.child_output("shots")["shots"],
             })
-        return self.finish({
+        output = {
             "assets": [*self.input["assets"], *breakdown["assets"]], "versions": versions,
             "delivery": {**scope, **self.child_output("edit")},
-        })
+        }
+        if handoff := self.child_output("script").get("nextEpisodeHandoff"):
+            output["nextEpisodeHandoff"] = handoff
+        return self.finish(output)
 
 
 class ShotBatch(ProductionTask):

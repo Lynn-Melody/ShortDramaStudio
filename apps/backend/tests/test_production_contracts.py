@@ -68,6 +68,7 @@ def test_continuation_rejects_the_wrong_previous_video_and_cut_point():
 @pytest.mark.parametrize(("task_type", "field", "value"), [
     ("episode_breakdown", "assets", [{"assetKey": "station", "kind": "scene", "title": "Station", "description": "New"}]),
     ("episode_breakdown", "shots", []),
+    ("episode_script", "nextEpisodeHandoff", "x" * 2001),
     ("shot_image", "selectedSlot", "missing"),
     ("shot_dialogue", "takes", [{"lineId": "line-1", "startMs": 1, "endMs": 20, "durationMs": 1, "slot": "line-1"}]),
     ("shot_video", "durationMs", 1),

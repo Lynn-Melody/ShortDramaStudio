@@ -141,8 +141,9 @@ class Pipeline:
     def requests(self, task_type):
         return [(req, inp) for req, inp in self.pending.values() if req.task_type == task_type]
 
-    def complete(self, request, inp):
-        result = fake_result(request.task_type, inp)
+    def complete(self, request, inp, *, result=None):
+        if result is None:
+            result = fake_result(request.task_type, inp)
         recorder = fake_register if result.output["outputs"] else None
         assert self.scheduler.submit_workflow_result(request.execution_id, result, record_outputs=recorder) == "applied"
         count = Group.objects.count()
@@ -183,7 +184,8 @@ def test_project_creation_replay_and_rollback(monkeypatch):
     assert Project.objects.count() == Task.objects.count() == 1
 
 
-def test_two_episodes_from_paused_idea_to_delivery(monkeypatch):
+@pytest.mark.parametrize("handoff", [None, "Mei boards with the pass. The station attendant does not know where she went."])
+def test_two_episodes_from_paused_idea_to_delivery(monkeypatch, settings, handoff):
     p = Pipeline()
     project, root = create_project(IDEA)
     p.idle()
@@ -208,15 +210,40 @@ def test_two_episodes_from_paused_idea_to_delivery(monkeypatch):
                         if inp["asset"]["assetKey"] == "station")
 
     for number in (1, 2):
-        [(_, script_in)] = p.requests("episode_script")
+        [(script_request, script_in)] = p.requests("episode_script")
         assert script_in["episodeNumber"] == number
         assert script_in["characters"] == [{"name": "Mei", "profile": "Conductor"}]
+        if number == 2 and handoff:
+            assert script_in["previousEpisodeHandoff"] == handoff
+            # Retry a rejected draft. Both Agent roles read the same fixed context for the new execution.
+            assert p.scheduler.submit_workflow_result(
+                script_request.execution_id, Failed("script_review_limit", "The draft still requires changes"),
+            ) == "applied"
+            p.pending.pop(script_request.execution_id)
+            p.scheduler.retry(project.pk, script_request.task_id)
+            p.idle()
+            [(retry, retry_input)] = p.requests("episode_script")
+            assert retry.execution_id != script_request.execution_id
+            assert retry_input == script_in
+            script_request = retry
+            settings.AGENT_PLATFORM_TOKEN = "test-agent-platform-token"
+            agent = APIClient(HTTP_AUTHORIZATION="Bearer test-agent-platform-token")
+            context = agent.get(f"/internal/v1/executions/{retry.execution_id}/agent-context", {
+                "projectId": str(project.pk), "taskId": str(retry.task_id), "schemaVersion": v1.VERSION,
+            })
+            assert context.status_code == 200 and context.json()["fixedInput"] == script_in
+        else:
+            assert "previousEpisodeHandoff" not in script_in
         episode_task = Task.objects.get(task_type="make_episode", input__episodeNumber=number)
         assert set(episode_task.slots.values_list("key", flat=True)) == {
             "script", "breakdown", "assets", "images", "shots", "edit",
         }
         assert episode_task.children.count() == 1
-        p.finish_type("episode_script", 1)
+        script_result = fake_result("episode_script", script_in)
+        if number == 1 and handoff:
+            script_result.output["data"]["nextEpisodeHandoff"] = handoff
+        p.complete(script_request, script_in, result=script_result)
+        p.idle()
         episode_task.refresh_from_db()
         assert abs(episode_task.progress - Decimal(1) / 6) < Decimal("0.000000000000000000000000001")
         [(_, breakdown_in)] = p.finish_type("episode_breakdown", 1)
@@ -329,6 +356,8 @@ def test_two_episodes_from_paused_idea_to_delivery(monkeypatch):
         assert first_shot.sound == edit_input["shots"][0]["sound"]
         episode_task.refresh_from_db()
         assert episode_task.state == TaskState.COMPLETED and episode_task.progress == 1
+        if number == 1:
+            assert episode_task.output.get("nextEpisodeHandoff") == handoff
 
     root.refresh_from_db()
     project.refresh_from_db()

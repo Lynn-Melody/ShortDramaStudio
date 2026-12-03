@@ -67,23 +67,24 @@ def data(node):
     return f"{first(node)}.result.data"
 
 
-def reviewed_draft(graph, entry, key, draft_instruction, review_context):
+def reviewed_draft(graph, entry, key, draft_instruction, review_context, *,
+                   version="v1", revision_instruction=REVISION_PROMPT):
     review_instruction = review_context + REVIEW_PROMPT
-    draft = graph.agent(entry, name="编剧初稿", role="screenwriter", version=f"{key}-draft-v1",
+    draft = graph.agent(entry, name="编剧初稿", role="screenwriter", version=f"{key}-draft-{version}",
                         key=f"{key}.draft", agent="writer", prompt=prompt(draft_instruction), x=880, y=0)
-    review = graph.agent(draft, name="剧本初审", role="script_reviewer", version=f"{key}-review-v1",
+    review = graph.agent(draft, name="剧本初审", role="script_reviewer", version=f"{key}-review-{version}",
                          key=f"{key}.review", agent="reviewer",
                          prompt=prompt(review_instruction, draft=data(draft)), x=880, y=400)
     approved = graph.check("初审通过", f"{data(review)}.decision === '通过'", (2420, 400))
     graph.connect(review, approved)
-    revision = graph.agent(approved, name="编剧返工", role="screenwriter", version=f"{key}-revision-v1",
+    revision = graph.agent(approved, name="编剧返工", role="screenwriter", version=f"{key}-revision-{version}",
                            key=f"{key}.revise", agent="writer", branch=1,
                            preserve=f"[{first(draft)}.turnNo]",
-                           prompt=prompt(REVISION_PROMPT, draft=data(draft), review=data(review)), x=880, y=800)
+                           prompt=prompt(revision_instruction, draft=data(draft), review=data(review)), x=880, y=800)
     retained = graph.check("编剧保留原稿", f"{data(revision)}.action === 'retain'", (2420, 800))
     retain_allowed = graph.check("仅有可选建议", f"{data(review)}.decision === '建议修改'", (2640, 800))
     graph.chain(revision, retained, retain_allowed)
-    reviewed = graph.agent(retained, name="剧本复审", role="script_reviewer", version=f"{key}-review-v1",
+    reviewed = graph.agent(retained, name="剧本复审", role="script_reviewer", version=f"{key}-review-{version}",
                            key=f"{key}.recheck", agent="reviewer", branch=1,
                            preserve=f"[{first(review)}.turnNo]",
                            prompt=prompt(review_instruction + "复核改稿及此前意见。", original=data(draft),

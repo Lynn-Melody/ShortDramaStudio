@@ -111,7 +111,8 @@
       },
       "result": {
         "data": {
-          "script": "INT. STATION - NIGHT\\nMei: Wait for me!"
+          "script": "INT. STATION - NIGHT\\nMei: Wait for me!",
+          "nextEpisodeHandoff": "Mei calls after the last train. Why it has returned is still unknown."
         },
         "outputs": []
       }

@@ -21,6 +21,8 @@ HTTP 调用和本地 n8n 样例见[工作流接入](workflow-integration.md)。
 
 `characters` 可随全剧规划返回并传入分集剧本。人物配置由 `name` 和 `profile` 组成。分集新增素材按 `episodeNumber` 标记范围，全剧素材省略该字段。分集结构化通过已有的 `assetKey` 引用可复用素材，`data.assets` 只声明项目中尚无的素材键。
 
+分集剧本的采用结果将 `nextEpisodeHandoff` 和 `script` 一起保存在任务产出中。分集交付后，批次将该要点作为下一集剧本输入的 `previousEpisodeHandoff`，编剧与审核读取同一份固定输入。这两个字段最长 2000 字符。首集无此输入。上一集的旧版采用稿缺少要点，或明确没有待承接事项时，也省略此字段。
+
 无对白时，分镜对话任务在本地直接完成。有对白时，配音按顺序提供逐句时长与时间戳。视频目标时长取分镜预计值与最后一句对白结束时间加 250 毫秒中的较大值，上限为 v1 支持的 24 小时。视频 `lipSync` 只含口型驱动配音，合成 `shots[].dialogue` 包含全部配音版本和时间戳。音效即使没有提示也会走 `shot_audio`，返回空的 `data.takes` 和 `outputs`。
 
 回调使用 `scheduler.submit_workflow_result(execution_id, Completed(output), record_outputs=...)` 或 `Failed(...)`。`provider_busy` 表示供应商或服务暂时繁忙。生产叶子最多尝试三次，失败后分别退避 5 秒和 10 秒。需要核查供应商活动时，沿用 `confirm_provider_jobs_inactive`，由调度器在确认后安排重试。其他工作流错误码按原规则阻塞。
