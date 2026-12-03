@@ -508,14 +508,20 @@ class Scheduler:
                 task.save(update_fields=["state", "waiting_since", "attempt_count", "checkpoint"])
                 self._end(execution, ExecutionState.SUCCEEDED, {"outcome": "wait_for_children"}, now)
             elif isinstance(outcome, Completed):
-                self._complete(execution, outcome, now, self._validate_completion(task, outcome))
+                output = self._validate_completion(task, outcome)
+                handler = self.registry.resolve(task.task_type, task.definition_version).local_completion_handler
+                if handler is not None:
+                    output = _json_object(handler(execution, output))
+                self._complete(execution, outcome, now, output)
             elif isinstance(outcome, Failed):
                 self._fail(execution, outcome, now)
             elif isinstance(outcome, InvokeWorkflow):
                 if not _valid_key(outcome.name):
                     raise PlanError("Invalid workflow name")
                 Dispatch.objects.create(
-                    execution=execution, kind=DispatchKind.WORKFLOW, available_at=now,
+                    execution=execution,
+                    kind=DispatchKind.MANAGED if outcome.managed else DispatchKind.WORKFLOW,
+                    available_at=now,
                     payload={"name": outcome.name, "input": _json_object(outcome.input)},
                 )
             else:
@@ -553,6 +559,38 @@ class Scheduler:
             current.available_at = min(now + policy.delay(current.failures), execution.deadline_at)
             current.lease_id, current.lease_until = None, None
             current.save(update_fields=["failures", "available_at", "lease_id", "lease_until"])
+
+    @transaction.atomic
+    def begin_managed_workflow(self, dispatch):
+        """Authorize this execution for Agent calls while the outbox still drives its progress."""
+        execution = self._locked_execution(dispatch.execution_id)
+        current = execution.dispatches.get(kind=DispatchKind.MANAGED)
+        if not self._current(execution) or execution.state != ExecutionState.ACCEPTED:
+            return False
+        now = _clock()
+        if now >= execution.deadline_at or not self._leased(current, dispatch.lease_id) or now >= current.lease_until:
+            return False
+        if execution.workflow_accepted_at is None:
+            execution.workflow_accepted_at = now
+            execution.save(update_fields=["workflow_accepted_at"])
+        return True
+
+    @transaction.atomic
+    def continue_managed_workflow(self, dispatch, checkpoint, *, retry=False):
+        execution = self._locked_execution(dispatch.execution_id)
+        current = execution.dispatches.get(kind=DispatchKind.MANAGED)
+        if not self._current(execution) or execution.state != ExecutionState.ACCEPTED:
+            return
+        now = _clock()
+        if now >= execution.deadline_at or not self._leased(current, dispatch.lease_id) or now >= current.lease_until:
+            return
+        current.payload["checkpoint"] = _json_object(checkpoint)
+        current.failures = current.failures + 1 if retry else 0
+        policy = self.registry.resolve(execution.task.task_type, execution.task.definition_version).retry_policy
+        delay = policy.delay(current.failures) if retry else timedelta(seconds=1)
+        current.available_at = min(now + delay, execution.deadline_at)
+        current.lease_id, current.lease_until = None, None
+        current.save(update_fields=["payload", "failures", "available_at", "lease_id", "lease_until"])
 
     @transaction.atomic
     def accept_workflow(self, execution_id):
@@ -593,7 +631,8 @@ class Scheduler:
             return "expired"
         return None
 
-    def submit_workflow_result(self, execution_id, outcome, *, record_outputs=None, prepare_outputs=None):
+    def submit_workflow_result(self, execution_id, outcome, *, record_outputs=None, prepare_outputs=None,
+                               managed_lease=None):
         """Map a workflow result outside the lock, then atomically record it.
 
         record_outputs, when provided, writes database rows only and returns the
@@ -611,6 +650,9 @@ class Scheduler:
         status = self._workflow_result_status(execution, outcome)
         if status is not None:
             return status
+        managed = execution.dispatches.filter(kind=DispatchKind.MANAGED).first()
+        if managed is not None and not self._leased(managed, managed_lease):
+            return "not_accepted"
         mapped = self._map_workflow_result(execution, outcome)
         if prepare_outputs is not None and isinstance(mapped, Completed):
             record_outputs = prepare_outputs(execution, mapped.output)
@@ -620,6 +662,10 @@ class Scheduler:
             if status is not None:
                 return status
             now = _clock()
+            if managed is not None:
+                managed.refresh_from_db()
+                if not self._leased(managed, managed_lease) or now >= managed.lease_until:
+                    return "not_accepted"
             if execution.state in LIVE and execution.deadline_at <= now:
                 self._expire(execution, now)
             if execution.state == ExecutionState.EXPIRED and not isinstance(mapped, Completed):
@@ -648,6 +694,8 @@ class Scheduler:
                 self._fail(execution, mapped, now, retryable=False)
             else:
                 self._fail(execution, mapped, now)
+            if managed is not None:
+                self._deliver(managed, now)
             return "applied"
 
     def _map_workflow_result(self, execution, outcome):

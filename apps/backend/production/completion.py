@@ -29,18 +29,23 @@ def _set_fields(rows: QuerySet, **fields):
         raise PlanError("Missing production row for workflow result")
 
 
+def publish_series_plan(execution, data):
+    project_id = execution.task.schedule_id
+    _set_fields(Project.objects.filter(pk=project_id), title=data["title"], plan=data)
+    Episode.objects.bulk_create(
+        Episode(project_id=project_id, number=number, **outline)
+        for number, outline in enumerate(data["episodes"], 1)
+    )
+    return data
+
+
 def _apply_v1(execution, data, refs):
     task = execution.task
     task_type = task.task_type
     scope = execution.snapshot["input"]
     project_id = task.schedule_id
     if task_type == "series_plan":
-        _set_fields(Project.objects.filter(pk=project_id), title=data["title"], plan=data)
-        Episode.objects.bulk_create(
-            Episode(project_id=project_id, number=number, **outline)
-            for number, outline in enumerate(data["episodes"], 1)
-        )
-        return data
+        return publish_series_plan(execution, data)
     if task_type.endswith("_asset"):
         return {"asset": refs[data["selectedSlot"]]}
 

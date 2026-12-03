@@ -39,7 +39,7 @@ class AgentExecutionView(WorkflowView):
         execution = self.execution(execution_id, scope)
         if not execution.workflow_accepted_at:
             raise NotFound()
-        dispatch = get_object_or_404(execution.dispatches, kind=DispatchKind.WORKFLOW)
+        dispatch = get_object_or_404(execution.dispatches, kind__in=(DispatchKind.WORKFLOW, DispatchKind.MANAGED))
         return execution, dispatch.payload["input"]
 
     def active(self, execution):

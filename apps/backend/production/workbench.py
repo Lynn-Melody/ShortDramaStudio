@@ -20,6 +20,8 @@ TASK_KEYS = (Key("pk", "uuid"),)
 TASK_NAMES = {
     "short_drama": "短剧制作",
     "series_plan": "全剧规划",
+    "series_story": "全剧故事定稿",
+    "series_visual_plan": "全剧视觉规划",
     "global_assets": "全局关键素材",
     "all_episodes": "制作全部剧集",
     "make_episode": "制作第 {episode} 集",

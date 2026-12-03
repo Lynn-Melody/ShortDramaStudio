@@ -1,19 +1,42 @@
 from uuid import UUID, uuid4
 
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 
 from contracts import production_v1 as v1
+from scheduler.models import Task
 from scheduler.worker import configured_scheduler
 
 from .models import Project
+from .series_plan_tasks import ShortDramaV2
 from .tasks import ShortDrama
 
 
 @transaction.atomic
-def create_project(idea, *, project_id=None, definition_version=ShortDrama.definition_version, scheduler=None):
+def create_project(idea, *, project_id=None, definition_version=None, scheduler=None):
     """Create a paused project and its root, or return the original rows on replay."""
     inputs = v1.validate_leaf_input("series_plan", {"idea": idea})
-    project_id = uuid4() if project_id is None else UUID(str(project_id))
+    existing = None
+    if project_id is None:
+        project_id = uuid4()
+    else:
+        project_id = UUID(str(project_id))
+        existing = Task.objects.filter(schedule_id=project_id, parent__isnull=True).first()
+    if definition_version is None:
+        if existing is not None:
+            definition_version = existing.definition_version
+        else:
+            definition_version = ShortDramaV2.definition_version if settings.SERIES_PLAN_AGENTS else ShortDrama.definition_version
+    if definition_version == ShortDramaV2.definition_version:
+        bindings = existing.input.get("agentBindings") if existing is not None else settings.SERIES_PLAN_AGENTS
+        if not bindings:
+            if existing is not None:
+                # Let the scheduler reject reusing an existing ID for a different definition.
+                bindings = {}
+            else:
+                raise ImproperlyConfigured("Native series planning requires STUDIO_SERIES_PLAN_AGENTS")
+        inputs["agentBindings"] = bindings
     scheduler = scheduler if scheduler is not None else configured_scheduler()
     root_class = scheduler.registry.resolve(ShortDrama.task_type, definition_version)
     schedule, root = scheduler.create_schedule(root_class, inputs, schedule_id=project_id)

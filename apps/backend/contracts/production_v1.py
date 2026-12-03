@@ -150,16 +150,23 @@ class CharacterProfile(Object):
     profile = Text()
 
 
-class SeriesPlanData(Object):
+class SeriesStoryData(Object):
     title = Text(max_length=200)
     world = Text()
-    visualGuide = Text()
     characters = CharacterProfile(many=True, required=False)
     episodes = EpisodeOutline(many=True, allow_empty=False)
+
+
+class SeriesVisualPlanData(Object):
+    visualGuide = Text()
     assets = AssetSpec(many=True)
 
     def validate_assets(self, assets):
         return ordered_unique(assets, "assetKey")
+
+
+class SeriesPlanData(SeriesStoryData, SeriesVisualPlanData):
+    pass
 
 
 class EpisodeScriptInput(EpisodeInput):

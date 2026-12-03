@@ -20,6 +20,7 @@ class ProductionTask(BaseTask):
 class ShortDrama(ProductionTask):
     task_type = "short_drama"
     stages = ("plan", "global_assets", "episodes")
+    plan_task = leaves.SeriesPlan
 
     def on_init(self):
         self.child_keys = self.stages
@@ -27,7 +28,7 @@ class ShortDrama(ProductionTask):
 
     def on_processing(self):
         if self.cur_step == 0:
-            return self.wait_for_stage("plan", leaves.SeriesPlan, self.input)
+            return self.wait_for_stage("plan", self.plan_task, self.input)
         plan = self.child_output("plan")
         if self.cur_step == 1:
             return self.wait_for_stage("global_assets", GlobalAssets, {

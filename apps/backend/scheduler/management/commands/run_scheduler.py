@@ -28,7 +28,9 @@ class Command(BaseCommand):
         if options["poll_interval"] <= 0:
             raise CommandError("Polling interval must be positive")
         dispatcher = getattr(settings, "SCHEDULER_WORKFLOW_DISPATCHER", None)
-        worker = Worker(configured_scheduler(), dispatch_workflow=import_string(dispatcher) if dispatcher else None)
+        managed = getattr(settings, "SCHEDULER_MANAGED_WORKFLOW", None)
+        worker = Worker(configured_scheduler(), dispatch_workflow=import_string(dispatcher) if dispatcher else None,
+                        advance_workflow=import_string(managed) if managed else None)
         if options["once"]:
             worker.tick()
             return

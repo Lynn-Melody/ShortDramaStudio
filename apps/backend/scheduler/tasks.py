@@ -63,6 +63,7 @@ class Failed:
 class InvokeWorkflow:
     name: str
     input: dict
+    managed: bool = False
 
 
 Outcome = WaitForChildren | Completed | Failed | InvokeWorkflow
@@ -76,6 +77,7 @@ class BaseTask(ABC):
     retry_policy = RetryPolicy()
     # Optional database-only handler called inside workflow completion's transaction.
     workflow_completion_handler = None
+    local_completion_handler = None
 
     def __init__(self, input, *, checkpoint=None, parent=None, child_outputs=None, dependency_outputs=None):
         self.input = deepcopy(input)
@@ -125,8 +127,8 @@ class BaseTask(ABC):
     def fail(self, error_code, message=""):
         return Failed(error_code, message)
 
-    def invoke_workflow(self, name, input):
-        return InvokeWorkflow(name, input)
+    def invoke_workflow(self, name, input, *, managed=False):
+        return InvokeWorkflow(name, input, managed)
 
 
 class TaskRegistry:

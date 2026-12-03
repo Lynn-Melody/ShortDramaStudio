@@ -1,5 +1,6 @@
 import json
 import os
+from uuid import UUID
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -102,9 +103,14 @@ except ValueError as exc:
 if not isinstance(N8N_WEBHOOKS, dict):
     raise ImproperlyConfigured("STUDIO_N8N_WEBHOOKS must map workflow names to webhook URLs")
 SCHEDULER_WORKFLOW_DISPATCHER = "studio.n8n.dispatch_workflow" if N8N_WEBHOOKS else None
+SCHEDULER_MANAGED_WORKFLOW = "studio.agent_workflows.advance_workflow"
 
 SCHEDULER_TASK_CLASSES = (
     "production.tasks.ShortDrama",
+    "production.series_plan_tasks.ShortDramaV2",
+    "production.series_plan_tasks.SeriesPlanV2",
+    "production.series_plan_tasks.SeriesStory",
+    "production.series_plan_tasks.SeriesVisualPlan",
     "production.tasks.GlobalAssets",
     "production.tasks.AllEpisodes",
     "production.tasks.MakeEpisode",
@@ -128,3 +134,13 @@ SCHEDULER_TASK_CLASSES = (
 AGENT_SERVICE_URL = os.getenv("STUDIO_AGENT_SERVICE_URL", "")
 AGENT_MANAGEMENT_TOKEN = os.getenv("STUDIO_AGENT_MANAGEMENT_TOKEN", "")
 AGENT_PLATFORM_TOKEN = os.getenv("STUDIO_AGENT_PLATFORM_TOKEN", "")
+AGENT_RUN_TOKEN = os.getenv("STUDIO_AGENT_RUN_TOKEN", "")
+try:
+    SERIES_PLAN_AGENTS = json.loads(os.getenv("STUDIO_SERIES_PLAN_AGENTS") or "{}")
+    if not isinstance(SERIES_PLAN_AGENTS, dict):
+        raise ValueError
+    if SERIES_PLAN_AGENTS and set(SERIES_PLAN_AGENTS) != {"writer", "reviewer", "artDirector"}:
+        raise ValueError
+    SERIES_PLAN_AGENTS = {name: str(UUID(agent)) for name, agent in SERIES_PLAN_AGENTS.items()}
+except (ValueError, TypeError, AttributeError) as exc:
+    raise ImproperlyConfigured("STUDIO_SERIES_PLAN_AGENTS must provide writer, reviewer and artDirector UUIDs") from exc

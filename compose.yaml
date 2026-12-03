@@ -87,6 +87,7 @@ services:
       STUDIO_AGENT_SERVICE_URL: http://agents:8010
       STUDIO_AGENT_MANAGEMENT_TOKEN: ${STUDIO_AGENT_MANAGEMENT_TOKEN:-local-agent-management}
       STUDIO_AGENT_PLATFORM_TOKEN: ${STUDIO_AGENT_PLATFORM_TOKEN:-local-agent-platform}
+      STUDIO_SERIES_PLAN_AGENTS: ${STUDIO_SERIES_PLAN_AGENTS:-}
       STUDIO_WORKFLOW_SERVICE_TOKEN: ${STUDIO_WORKFLOW_SERVICE_TOKEN:-}
       STUDIO_WORKFLOW_VERIFIER_TOKEN: ${STUDIO_WORKFLOW_VERIFIER_TOKEN:-}
       # Signed preview reads are fetched by the browser through the loopback MinIO port.
@@ -110,6 +111,8 @@ services:
       <<: [*studio-env, *s3-env]
       STUDIO_N8N_WEBHOOKS: ${STUDIO_N8N_WEBHOOKS:-}
       STUDIO_N8N_DISPATCH_TOKEN: ${STUDIO_N8N_DISPATCH_TOKEN:-}
+      STUDIO_AGENT_SERVICE_URL: http://agents:8010
+      STUDIO_AGENT_RUN_TOKEN: ${STUDIO_AGENT_RUN_TOKEN:-}
     volumes:
       - ./apps/backend:/workspace/apps/backend
     depends_on:

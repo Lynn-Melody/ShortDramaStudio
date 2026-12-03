@@ -10,7 +10,7 @@ from django.utils.module_loading import import_string
 from .locks import decision_lock
 from .models import DispatchKind
 from .service import Scheduler
-from .tasks import Failed, PlanError, TaskRegistry
+from .tasks import Completed, Failed, PlanError, TaskRegistry
 
 
 logger = logging.getLogger(__name__)
@@ -44,11 +44,13 @@ def configured_scheduler():
 
 
 class Worker:
-    def __init__(self, scheduler, *, dispatch_workflow=None, lease_duration=timedelta(seconds=30)):
+    def __init__(self, scheduler, *, dispatch_workflow=None, advance_workflow=None,
+                 lease_duration=timedelta(seconds=30)):
         if lease_duration <= timedelta(0):
             raise ValueError("Lease duration must be positive")
         self.scheduler = scheduler
         self.dispatch_workflow = dispatch_workflow
+        self.advance_workflow = advance_workflow
         self.lease_duration = lease_duration
 
     def tick(self):
@@ -56,6 +58,8 @@ class Worker:
         kinds = [DispatchKind.LOCAL]
         if self.dispatch_workflow is not None:
             kinds.append(DispatchKind.WORKFLOW)
+        if self.advance_workflow is not None:
+            kinds.append(DispatchKind.MANAGED)
         dispatch = self.scheduler.lease_dispatch(kinds, duration=self.lease_duration)
         claimed = None
         if dispatch is None:
@@ -67,6 +71,8 @@ class Worker:
         try:
             if dispatch.kind == DispatchKind.LOCAL:
                 self._run_local(dispatch)
+            elif dispatch.kind == DispatchKind.MANAGED:
+                self._advance_workflow(dispatch)
             else:
                 self._send_workflow(dispatch)
         except Exception:
@@ -106,13 +112,33 @@ class Worker:
                     execution.id, dispatch.lease_id, Failed("invalid_plan", "Task decision violated the scheduler contract"),
                 )
 
-    def _send_workflow(self, dispatch):
+    @staticmethod
+    def _workflow_request(dispatch):
         execution = dispatch.execution
         task = execution.task
-        request = WorkflowRequest(
+        return WorkflowRequest(
             dispatch.payload["name"], task.schedule_id, task.id, task.task_type, task.definition_version,
             execution.id, execution.deadline_at,
         )
+
+    def _advance_workflow(self, dispatch):
+        if not self.scheduler.begin_managed_workflow(dispatch):
+            return
+        checkpoint = dispatch.payload.get("checkpoint", {})
+        try:
+            outcome = self.advance_workflow(self._workflow_request(dispatch), dispatch.execution.snapshot["input"], checkpoint)
+        except DeliveryError as exc:
+            if exc.retryable:
+                self.scheduler.continue_managed_workflow(dispatch, checkpoint, retry=True)
+                return
+            outcome = Failed(exc.code)
+        if isinstance(outcome, (Completed, Failed)):
+            self.scheduler.submit_workflow_result(dispatch.execution_id, outcome, managed_lease=dispatch.lease_id)
+        else:
+            self.scheduler.continue_managed_workflow(dispatch, outcome)
+
+    def _send_workflow(self, dispatch):
+        request = self._workflow_request(dispatch)
         try:
             self.dispatch_workflow(request)
         except DeliveryError as exc:

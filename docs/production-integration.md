@@ -27,6 +27,12 @@ HTTP 调用和本地 n8n 样例见[工作流接入](workflow-integration.md)。
 
 当前执行的成功包先由生产叶子校验，再进入同一个事务中的产物登记、生产数据写入、任务完成和进度更新。重复结果的状态为 `already_processed`。格式或业务校验失败后可按既有调度接口检查任务的 `blocked_reason`。
 
+## 平台原生全剧规划
+
+部署 API 时用 `STUDIO_SERIES_PLAN_AGENTS` 绑定三个已启用的 Agent。值是一个 JSON 对象，键为 `writer`、`reviewer`、`artDirector`，值为各自 Agent 的 UUID。配置该对象后，新项目使用第 2 版根任务与全剧规划，并固定当时的 Agent 绑定。空对象时，新项目仍使用第 1 版。既有项目继续按创建时的版本运行。
+
+Worker 使用 `STUDIO_AGENT_SERVICE_URL` 和 `STUDIO_AGENT_RUN_TOKEN` 连接 Agent 服务。服务继续使用 [T08 注册的岗位契约](../workflows/n8n/README.md#t08-全剧规划)。故事定稿和视觉规划的 Agent 调用由平台 Worker 驱动。每轮提交或查询后，工作检查点记录 Agent 轮次编号和结果。同执行、同步骤键的传输重试沿用 Agent 服务的幂等接单。失败或超时使用既有供应商核查流程，核查平台执行和 Agent 服务的请求与作业证据。
+
 ## 素材与交付登记（T04）
 
 按 `record_outputs(execution, output)` 接入。登记函数收到通过叶子校验的成功包，并返回以输出槽位为键的引用，例如 `{"main": {"assetKey": "production:e1:s1:image", "kind": "image", "versionId": "<uuid>"}}`。每个声明槽位都应有返回值。返回的素材键和类型必须与对应描述一致。空 `outputs` 返回空字典。上传归属及对象校验在进入调度事务前完成，登记函数只写数据库。登记或生产写入抛出异常时，完成事务回滚，排除登记故障后可用同一执行重试回调。
@@ -47,7 +53,7 @@ HTTP 调用和本地 n8n 样例见[工作流接入](workflow-integration.md)。
 
 ## 项目与工作台（T05）
 
-`production.services.create_project(idea, *, project_id=None, definition_version="1")` 返回 `(project, root_task)`。项目主键是调度 UUID。创建时根任务类型为 `short_drama`，调度暂停，根任务等待。同一 UUID、规范化 Idea 和定义版本可安全重放。开始和暂停均通过 `set_enabled(project.pk, enabled)`。
+`production.services.create_project(idea, *, project_id=None, definition_version=None)` 返回 `(project, root_task)`。项目主键是调度 UUID。创建时根任务类型为 `short_drama`，调度暂停，根任务等待。未指定版本时按部署配置为新项目选择版本，重放同一 UUID 时沿用原版本与 Agent 绑定。开始和暂停均通过 `set_enabled(project.pk, enabled)`。
 
 生产域写入与对应工作流成功提交同步发生。
 

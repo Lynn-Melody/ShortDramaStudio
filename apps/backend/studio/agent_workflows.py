@@ -1,0 +1,74 @@
+"""Advance one durable step per scheduler tick using the Agent runtime API."""
+
+import httpx
+from django.conf import settings
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from contracts.agent_run_v1 import AgentRun
+from contracts.production_v1 import validated
+from production.series_plan_workflow import AgentStep, story_step, visual_step
+from scheduler.tasks import Failed
+from scheduler.worker import DeliveryError
+
+
+WORKFLOWS = {
+    "series_story": story_step,
+    "series_visual_plan": visual_step,
+}
+AGENT_RUNS_PATH = "/internal/v1/agent-runs"
+
+
+def _request(method, path, request, *, params=None, data=None):
+    if not settings.AGENT_SERVICE_URL or not settings.AGENT_RUN_TOKEN:
+        raise DeliveryError("agent_workflow_not_configured", retryable=False)
+    remaining = (request.deadline_at - timezone.now()).total_seconds()
+    if remaining <= 0:
+        raise DeliveryError("agent_workflow_deadline_elapsed")
+    try:
+        response = httpx.request(
+            method, f"{settings.AGENT_SERVICE_URL.rstrip('/')}{path}",
+            params=params, json=data, headers={"Authorization": f"Bearer {settings.AGENT_RUN_TOKEN}"},
+            timeout=min(5, remaining), trust_env=False,
+        )
+    except (httpx.HTTPError, ValueError) as exc:
+        raise DeliveryError("agent_workflow_transport_failed") from exc
+    if response.status_code not in (200, 202):
+        retry = response.status_code in (408, 425, 429) or response.status_code >= 500
+        raise DeliveryError(f"agent_workflow_http_{response.status_code}", retryable=retry)
+    try:
+        return validated(AgentRun, response.json())
+    except (ValueError, ValidationError) as exc:
+        raise DeliveryError("agent_workflow_invalid_response") from exc
+
+
+def advance_workflow(request, inputs, checkpoint):
+    decide = WORKFLOWS.get(request.name)
+    if decide is None:
+        return Failed("agent_workflow_unknown")
+    results = checkpoint.get("results", {})
+    step = decide(results)
+    if not isinstance(step, AgentStep):
+        return step
+
+    scope = {"projectId": str(request.schedule_id), "taskId": str(request.task_id),
+             "schemaVersion": request.definition_version}
+    if "runId" not in checkpoint:
+        data = {
+            **scope, "executionId": str(request.execution_id), "deadlineAt": request.deadline_at.isoformat(),
+            "stepKey": f"series-plan.{step.key}", "stepVersion": step.version, "role": step.role,
+            "agentId": inputs["agentBindings"][step.binding], "sessionName": f"{request.execution_id}/{step.binding}",
+            "prompt": step.prompt, "preserveTurns": list(step.preserve),
+        }
+        run = _request("POST", AGENT_RUNS_PATH, request, data=data)
+        return {"results": results, "runId": str(run["id"])}
+
+    run = _request("GET", f"{AGENT_RUNS_PATH}/{checkpoint['runId']}", request, params=scope)
+    if run["status"] in ("failed", "expired"):
+        return Failed("agent_step_failed", f"Agent step {step.key} did not succeed.")
+    if run["status"] != "succeeded":
+        return checkpoint
+    if run["result"] is None or run["result"]["schemaVersion"] != step.version:
+        return Failed("agent_step_failed", f"Agent step {step.key} returned an unexpected result contract.")
+    result = {"turnNo": run["turnNo"], "data": run["result"]["data"]}
+    return {"results": {**results, step.key: result}}
