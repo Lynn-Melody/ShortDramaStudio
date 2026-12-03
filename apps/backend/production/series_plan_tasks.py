@@ -12,7 +12,7 @@ class PlanningPhase(ProductionTask):
     retry_policy = RetryPolicy(retryable_error_codes=v1.RETRYABLE_ERROR_CODES)
 
     def on_processing(self):
-        fixed_input = {key: value for key, value in self.input.items() if key != "agentBindings"}
+        fixed_input = {key: value for key, value in self.input.items() if key not in ("agentBindings", "imageReviewer")}
         return self.invoke_workflow(self.task_type, fixed_input, managed=True)
 
     def on_workflow_result(self, result):

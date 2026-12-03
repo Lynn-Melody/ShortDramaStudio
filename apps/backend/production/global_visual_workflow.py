@@ -1,0 +1,263 @@
+"""Generate and review the reference images of one global asset."""
+
+import json
+from base64 import b64encode
+from contextlib import closing
+from io import BytesIO
+from uuid import uuid5
+
+import httpx
+from botocore.exceptions import BotoCoreError, ClientError
+from django.conf import settings
+from django.utils import timezone
+from PIL import Image, ImageOps
+
+from media.models import ExecutionUpload
+from media.storage import StorageUnavailable, UploadConflict, storage_client
+from media.uploads import authorize_upload
+from scheduler.models import Execution
+from scheduler.service import StateConflict
+from scheduler.tasks import Completed, Failed, PlanError
+from scheduler.worker import DeliveryError, configured_scheduler
+
+
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_IMAGE_PIXELS = 16_000_000
+FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
+VIEWS = {
+    "front": "正面全身，平视，直立，自然姿态。四肢、头发、服饰和配件完整入镜，中性背景。",
+    "side": "标准侧面全身，严格保持参考图中的人物、体型、比例、服饰和配件，镜头平视。",
+    "back": "标准背面全身，严格保持参考图中的人物、体型、比例、服饰和配件，镜头平视。",
+    "overview": "交代场景全貌。室内优先斜俯视，室外使用能展示布局的高位全景。明确入口、通道、关键陈设的相对位置。",
+    "prop": "清楚展示道具的外形、材质、比例及剧情所需的辨识特征。",
+}
+REVIEW_CRITERIA = {
+    "character": "自左至右核查正、侧、背三栏。检查姿态、体型、发型、服饰、随身物件及左右位置是否一致。",
+    "scene": "检查入口、通道、关键陈设和人物动线是否符合既定布局。有反向视图时核查空间关系一致性。",
+    "prop": "核对道具形状、材质、比例以及剧情要求能辨认的细节。",
+}
+
+
+def _views(asset):
+    if asset["kind"] == "character":
+        return {view: VIEWS[view] for view in ("front", "side", "back")}
+    if asset["kind"] == "scene":
+        views = {"overview": VIEWS["overview"]}
+        if prompt := asset.get("reverseViewPrompt"):
+            views["reverse"] = "保持全貌图的空间布局，补充反向视角。" + prompt
+        return views
+    return {"prop": VIEWS["prop"]}
+
+
+def _media_request(request, endpoint, body, *, key=None):
+    if not settings.IMAGE_MEDIA_URL or not settings.IMAGE_MEDIA_TOKEN:
+        raise DeliveryError("image_media_unconfigured", retryable=False)
+    remaining = (request.deadline_at - timezone.now()).total_seconds()
+    if remaining <= 0:
+        raise DeliveryError("image_media_deadline_elapsed")
+    headers = {"Authorization": f"Bearer {settings.IMAGE_MEDIA_TOKEN}"}
+    if key is not None:
+        headers["Idempotency-Key"] = key
+    try:
+        response = httpx.post(f"{settings.IMAGE_MEDIA_URL.rstrip('/')}/{endpoint}", json=body,
+                              headers=headers, timeout=min(5, remaining), trust_env=False)
+    except (httpx.HTTPError, ValueError) as exc:
+        raise DeliveryError("image_media_transport_failed") from exc
+    if response.status_code not in (200, 202):
+        raise DeliveryError("image_media_rejected", retryable=response.status_code in (408, 425, 429)
+                            or response.status_code >= 500)
+    try:
+        result = response.json()
+        if isinstance(result, dict):
+            return result
+    except ValueError:
+        pass
+    raise DeliveryError("image_media_invalid_response")
+
+
+def _read_image(execution, upload_id):
+    upload = ExecutionUpload.objects.get(pk=upload_id, execution=execution)
+    if upload.content_type not in FORMATS or not 0 < upload.size_bytes <= MAX_IMAGE_BYTES:
+        raise DeliveryError("invalid_reference_image", retryable=False)
+    try:
+        with closing(storage_client()) as client:
+            obj = client.get_object(Bucket=upload.bucket, Key=upload.object_key)
+            with closing(obj["Body"]) as body:
+                data = body.read(MAX_IMAGE_BYTES + 1)
+    except (StorageUnavailable, BotoCoreError, ClientError) as exc:
+        raise DeliveryError("image_storage_unavailable") from exc
+    if len(data) != upload.size_bytes or obj.get("ContentType") != upload.content_type:
+        raise DeliveryError("invalid_reference_image", retryable=False)
+    try:
+        with Image.open(BytesIO(data), formats=[FORMATS[upload.content_type]]) as image:
+            if (min(image.size) < 2 or image.width * image.height > MAX_IMAGE_PIXELS
+                    or getattr(image, "n_frames", 1) != 1):
+                raise ValueError
+            pixels = ImageOps.exif_transpose(image).convert("RGB")
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise DeliveryError("invalid_reference_image", retryable=False) from exc
+    return upload, data, pixels
+
+
+def _upload_grant(execution, slot, size, mime):
+    try:
+        return authorize_upload(execution, slot=slot, size_bytes=size, content_type=mime)
+    except StorageUnavailable as exc:
+        raise DeliveryError("image_storage_unavailable") from exc
+    except UploadConflict as exc:
+        raise DeliveryError("image_upload_conflict", retryable=False) from exc
+
+
+def _generate(request, execution, inputs, checkpoint, view, instruction):
+    attempt = checkpoint.get("round", 0)
+    step = f"r{attempt}-{view}"
+    refs = []
+    reference_view = {"side": "front", "back": "front", "reverse": "overview"}.get(view)
+    reference_id = checkpoint.get("views", {}).get(reference_view)
+    if reference_id:
+        source, raw, _ = _read_image(execution, reference_id)
+        refs.append({"view": reference_view, "contentType": source.content_type,
+                     "base64": b64encode(raw).decode()})
+    if not reference_id and (prior := checkpoint.get("repairViews", {}).get(view)):
+        source, raw, _ = _read_image(execution, prior)
+        refs.append({"view": view, "contentType": source.content_type, "base64": b64encode(raw).decode()})
+    if issues := [issue for issue in checkpoint.get("repairIssues", []) if issue["view"] in (view, "all")]:
+        instruction += "\n仅修正本轮审核指出的问题。\n" + json.dumps(issues, ensure_ascii=False)
+    scheduler = configured_scheduler()
+    if not scheduler.reserve_provider_request(request.execution_id):
+        raise DeliveryError("image_execution_inactive", retryable=False)
+    result = _media_request(request, "generate", {
+        "projectId": str(request.schedule_id), "taskId": str(request.task_id),
+        "executionId": str(request.execution_id), "deadlineAt": request.deadline_at.isoformat(),
+        "taskType": f"{inputs['asset']['kind']}_asset", "schemaVersion": request.definition_version,
+        "input": {"asset": inputs["asset"], "visualGuide": inputs["visualGuide"]},
+        "plan": {"viewStep": step, "view": view, "instructions": instruction, "references": refs},
+    }, key=str(uuid5(request.execution_id, step)))
+    files = result.get("files")
+    job_id = result.get("jobId")
+    try:
+        scheduler.register_provider_job(request.execution_id, step, "image-media", job_id)
+    except (PlanError, StateConflict) as exc:
+        raise DeliveryError("image_media_invalid_job", retryable=False) from exc
+    if result.get("status") == "pending":
+        return None
+    if not isinstance(files, list) or len(files) != 1:
+        raise DeliveryError("image_media_invalid_response")
+    descriptor = files[0]
+    if not isinstance(descriptor, dict):
+        raise DeliveryError("image_media_invalid_response")
+    size, mime = descriptor.get("sizeBytes"), descriptor.get("contentType")
+    if (descriptor.get("slot") != "main" or type(size) is not int or not 0 < size <= MAX_IMAGE_BYTES
+            or not isinstance(mime, str) or mime not in FORMATS):
+        raise DeliveryError("invalid_reference_image", retryable=False)
+    grant = _upload_grant(execution, step, size, mime)
+    response = _media_request(request, "upload", {
+        "jobId": job_id, "grants": [{"slot": "main", **{key: grant[key] for key in ("method", "url", "headers")}}],
+    })
+    if response.get("uploaded") is not True:
+        raise DeliveryError("image_media_invalid_response")
+    _read_image(execution, grant["uploadId"])
+    return grant["uploadId"]
+
+
+def _candidate(execution, checkpoint, views):
+    uploads = [checkpoint["views"][view] for view in views]
+    if len(uploads) == 1:
+        return uploads[0]
+    images = [_read_image(execution, upload)[2] for upload in uploads]
+    width = min(1024, max(image.width for image in images))
+    height = min(1280, max(image.height for image in images))
+    composite = Image.new("RGB", (width * len(images), height), "white")
+    for index, image in enumerate(images):
+        pane = ImageOps.pad(image, (width, height), Image.Resampling.LANCZOS, color="white")
+        composite.paste(pane, (index * width, 0))
+    buffer = BytesIO()
+    composite.save(buffer, format="PNG")
+    raw = buffer.getvalue()
+    if not 0 < len(raw) <= MAX_IMAGE_BYTES:
+        raise DeliveryError("invalid_reference_image", retryable=False)
+    slot = f"r{checkpoint.get('round', 0)}-sheet"
+    grant = _upload_grant(execution, slot, len(raw), "image/png")
+    upload = ExecutionUpload.objects.get(pk=grant["uploadId"], execution=execution)
+    try:
+        with closing(storage_client()) as client:
+            client.put_object(Bucket=upload.bucket, Key=upload.object_key, Body=raw,
+                              ContentType=upload.content_type, ContentLength=len(raw), IfNoneMatch="*")
+    except ClientError as exc:
+        if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 412:
+            raise DeliveryError("image_storage_unavailable") from exc
+    except (StorageUnavailable, BotoCoreError) as exc:
+        raise DeliveryError("image_storage_unavailable") from exc
+    _, stored, _ = _read_image(execution, grant["uploadId"])
+    if stored != raw:
+        raise DeliveryError("image_upload_conflict", retryable=False)
+    return grant["uploadId"]
+
+
+def _review(request, inputs, checkpoint, views, agent_request):
+    scope = {"projectId": str(request.schedule_id), "taskId": str(request.task_id),
+             "schemaVersion": request.definition_version}
+    path = "/internal/v1/agent-runs"
+    attempt = checkpoint.get("round", 0)
+    if "reviewRunId" not in checkpoint:
+        criteria = REVIEW_CRITERIA[inputs["asset"]["kind"]]
+        run = agent_request("POST", path, request, data={
+            **scope, "executionId": str(request.execution_id), "deadlineAt": request.deadline_at.isoformat(),
+            "stepKey": f"image-review.{attempt}", "stepVersion": "global-image-review-v1", "role": "image_reviewer",
+            "agentId": inputs["imageReviewer"],
+            "prompt": "请检查随请求提供的候选图片，按固定素材要求给出结论。" + criteria
+                      + "允许返工的视图：" + ", ".join(views) + "，全部返工用 all。",
+        })
+        return {**checkpoint, "reviewRunId": str(run["id"])}
+    run = agent_request("GET", f"{path}/{checkpoint['reviewRunId']}", request, params=scope)
+    if run["status"] in ("failed", "expired"):
+        return Failed("image_review_failed", "The image reviewer did not complete.")
+    if run["status"] != "succeeded":
+        return checkpoint
+    result = run["result"]
+    if result is None or result["schemaVersion"] != "global-image-review-v1":
+        return Failed("image_review_failed", "The image reviewer returned an unexpected result contract.")
+    return {**checkpoint, "review": result["data"]}
+
+
+def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
+    execution = Execution.objects.select_related("task").get(pk=request.execution_id)
+    asset = inputs["asset"]
+    views = _views(asset)
+    if "candidateUploadId" not in checkpoint:
+        generated = checkpoint.get("views", {})
+        for view, instruction in views.items():
+            if view not in generated:
+                upload = _generate(request, execution, inputs, checkpoint, view, instruction)
+                if upload is None:
+                    return checkpoint
+                return {**checkpoint, "views": {**generated, view: upload}}
+        return {**checkpoint, "candidateUploadId": _candidate(execution, checkpoint, views)}
+    if "review" not in checkpoint:
+        return _review(request, inputs, checkpoint, views, agent_request)
+    review = checkpoint["review"]
+    decision, issues = review.get("decision"), review.get("issues")
+    if decision == "pass" and issues == []:
+        upload = ExecutionUpload.objects.get(pk=checkpoint["candidateUploadId"], execution=execution)
+        return Completed({"data": {"selectedSlot": upload.slot}, "outputs": [{
+            "slot": upload.slot, "assetKey": asset["assetKey"], "kind": asset["kind"],
+            "title": asset["title"], "uploadId": str(upload.pk),
+        }]})
+    if decision != "revise" or checkpoint.get("round") or not isinstance(issues, list):
+        return Failed("image_review_needs_confirmation", "Review did not approve this reference image.")
+    if not all(isinstance(issue, dict) and isinstance(issue.get("view"), str) for issue in issues):
+        return Failed("image_review_needs_confirmation", "The reviewer did not identify a view to revise.")
+    replacements = {issue["view"] for issue in issues}
+    if "all" in replacements:
+        replacements = set(views)
+    if not replacements or not replacements <= views.keys():
+        return Failed("image_review_needs_confirmation", "The reviewer did not identify a view to revise.")
+    if "front" in replacements:
+        replacements.update(("side", "back"))
+    if "overview" in replacements and "reverse" in views:
+        replacements.add("reverse")
+    return {
+        "round": 1, "repairIssues": issues,
+        "repairViews": {view: upload for view, upload in checkpoint["views"].items() if view in replacements},
+        "views": {view: upload for view, upload in checkpoint["views"].items() if view not in replacements},
+    }

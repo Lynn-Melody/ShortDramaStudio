@@ -55,7 +55,12 @@ def fixed_models(case):
     return {f"t08-{key}": {
         "name": f"T08 {key}", "adapter": "fixed", "provider": "fixed",
         "pool": "t08", "response": answer,
-    } for key, answer in answers.items()}
+    } for key, answer in answers.items()} | {
+        "t08-imageReviewer": {
+            "name": "T08 imageReviewer", "adapter": "fixed", "provider": "fixed", "pool": "t08",
+            "capabilities": ["text", "image"], "response": {"decision": "pass", "issues": []},
+        },
+    }
 
 
 def main():

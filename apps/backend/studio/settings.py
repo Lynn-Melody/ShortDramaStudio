@@ -104,6 +104,7 @@ if not isinstance(N8N_WEBHOOKS, dict):
     raise ImproperlyConfigured("STUDIO_N8N_WEBHOOKS must map workflow names to webhook URLs")
 SCHEDULER_WORKFLOW_DISPATCHER = "studio.n8n.dispatch_workflow" if N8N_WEBHOOKS else None
 SCHEDULER_MANAGED_WORKFLOW = "studio.agent_workflows.advance_workflow"
+SCHEDULER_MANAGED_PREPARE_OUTPUTS = "media.workflow_outputs.prepare_workflow_outputs"
 
 SCHEDULER_TASK_CLASSES = (
     "production.tasks.ShortDrama",
@@ -144,3 +145,10 @@ try:
     SERIES_PLAN_AGENTS = {name: str(UUID(agent)) for name, agent in SERIES_PLAN_AGENTS.items()}
 except (ValueError, TypeError, AttributeError) as exc:
     raise ImproperlyConfigured("STUDIO_SERIES_PLAN_AGENTS must provide writer, reviewer and artDirector UUIDs") from exc
+
+try:
+    GLOBAL_IMAGE_REVIEWER = str(UUID(reviewer)) if (reviewer := os.getenv("STUDIO_GLOBAL_IMAGE_REVIEWER")) else ""
+except ValueError as exc:
+    raise ImproperlyConfigured("STUDIO_GLOBAL_IMAGE_REVIEWER must be an Agent UUID") from exc
+IMAGE_MEDIA_URL = os.getenv("STUDIO_IMAGE_MEDIA_URL", "")
+IMAGE_MEDIA_TOKEN = os.getenv("STUDIO_IMAGE_MEDIA_TOKEN", "")

@@ -1,9 +1,12 @@
 """Narrow Agent-to-platform HTTP client."""
 
+from base64 import b64encode
 from time import monotonic
+from urllib.parse import urlsplit
 
 import httpx
 from django.conf import settings
+from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from .errors import AgentError
@@ -12,6 +15,9 @@ from .transport import exchange
 
 class PlatformUnavailable(Exception):
     pass
+
+
+MAX_REVIEW_IMAGE_BYTES = 8 * 1024 * 1024
 
 
 class PlatformClient:
@@ -61,6 +67,49 @@ class PlatformClient:
         if response.status_code in (400, 404, 409):
             return "platform_registration_conflict"
         raise PlatformUnavailable
+
+    def review_images(self, run):
+        scope = run.snapshot["scope"]
+        execution = run.receipt.execution_id
+        sources = [{"uploadId": run.snapshot["fixedInput"]["candidateUploadId"]}]
+        sources.extend({"versionId": ref["versionId"]} for ref in run.snapshot["inputRefs"])
+        budget = MAX_REVIEW_IMAGE_BYTES * 2
+        images = []
+        for source in sources:
+            image, size = self._read_image(execution, scope, source, min(MAX_REVIEW_IMAGE_BYTES, budget), run.deadline)
+            budget -= size
+            images.append(image)
+        return images
+
+    def _read_image(self, execution, scope, source, limit, deadline):
+        def remaining():
+            return min(4, (deadline - timezone.now()).total_seconds())
+
+        if remaining() <= 0 or limit <= 0:
+            raise PlatformUnavailable
+        response = self._request("POST", execution, "agent-input-reads",
+                                 {**scope, **source, "executionId": str(execution)}, timeout=remaining())
+        if response.status_code != 200:
+            raise PlatformUnavailable
+        try:
+            grant = response.json()
+            mime = grant["contentType"]
+            size = grant["sizeBytes"]
+            expiry = parse_datetime(grant["expiresAt"])
+            endpoint = urlsplit(grant["url"])
+            if (grant.get("method") != "GET" or not all(grant.get(k) == v for k, v in source.items())
+                    or endpoint.scheme not in ("https", "http") or not endpoint.hostname
+                    or endpoint.username or endpoint.password or endpoint.fragment
+                    or expiry is None or expiry.utcoffset() is None or not timezone.now() < expiry <= deadline
+                    or mime not in ("image/png", "image/jpeg", "image/webp")
+                    or type(size) is not int or not 0 < size <= limit):
+                raise ValueError
+            result = exchange("GET", grant["url"], deadline=monotonic() + remaining(), max_bytes=size)
+            if result.status_code != 200 or len(result.content) != size:
+                raise ValueError
+            return {**source, "contentType": mime, "base64": b64encode(result.content).decode()}, size
+        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, KeyError, ValueError, TypeError) as exc:
+            raise PlatformUnavailable from exc
 
 
 def job_step(attempt):

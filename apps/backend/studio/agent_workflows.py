@@ -7,6 +7,7 @@ from rest_framework.exceptions import ValidationError
 
 from contracts.agent_run_v1 import AgentRun
 from contracts.production_v1 import validated
+from production.global_visual_workflow import advance_global_visual_asset
 from production.series_plan_workflow import AgentStep, story_step, visual_step
 from scheduler.tasks import Failed
 from scheduler.worker import DeliveryError
@@ -43,6 +44,8 @@ def _request(method, path, request, *, params=None, data=None):
 
 
 def advance_workflow(request, inputs, checkpoint):
+    if request.name == "global_visual_asset":
+        return advance_global_visual_asset(request, inputs, checkpoint, _request)
     decide = WORKFLOWS.get(request.name)
     if decide is None:
         return Failed("agent_workflow_unknown")
@@ -54,11 +57,15 @@ def advance_workflow(request, inputs, checkpoint):
     scope = {"projectId": str(request.schedule_id), "taskId": str(request.task_id),
              "schemaVersion": request.definition_version}
     if "runId" not in checkpoint:
+        prompt = step.prompt
+        if request.name == "series_visual_plan" and inputs.get("imageReviewer"):
+            prompt += (" 为场景描述入口、通道、关键陈设的相对位置及必须可见的剧情区域。"
+                       "若关键区域确实需要补拍反向视角，在场景中额外填写 reverseViewPrompt，描述必须看见的区域。")
         data = {
             **scope, "executionId": str(request.execution_id), "deadlineAt": request.deadline_at.isoformat(),
             "stepKey": f"series-plan.{step.key}", "stepVersion": step.version, "role": step.role,
             "agentId": inputs["agentBindings"][step.binding], "sessionName": f"{request.execution_id}/{step.binding}",
-            "prompt": step.prompt, "preserveTurns": list(step.preserve),
+            "prompt": prompt, "preserveTurns": list(step.preserve),
         }
         run = _request("POST", AGENT_RUNS_PATH, request, data=data)
         return {"results": results, "runId": str(run["id"])}

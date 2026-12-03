@@ -37,6 +37,9 @@ def create_project(idea, *, project_id=None, definition_version=None, scheduler=
             else:
                 raise ImproperlyConfigured("Native series planning requires STUDIO_SERIES_PLAN_AGENTS")
         inputs["agentBindings"] = bindings
+        reviewer = existing.input.get("imageReviewer") if existing is not None else settings.GLOBAL_IMAGE_REVIEWER
+        if reviewer:
+            inputs["imageReviewer"] = reviewer
     scheduler = scheduler if scheduler is not None else configured_scheduler()
     root_class = scheduler.registry.resolve(ShortDrama.task_type, definition_version)
     schedule, root = scheduler.create_schedule(root_class, inputs, schedule_id=project_id)

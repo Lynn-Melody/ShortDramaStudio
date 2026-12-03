@@ -17,6 +17,27 @@
       }
     }
   },
+  "imageReview": {
+    "candidateReadRequest": {
+      "projectId": "00000000-0000-4000-8000-000000000002",
+      "taskId": "00000000-0000-4000-8000-000000000003",
+      "executionId": "00000000-0000-4000-8000-000000000004",
+      "schemaVersion": "1",
+      "uploadId": "00000000-0000-4000-8000-000000001001"
+    },
+    "result": {
+      "schemaVersion": "global-image-review-v1",
+      "data": {
+        "decision": "revise",
+        "issues": [{
+          "view": "side",
+          "location": "Bag strap",
+          "evidence": "The side view shows the strap on a different shoulder than the front view.",
+          "acceptance": "Use the same shoulder as the approved front view."
+        }]
+      }
+    }
+  },
   "management": {
     "createSkill": { "name": "Shot notes", "description": "", "content": "Describe action and composition." },
     "createAgent": {

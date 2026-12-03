@@ -33,6 +33,7 @@ REVISION = {"type": "object", "oneOf": [
 ART = record(visualGuide=TEXT, assets=items(record(
     assetKey=ASSET_KEY, kind={"enum": ["character", "scene", "prop"]}, title=TITLE, description=TEXT,
 )))
+ART["properties"]["assets"]["items"]["properties"]["reverseViewPrompt"] = TEXT
 
 ROLE_VERSIONS = {
     "screenwriter": {"series-plan-draft-v1": DRAFT, "series-plan-revision-v1": REVISION},

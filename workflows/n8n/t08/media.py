@@ -1,7 +1,7 @@
 """Media workflow graphs and Agent output schemas for tool instructions."""
 
 from graph import DEADLINE, EXECUTION, IDENTITY, PLATFORM_URL, Graph, first, item
-from series_plan import TEXT, data, prompt, record
+from series_plan import TEXT, data, items, prompt, record
 
 PRODUCTION_NAME = {
     "visual_asset": ("关键视觉素材", "imageProducer", "image_producer", "asset-image-v1"),
@@ -15,10 +15,21 @@ DIRECTED = {
     "shot_video": ("shot-performance-v1", "沿用首尾帧，描述目标时长内的动作、表演和镜头节奏。"),
 }
 BRIEF = record(instructions=TEXT)
+IMAGE_ISSUE = record(
+    view={"enum": ["front", "side", "back", "overview", "reverse", "prop", "all"]},
+    location={**TEXT, "maxLength": 250}, evidence={**TEXT, "maxLength": 600},
+    acceptance={**TEXT, "maxLength": 600},
+)
+IMAGE_REVIEW = {"type": "object", "oneOf": [
+    record(decision={"const": "pass"}, issues={"const": []}),
+    record(decision={"const": "revise"}, issues={**items(IMAGE_ISSUE, 1), "maxItems": 8}),
+    record(decision={"const": "manual"}, issues={**items(IMAGE_ISSUE, 1), "maxItems": 8}),
+]}
 ROLE_VERSIONS = {
     **{role: {version: BRIEF for _, _, candidate, version in PRODUCTION_NAME.values() if candidate == role}
        for role in sorted({item[2] for item in PRODUCTION_NAME.values()})},
     "storyboard_director": {version: BRIEF for version, _ in DIRECTED.values()},
+    "image_reviewer": {"global-image-review-v1": IMAGE_REVIEW},
 }
 INSTRUCTIONS = {
     "visual_asset": "按固定素材及全剧视觉规范提供一张关键参考图的生图指令。",

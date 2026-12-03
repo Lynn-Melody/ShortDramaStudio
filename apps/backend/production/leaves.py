@@ -12,18 +12,19 @@ class WorkflowLeaf(BaseTask):
     retry_policy = RetryPolicy(retryable_error_codes=v1.RETRYABLE_ERROR_CODES)
     workflow_completion_handler = staticmethod(record_workflow_completion)
 
+    def workflow_input(self):
+        return v1.validate_leaf_input(self.task_type, self.input)
+
     def on_init(self):
-        v1.validate_leaf_input(self.task_type, self.input)
+        self.workflow_input()
 
     def on_processing(self):
-        inputs = v1.validate_leaf_input(self.task_type, self.input)
-        return self.invoke_workflow(v1.LEAVES[self.task_type][0], inputs)
+        return self.invoke_workflow(v1.LEAVES[self.task_type][0], self.workflow_input())
 
     def on_workflow_result(self, result):
         if isinstance(result, Failed):
             return result
-        inputs = v1.validate_leaf_input(self.task_type, self.input)
-        return self.finish(v1.validate_leaf_success(self.task_type, inputs, result.output))
+        return self.finish(v1.validate_leaf_success(self.task_type, self.workflow_input(), result.output))
 
 
 class SeriesPlan(WorkflowLeaf):
@@ -38,15 +39,29 @@ class EpisodeBreakdown(WorkflowLeaf):
     task_type = "episode_breakdown"
 
 
-class CharacterAsset(WorkflowLeaf):
+class VisualAsset(WorkflowLeaf):
+    def workflow_input(self):
+        if "imageReviewer" not in self.input:
+            return super().workflow_input()
+        inputs = v1.validated(v1.GlobalVisualAssetInput, self.input)
+        inputs.pop("imageReviewer")
+        return v1.validate_leaf_input(self.task_type, inputs)
+
+    def on_processing(self):
+        if "imageReviewer" in self.input:
+            return self.invoke_workflow("global_visual_asset", self.workflow_input(), managed=True)
+        return super().on_processing()
+
+
+class CharacterAsset(VisualAsset):
     task_type = "character_asset"
 
 
-class SceneAsset(WorkflowLeaf):
+class SceneAsset(VisualAsset):
     task_type = "scene_asset"
 
 
-class PropAsset(WorkflowLeaf):
+class PropAsset(VisualAsset):
     task_type = "prop_asset"
 
 

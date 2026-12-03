@@ -17,7 +17,7 @@ from struct import pack
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from uuid import UUID
+from uuid import UUID, uuid5
 
 ROOT = Path(os.environ.get("T08_MEDIA_DIR", "/jobs"))
 ORIGIN = urlsplit(os.environ.get("T08_STORAGE_ORIGIN", "http://minio:9000"))
@@ -31,14 +31,17 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def png_file(path):
+def png_file(path, view=None):
     def chunk(kind, data):
         payload = kind + data
         return pack(">I", len(data)) + payload + pack(">I", zlib.crc32(payload))
 
+    width, height = (24, 32) if view else (1, 1)
+    rgb = bytes.fromhex({"front": "c00000", "side": "00c000", "back": "0000c0"}.get(view, "203460"))
+    pixels = (bytes(1) + rgb * width) * height
     path.write_bytes(
-        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(b"\x00\x20\x34\x60")) + chunk(b"IEND", b"")
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")
     )
 
 
@@ -67,7 +70,7 @@ def timestamp(ms):
     return f"{hours:02}:{minutes:02}:{seconds:02}.{millis:03}"
 
 
-def files_for(task, inputs, directory):
+def files_for(task, inputs, directory, view=None):
     def row(slot, content_type, duration=None):
         entry = {"slot": slot, "contentType": content_type, "sizeBytes": (directory / slot).stat().st_size}
         if duration is not None:
@@ -75,7 +78,7 @@ def files_for(task, inputs, directory):
         return entry
 
     if task in ("character_asset", "scene_asset", "prop_asset", "shot_image"):
-        png_file(directory / "main")
+        png_file(directory / "main", view)
         return [row("main", "image/png")]
     if task in ("shot_dialogue", "shot_sound"):
         prefix, entries, duration = ("line", inputs["dialogue"], 600) if task == "shot_dialogue" else (
@@ -116,7 +119,9 @@ def manifest(job):
 
 
 def generate(body, key):
-    job_id = body["executionId"]
+    plan = body.get("plan", {})
+    step = plan.get("viewStep")
+    job_id = str(uuid5(UUID(body["executionId"]), step)) if step else body["executionId"]
     if job_id != key:
         raise ValueError("Execution and idempotency key must match.")
     job = job_path(job_id)
@@ -132,7 +137,7 @@ def generate(body, key):
     with tempfile.TemporaryDirectory(dir=ROOT) as directory:
         work = Path(directory) / "output"
         work.mkdir()
-        files = files_for(body["taskType"], body["input"], work)
+        files = files_for(body["taskType"], body["input"], work, plan.get("view") if step else None)
         (work / "manifest.json").write_text(json.dumps({"fingerprint": fingerprint, "files": files}), encoding="utf-8")
         work.rename(job)
     return {"jobId": job_id, "files": files}

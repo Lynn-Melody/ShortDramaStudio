@@ -605,6 +605,9 @@ components:
         versionId:
           type: string
           format: uuid
+        uploadId:
+          type: string
+          format: uuid
         method:
           $ref: '#/components/schemas/AgentInputReadGrantMethodEnum'
         url:
@@ -623,7 +626,6 @@ components:
       - method
       - sizeBytes
       - url
-      - versionId
     AgentInputReadGrantMethodEnum:
       enum:
       - GET
@@ -646,12 +648,14 @@ components:
         versionId:
           type: string
           format: uuid
+        uploadId:
+          type: string
+          format: uuid
       required:
       - executionId
       - projectId
       - schemaVersion
       - taskId
-      - versionId
     AgentInputRef:
       type: object
       properties:

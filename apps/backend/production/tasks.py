@@ -31,9 +31,10 @@ class ShortDrama(ProductionTask):
             return self.wait_for_stage("plan", self.plan_task, self.input)
         plan = self.child_output("plan")
         if self.cur_step == 1:
-            return self.wait_for_stage("global_assets", GlobalAssets, {
-                "assets": plan["assets"], "visualGuide": plan["visualGuide"],
-            })
+            inputs = {"assets": plan["assets"], "visualGuide": plan["visualGuide"]}
+            if reviewer := self.input.get("imageReviewer"):
+                inputs["imageReviewer"] = reviewer
+            return self.wait_for_stage("global_assets", GlobalAssets, inputs)
         if self.cur_step == 2:
             return self.wait_for_stage("episodes", AllEpisodes, {
                 "plan": plan, "versions": self.child_output("global_assets")["versions"],

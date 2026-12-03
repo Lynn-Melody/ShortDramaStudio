@@ -35,6 +35,16 @@ Worker 使用 `STUDIO_AGENT_SERVICE_URL` 和 `STUDIO_AGENT_RUN_TOKEN` 连接 Age
 
 ## 素材与交付登记（T04）
 
+### 平台原生全局素材制作
+
+配置原生全剧规划后，在 API 为新项目配置 `STUDIO_GLOBAL_IMAGE_REVIEWER`，值为一个已启用的图片审核 Agent UUID。项目创建时固定绑定。全局素材采用平台派发，其他素材任务沿用其原工作流。Agent 注册 `image_reviewer/global-image-review-v1` 岗位和支持 `["text", "image"]` 的模型。`python workflows/n8n/t08/generate.py --roles-env <path>` 可以导出岗位契约。
+
+Worker 的 `STUDIO_IMAGE_MEDIA_URL` 与 `STUDIO_IMAGE_MEDIA_TOKEN` 指向图片工具。复用 `POST /generate` 和 `POST /upload` 的媒体清单及签名上传接口。原生请求在 `plan` 中附带 `viewStep`、`view`、`instructions` 和 `references`。工具按 `Idempotency-Key` 复用同一步的作业和文件。键由执行 UUID 与 `viewStep` 生成，与请求所属的 `executionId` 分开。参考图用 `{view, contentType, base64}` 传入，工具返回一个 `main` 图像槽位。Worker 校验实际文件，组装多视图后将同一候选交给审核和采用事务。
+
+联调使用 T08 媒体工具的确定性彩色面板及固定视觉审核模型。实际生成和画面质量由部署时配置的生图工具和视觉网关验证。图片审核结果由 Agent 运行记录保留，Worker 在审核没有通过时不登记采用版本。
+
+异步图片工具可先返回 `202` 和 `{"status":"pending","jobId":"..."}`。Worker 用原幂等键再次提交以查询同一作业，直到收到含原作业 ID 和文件清单的响应。结果返回前生成状态由媒体工具持久化。
+
 按 `record_outputs(execution, output)` 接入。登记函数收到通过叶子校验的成功包，并返回以输出槽位为键的引用，例如 `{"main": {"assetKey": "production:e1:s1:image", "kind": "image", "versionId": "<uuid>"}}`。每个声明槽位都应有返回值。返回的素材键和类型必须与对应描述一致。空 `outputs` 返回空字典。上传归属及对象校验在进入调度事务前完成，登记函数只写数据库。登记或生产写入抛出异常时，完成事务回滚，排除登记故障后可用同一执行重试回调。
 
 工作流 HTTP 回调将 `media.workflow_outputs.prepare_workflow_outputs` 传给调度器。该函数校验上传归属和私有对象，然后返回写库用的登记函数。调度器先排除重复或过期执行并运行叶子结果校验，随后调用准备函数，最后在完成事务内再检查执行状态并调用登记函数。HTTP 入参、对象写入和版本读取见[素材与交付接入](media-integration.md)。

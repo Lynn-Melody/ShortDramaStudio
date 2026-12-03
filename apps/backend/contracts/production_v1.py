@@ -75,11 +75,17 @@ class AssetSpec(Object):
     kind = s.ChoiceField(choices=KINDS)
     title = Text(max_length=200)
     description = Text()
+    reverseViewPrompt = Text(required=False)
 
     def validate_assetKey(self, key):
         if key.startswith(PRODUCTION_ASSET_PREFIX):
             raise ValidationError("This prefix is reserved for production outputs.")
         return key
+
+    def validate(self, data):
+        if "reverseViewPrompt" in data and data["kind"] != "scene":
+            raise ValidationError({"reverseViewPrompt": "Only scene assets can request a reverse view."})
+        return data
 
 
 class AssetRef(Object):
@@ -200,6 +206,10 @@ class VisualAssetInput(Object):
     episodeNumber = positive(required=False)
     asset = AssetSpec()
     visualGuide = Text()
+
+
+class GlobalVisualAssetInput(VisualAssetInput):
+    imageReviewer = UUID()
 
 
 class SelectedSlot(Object):

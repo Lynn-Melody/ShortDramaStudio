@@ -45,12 +45,13 @@ def configured_scheduler():
 
 class Worker:
     def __init__(self, scheduler, *, dispatch_workflow=None, advance_workflow=None,
-                 lease_duration=timedelta(seconds=30)):
+                 managed_prepare_outputs=None, lease_duration=timedelta(seconds=30)):
         if lease_duration <= timedelta(0):
             raise ValueError("Lease duration must be positive")
         self.scheduler = scheduler
         self.dispatch_workflow = dispatch_workflow
         self.advance_workflow = advance_workflow
+        self.managed_prepare_outputs = managed_prepare_outputs
         self.lease_duration = lease_duration
 
     def tick(self):
@@ -133,7 +134,9 @@ class Worker:
                 return
             outcome = Failed(exc.code)
         if isinstance(outcome, (Completed, Failed)):
-            self.scheduler.submit_workflow_result(dispatch.execution_id, outcome, managed_lease=dispatch.lease_id)
+            self.scheduler.submit_workflow_result(
+                dispatch.execution_id, outcome, managed_lease=dispatch.lease_id, prepare_outputs=self.managed_prepare_outputs,
+            )
         else:
             self.scheduler.continue_managed_workflow(dispatch, outcome)
 

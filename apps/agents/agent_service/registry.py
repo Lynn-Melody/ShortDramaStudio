@@ -9,7 +9,7 @@ from jsonschema import Draft202012Validator
 
 ROLES = (
     "screenwriter", "script_reviewer", "art_director", "director", "storyboard_director",
-    "image_producer", "video_producer", "sound_director", "postproduction_editor",
+    "image_producer", "image_reviewer", "video_producer", "sound_director", "postproduction_editor",
 )
 IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,99}\Z")
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,99}\Z")
@@ -54,7 +54,7 @@ def models():
                 or not _integer(model["contextLimit"], 128, 2_000_000)
                 or not _integer(model["outputLimit"], 1, model["contextLimit"] - 1)
                 or not _integer(model["timeoutSeconds"], 1, 300)
-                or model["capabilities"] != ["text"]):
+                or model["capabilities"] not in (["text"], ["text", "image"])):
             raise ImproperlyConfigured(f"Invalid parameters for Agent model {key}.")
         if model["adapter"] == "fixed":
             response = value.get("response")
