@@ -136,15 +136,20 @@ AGENT_SERVICE_URL = os.getenv("STUDIO_AGENT_SERVICE_URL", "")
 AGENT_MANAGEMENT_TOKEN = os.getenv("STUDIO_AGENT_MANAGEMENT_TOKEN", "")
 AGENT_PLATFORM_TOKEN = os.getenv("STUDIO_AGENT_PLATFORM_TOKEN", "")
 AGENT_RUN_TOKEN = os.getenv("STUDIO_AGENT_RUN_TOKEN", "")
-try:
-    SERIES_PLAN_AGENTS = json.loads(os.getenv("STUDIO_SERIES_PLAN_AGENTS") or "{}")
-    if not isinstance(SERIES_PLAN_AGENTS, dict):
-        raise ValueError
-    if SERIES_PLAN_AGENTS and set(SERIES_PLAN_AGENTS) != {"writer", "reviewer", "artDirector"}:
-        raise ValueError
-    SERIES_PLAN_AGENTS = {name: str(UUID(agent)) for name, agent in SERIES_PLAN_AGENTS.items()}
-except (ValueError, TypeError, AttributeError) as exc:
-    raise ImproperlyConfigured("STUDIO_SERIES_PLAN_AGENTS must provide writer, reviewer and artDirector UUIDs") from exc
+
+
+def _agent_bindings(setting, roles):
+    try:
+        bindings = json.loads(os.getenv(setting) or "{}")
+        if not isinstance(bindings, dict) or (bindings and set(bindings) != set(roles)):
+            raise ValueError
+        return {name: str(UUID(agent)) for name, agent in bindings.items()}
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ImproperlyConfigured(f"{setting} must provide Agent UUIDs for {', '.join(roles)}") from exc
+
+
+SERIES_PLAN_AGENTS = _agent_bindings("STUDIO_SERIES_PLAN_AGENTS", ("writer", "reviewer", "artDirector"))
+EPISODE_SCRIPT_AGENTS = _agent_bindings("STUDIO_EPISODE_SCRIPT_AGENTS", ("writer", "reviewer"))
 
 try:
     GLOBAL_IMAGE_REVIEWER = str(UUID(reviewer)) if (reviewer := os.getenv("STUDIO_GLOBAL_IMAGE_REVIEWER")) else ""

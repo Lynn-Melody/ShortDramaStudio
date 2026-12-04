@@ -40,6 +40,9 @@ def create_project(idea, *, project_id=None, definition_version=None, scheduler=
         reviewer = existing.input.get("imageReviewer") if existing is not None else settings.GLOBAL_IMAGE_REVIEWER
         if reviewer:
             inputs["imageReviewer"] = reviewer
+    script_agents = existing.input.get("episodeScriptAgents") if existing is not None else settings.EPISODE_SCRIPT_AGENTS
+    if script_agents:
+        inputs["episodeScriptAgents"] = script_agents
     scheduler = scheduler if scheduler is not None else configured_scheduler()
     root_class = scheduler.registry.resolve(ShortDrama.task_type, definition_version)
     schedule, root = scheduler.create_schedule(root_class, inputs, schedule_id=project_id)

@@ -28,7 +28,8 @@ class ShortDrama(ProductionTask):
 
     def on_processing(self):
         if self.cur_step == 0:
-            return self.wait_for_stage("plan", self.plan_task, self.input)
+            plan_input = {key: value for key, value in self.input.items() if key != "episodeScriptAgents"}
+            return self.wait_for_stage("plan", self.plan_task, plan_input)
         plan = self.child_output("plan")
         if self.cur_step == 1:
             inputs = {"assets": plan["assets"], "visualGuide": plan["visualGuide"]}
@@ -36,9 +37,12 @@ class ShortDrama(ProductionTask):
                 inputs["imageReviewer"] = reviewer
             return self.wait_for_stage("global_assets", GlobalAssets, inputs)
         if self.cur_step == 2:
-            return self.wait_for_stage("episodes", AllEpisodes, {
+            inputs = {
                 "plan": plan, "versions": self.child_output("global_assets")["versions"],
-            })
+            }
+            if bindings := self.input.get("episodeScriptAgents"):
+                inputs["episodeScriptAgents"] = bindings
+            return self.wait_for_stage("episodes", AllEpisodes, inputs)
         return self.finish({"title": plan["title"], "episodes": self.child_output("episodes")["episodes"]})
 
 
@@ -102,6 +106,8 @@ class AllEpisodes(ProductionTask):
         }
         if handoff:
             episode_input["previousEpisodeHandoff"] = handoff
+        if bindings := self.input.get("episodeScriptAgents"):
+            episode_input["episodeScriptAgents"] = bindings
         return self.wait_for_stage(str(index + 1), MakeEpisode, episode_input)
 
 
@@ -124,6 +130,8 @@ class MakeEpisode(ProductionTask):
             }
             if handoff := self.input.get("previousEpisodeHandoff"):
                 script_input["previousEpisodeHandoff"] = handoff
+            if bindings := self.input.get("episodeScriptAgents"):
+                script_input["episodeScriptAgents"] = bindings
             return self.wait_for_stage("script", leaves.EpisodeScript, script_input)
         if self.cur_step == 1:
             return self.wait_for_stage("breakdown", leaves.EpisodeBreakdown, {

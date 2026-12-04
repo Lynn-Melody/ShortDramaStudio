@@ -7,6 +7,7 @@ from rest_framework.exceptions import ValidationError
 
 from contracts.agent_run_v1 import AgentRun
 from contracts.production_v1 import validated
+from production.episode_script_workflow import episode_script_step
 from production.global_visual_workflow import advance_global_visual_asset
 from production.series_plan_workflow import AgentStep, story_step, visual_step
 from scheduler.tasks import Failed
@@ -14,8 +15,9 @@ from scheduler.worker import DeliveryError
 
 
 WORKFLOWS = {
-    "series_story": story_step,
-    "series_visual_plan": visual_step,
+    "series_story": ("series-plan", "agentBindings", story_step),
+    "series_visual_plan": ("series-plan", "agentBindings", visual_step),
+    "episode_script": ("episode-script", "episodeScriptAgents", episode_script_step),
 }
 AGENT_RUNS_PATH = "/internal/v1/agent-runs"
 
@@ -46,9 +48,10 @@ def _request(method, path, request, *, params=None, data=None):
 def advance_workflow(request, inputs, checkpoint):
     if request.name == "global_visual_asset":
         return advance_global_visual_asset(request, inputs, checkpoint, _request)
-    decide = WORKFLOWS.get(request.name)
-    if decide is None:
+    workflow = WORKFLOWS.get(request.name)
+    if workflow is None:
         return Failed("agent_workflow_unknown")
+    prefix, bindings, decide = workflow
     results = checkpoint.get("results", {})
     step = decide(results)
     if not isinstance(step, AgentStep):
@@ -63,8 +66,8 @@ def advance_workflow(request, inputs, checkpoint):
                        "若关键区域确实需要补拍反向视角，在场景中额外填写 reverseViewPrompt，描述必须看见的区域。")
         data = {
             **scope, "executionId": str(request.execution_id), "deadlineAt": request.deadline_at.isoformat(),
-            "stepKey": f"series-plan.{step.key}", "stepVersion": step.version, "role": step.role,
-            "agentId": inputs["agentBindings"][step.binding], "sessionName": f"{request.execution_id}/{step.binding}",
+            "stepKey": f"{prefix}.{step.key}", "stepVersion": step.version, "role": step.role,
+            "agentId": inputs[bindings][step.binding], "sessionName": f"{request.execution_id}/{step.binding}",
             "prompt": prompt, "preserveTurns": list(step.preserve),
         }
         run = _request("POST", AGENT_RUNS_PATH, request, data=data)

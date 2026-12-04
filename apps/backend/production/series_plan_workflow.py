@@ -6,8 +6,7 @@ from dataclasses import dataclass
 from scheduler.tasks import Completed, Failed
 
 
-REVIEW = (
-    "依据平台固定 Idea 审核全剧规划。"
+REVIEW_INSTRUCTIONS = (
     "decision 只能为通过、建议修改、定向返工。"
     "将可选意见放进 suggestions、必改项放进 requiredChanges。"
     "每条意见填写 location、evidence、impact、acceptance。通过时两个数组为空。"
@@ -35,28 +34,38 @@ def _prompt(instruction, **context):
     return instruction + "\n" + json.dumps(context, ensure_ascii=False, separators=(",", ":"))
 
 
-def story_step(results):
+def reviewed_draft_step(results, *, contract, version, draft_instruction, review_instruction,
+                        revision_instruction=REVISION):
+    review_prompt = review_instruction + REVIEW_INSTRUCTIONS
+    review_version = f"{contract}-review-{version}"
     if "draft" not in results:
-        return AgentStep("draft", "writer", "screenwriter", "series-plan-draft-v1",
-                         "按全剧规划岗位约定交付 title、world、characters、episodes。Idea 已在平台固定输入中。")
+        return AgentStep("draft", "writer", "screenwriter", f"{contract}-draft-{version}", draft_instruction)
     draft = results["draft"]["data"]
     if "review" not in results:
-        return AgentStep("review", "reviewer", "script_reviewer", "series-plan-review-v1",
-                         _prompt(REVIEW, draft=draft))
+        return AgentStep("review", "reviewer", "script_reviewer", review_version, _prompt(review_prompt, draft=draft))
     review = results["review"]["data"]
     if review["decision"] == "通过":
         return Completed(draft)
     if "revise" not in results:
-        return AgentStep("revise", "writer", "screenwriter", "series-plan-revision-v1",
-                         _prompt(REVISION, draft=draft, review=review), (results["draft"]["turnNo"],))
+        return AgentStep("revise", "writer", "screenwriter", f"{contract}-revision-{version}",
+                         _prompt(revision_instruction, draft=draft, review=review), (results["draft"]["turnNo"],))
     revision = results["revise"]["data"]
     if revision["action"] == "retain":
         return Completed(draft) if review["decision"] == "建议修改" else REVIEW_LIMIT
     if "recheck" not in results:
-        return AgentStep("recheck", "reviewer", "script_reviewer", "series-plan-review-v1",
-                         _prompt(REVIEW + "复核改稿及此前意见。", original=draft, priorReview=review, revision=revision),
+        return AgentStep("recheck", "reviewer", "script_reviewer", review_version,
+                         _prompt(review_prompt + "复核改稿及此前意见。",
+                                 original=draft, priorReview=review, revision=revision),
                          (results["review"]["turnNo"],))
     return Completed(revision["draft"]) if results["recheck"]["data"]["decision"] == "通过" else REVIEW_LIMIT
+
+
+def story_step(results):
+    return reviewed_draft_step(
+        results, contract="series-plan", version="v1",
+        draft_instruction="按全剧规划岗位约定交付 title、world、characters、episodes。Idea 已在平台固定输入中。",
+        review_instruction="依据平台固定 Idea 审核全剧规划。",
+    )
 
 
 def visual_step(results):

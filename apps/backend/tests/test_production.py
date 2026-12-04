@@ -2,6 +2,7 @@ from datetime import timedelta
 from decimal import Decimal
 from uuid import uuid4, uuid5
 
+import httpx
 import pytest
 from django.contrib.auth.models import Group
 from django.db import connection
@@ -16,6 +17,7 @@ from scheduler.models import Dispatch, DispatchKind, Execution, ExecutionState, 
 from scheduler.service import PROVIDER_CHECK, StateConflict
 from scheduler.tasks import Completed, Failed, PlanError
 from scheduler.worker import Worker, configured_scheduler
+from studio.agent_workflows import advance_workflow
 
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -158,6 +160,132 @@ class Pipeline:
             self.complete(req, inp)
         self.idle()
         return requests
+
+
+class EpisodeScriptRuntime:
+    first_draft = {"script": "Mei leaves her pass at the station.", "nextEpisodeHandoff": "The attendant holds the pass."}
+    revised = {"script": "Mei boards with her pass.", "nextEpisodeHandoff": "Mei holds the pass. The attendant did not see her leave."}
+    next_draft = {"script": "Mei examines her pass on the train.", "nextEpisodeHandoff": ""}
+    issue = {"location": "Station", "evidence": "Mei leaves the pass.", "impact": "The next scene needs it.",
+             "acceptance": "Have Mei keep the pass."}
+    changes = {"decision": "定向返工", "suggestions": [], "requiredChanges": [issue]}
+
+    def __init__(self, settings, monkeypatch, *, reject_revision=False):
+        self.bindings = {role: str(uuid4()) for role in ("writer", "reviewer")}
+        settings.EPISODE_SCRIPT_AGENTS = self.bindings
+        settings.AGENT_SERVICE_URL = "http://agents:8010"
+        settings.AGENT_RUN_TOKEN = "test-episode-agent-runtime"
+        settings.AGENT_PLATFORM_TOKEN = "test-episode-agent-platform"
+        self.platform = APIClient(HTTP_AUTHORIZATION="Bearer test-episode-agent-platform")
+        self.reject_revision = reject_revision
+        self.receipts = {}
+        self.runs = {}
+        self.replayed = []
+        monkeypatch.setattr(httpx, "request", self.request)
+
+    def request(self, method, url, *, params, json, headers, **kwargs):
+        assert headers["Authorization"] == "Bearer test-episode-agent-runtime"
+        if method == "GET":
+            assert params["schemaVersion"] == v1.VERSION
+            return httpx.Response(200, json=self.runs[url.rsplit("/", 1)[-1]])
+        scope = {name: json[name] for name in ("projectId", "taskId", "schemaVersion")}
+        assert scope["schemaVersion"] == v1.VERSION
+        receipt = json["executionId"], json["stepKey"]
+        if receipt in self.receipts:
+            first_request, _, run = self.receipts[receipt]
+            assert json == first_request
+            self.replayed.append(receipt[1])
+            return httpx.Response(200, json=run)
+
+        context = self.platform.get(f"/internal/v1/executions/{receipt[0]}/agent-context", scope)
+        assert context.status_code == 200 and context.json()["active"]
+        fixed_input = context.json()["fixedInput"]
+        assert "episodeScriptAgents" not in fixed_input
+        first_episode = fixed_input["episodeNumber"] == 1
+        step = receipt[1].split(".")[1]
+        assert receipt[1] == f"episode-script.{step}"
+        assert json["agentId"] == self.bindings["writer" if step in ("draft", "revise") else "reviewer"]
+        result = {
+            "draft": self.first_draft if first_episode else self.next_draft,
+            "review": self.changes if first_episode else {
+                "decision": "建议修改", "suggestions": [self.issue], "requiredChanges": [],
+            },
+            "revise": {"action": "revise", "rationale": "Keep the pass.", "draft": self.revised} if first_episode
+            else {"action": "retain", "rationale": "The pass is already present."},
+            "recheck": self.changes if self.reject_revision else {"decision": "通过", "suggestions": [], "requiredChanges": []},
+        }[step]
+        run = {
+            "id": str(uuid4()), "agentId": json["agentId"], "sessionId": str(uuid4()), "turnId": str(uuid4()),
+            "turnNo": 2 if step in ("revise", "recheck") else 1, "status": "succeeded", "deadlineAt": json["deadlineAt"],
+            "error": None, "result": {"schemaVersion": json["stepVersion"], "data": result},
+        }
+        self.receipts[receipt] = json, fixed_input, run
+        self.runs[run["id"]] = run
+        if first_episode and step == "draft":
+            raise httpx.ReadTimeout("Agent accepted the draft before losing the response")
+        return httpx.Response(202, json=run)
+
+    @staticmethod
+    def drive(pipeline, until):
+        for _ in range(300):
+            if until():
+                return
+            for request, inputs in list(pipeline.pending.values()):
+                pipeline.complete(request, inputs)
+            Dispatch.objects.filter(kind=DispatchKind.MANAGED, delivered_at__isnull=True).update(
+                available_at=timezone.now(),
+            )
+            # A fresh Worker reads each step from the persisted dispatch checkpoint.
+            Worker(pipeline.scheduler, dispatch_workflow=pipeline.accept, advance_workflow=advance_workflow).tick()
+        pytest.fail("Production did not reach the expected state")
+
+
+def test_native_episode_script_hands_off_only_the_adopted_draft(settings, monkeypatch):
+    legacy, legacy_root = create_project(IDEA)
+    agent = EpisodeScriptRuntime(settings, monkeypatch)
+    project, root = create_project(IDEA)
+    assert root.definition_version == legacy_root.definition_version == v1.VERSION
+    assert root.input["episodeScriptAgents"] == agent.bindings
+    settings.EPISODE_SCRIPT_AGENTS = {role: str(uuid4()) for role in agent.bindings}
+    assert create_project(IDEA, project_id=legacy.pk)[1].input == legacy_root.input
+    assert create_project(IDEA, project_id=project.pk)[1].input == root.input
+    pipeline = Pipeline()
+    pipeline.scheduler.set_enabled(project.pk, True)
+    agent.drive(pipeline, lambda: Task.objects.get(pk=root.pk).state == TaskState.COMPLETED)
+    assert "episode_script" not in [request.task_type for request, _ in pipeline.calls]
+    assert agent.replayed == ["episode-script.draft"]
+    assert list(project.episodes.order_by("number").values_list("script", flat=True)) == [
+        agent.revised["script"], agent.next_draft["script"],
+    ]
+    first, second = Task.objects.filter(schedule_id=project.pk, task_type="episode_script").order_by("input__episodeNumber")
+    assert first.output == agent.revised and second.output == agent.next_draft
+    records = list(agent.receipts.values())
+    assert [request["stepVersion"] for request, _, _ in records] == [
+        "episode-script-draft-v2", "episode-script-review-v2", "episode-script-revision-v2", "episode-script-review-v2",
+        "episode-script-draft-v2", "episode-script-review-v2", "episode-script-revision-v2",
+    ]
+    assert records[2][0]["sessionName"] == records[0][0]["sessionName"]
+    assert records[3][0]["sessionName"] == records[1][0]["sessionName"]
+    assert records[2][0]["preserveTurns"] == records[3][0]["preserveTurns"] == [1]
+    assert all("previousEpisodeHandoff" not in inputs for _, inputs, _ in records[:4])
+    assert all(inputs["previousEpisodeHandoff"] == agent.revised["nextEpisodeHandoff"] for _, inputs, _ in records[4:])
+
+    pipeline.scheduler.set_enabled(legacy.pk, True)
+    agent.drive(pipeline, lambda: bool(pipeline.requests("episode_script")))
+    [(request, inputs)] = pipeline.requests("episode_script")
+    assert request.schedule_id == legacy.pk and "previousEpisodeHandoff" not in inputs
+    assert len(agent.receipts) == 7
+
+
+def test_native_episode_script_recheck_blocks_downstream(settings, monkeypatch):
+    agent = EpisodeScriptRuntime(settings, monkeypatch, reject_revision=True)
+    project, _ = create_project(IDEA)
+    pipeline = Pipeline()
+    pipeline.scheduler.set_enabled(project.pk, True)
+    agent.drive(pipeline, lambda: Task.objects.filter(task_type="episode_script", blocked_reason="script_review_limit").exists())
+    assert len(agent.receipts) == 4
+    assert not Task.objects.filter(task_type="episode_breakdown").exists()
+    assert not project.episodes.get(number=1).script
 
 
 def test_project_creation_replay_and_rollback(monkeypatch):

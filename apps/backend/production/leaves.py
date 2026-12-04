@@ -34,6 +34,15 @@ class SeriesPlan(WorkflowLeaf):
 class EpisodeScript(WorkflowLeaf):
     task_type = "episode_script"
 
+    def workflow_input(self):
+        inputs = {key: value for key, value in self.input.items() if key != "episodeScriptAgents"}
+        return v1.validate_leaf_input(self.task_type, inputs)
+
+    def on_processing(self):
+        if "episodeScriptAgents" in self.input:
+            return self.invoke_workflow(self.task_type, self.workflow_input(), managed=True)
+        return super().on_processing()
+
 
 class EpisodeBreakdown(WorkflowLeaf):
     task_type = "episode_breakdown"

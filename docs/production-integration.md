@@ -35,6 +35,12 @@ HTTP 调用和本地 n8n 样例见[工作流接入](workflow-integration.md)。
 
 Worker 使用 `STUDIO_AGENT_SERVICE_URL` 和 `STUDIO_AGENT_RUN_TOKEN` 连接 Agent 服务。服务继续使用 [T08 注册的岗位契约](../workflows/n8n/README.md#t08-全剧规划)。故事定稿和视觉规划的 Agent 调用由平台 Worker 驱动。每轮提交或查询后，工作检查点记录 Agent 轮次编号和结果。同执行、同步骤键的传输重试沿用 Agent 服务的幂等接单。失败或超时使用既有供应商核查流程，核查平台执行和 Agent 服务的请求与作业证据。
 
+## 平台原生分集剧本
+
+部署 API 时设置 `STUDIO_EPISODE_SCRIPT_AGENTS`，用 JSON 对象的 `writer` 和 `reviewer` 键绑定两个已启用 Agent 的 UUID。此配置可独立于原生全剧规划启用。平台在创建项目时固定分集编审绑定。同一项目 UUID 的重放沿用原绑定，未绑定的项目继续使用 `episode_script` n8n 工作流。
+
+Worker 沿用上述 Agent 服务 URL 和运行令牌。Agent 服务可通过 `python workflows/n8n/t08/generate.py --roles-env <path>` 注册 `episode-script-draft-v2`、`episode-script-review-v2` 和 `episode-script-revision-v2`。平台以既有 v1 Agent HTTP 协议提交这些岗位步骤，持久化步骤结果和运行编号。编剧改稿与审核复审各自续用原会话。仅有可选意见时可说明理由保留初稿。有必改项却保留初稿，或复审仍有待处理意见时，以 `script_review_limit` 阻塞该分集。通过时，正文及同一份稿件的承接要点一起采用。
+
 ## 素材与交付登记（T04）
 
 ### 平台原生全局素材制作
