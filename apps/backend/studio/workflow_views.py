@@ -9,9 +9,11 @@ from rest_framework.views import APIView
 
 from contracts import workflow_v1 as v1
 from contracts.production_v1 import validated
+from media.models import AssetVersion
+from media.storage import sign_preview
 from media.uploads import authorize_upload
 from media.workflow_outputs import prepare_workflow_outputs
-from scheduler.models import Execution
+from scheduler.models import DispatchKind, Execution
 from scheduler.service import PROVIDER_CHECK, StateConflict
 from scheduler.tasks import Completed, Failed
 from scheduler.worker import configured_scheduler
@@ -61,6 +63,33 @@ class CheckWorkflowStatus(WorkflowView):
         scope = validated(v1.ExecutionScope, request.query_params)
         execution = self.execution(executionId, scope)
         return Response({"active": configured_scheduler().workflow_is_current(execution.id)})
+
+
+class ReadContinuationSource(WorkflowView):
+    @extend_schema(request=v1.ExecutionIdentity, responses={
+        200: v1.ContinuationReadGrant, 409: v1.WorkflowError, 503: v1.WorkflowError, **ERRORS,
+    })
+    def post(self, request, executionId):
+        scope = validated(v1.ExecutionIdentity, request.data)
+        execution = self.execution(executionId, scope)
+        dispatch = get_object_or_404(execution.dispatches, kind=DispatchKind.WORKFLOW, payload__name="shot_video",
+                                     payload__input__continuation__isnull=False)
+        source = dispatch.payload["input"]["continuation"]["source"]
+        scheduler = configured_scheduler()
+        if not scheduler.workflow_is_current(execution.pk):
+            raise WorkflowConflict("Only the current, accepted workflow can read its continuation source.")
+        version = get_object_or_404(
+            AssetVersion.objects.select_related("upload"), pk=source["versionId"],
+            asset__project_id=execution.task.schedule_id, asset__asset_key=source["assetKey"], asset__kind="video",
+        )
+        upload = version.upload
+        url, expires_at = sign_preview(upload, deadline_at=execution.deadline_at)
+        if not scheduler.workflow_is_current(execution.pk):
+            raise WorkflowConflict("Execution can no longer read its continuation source.")
+        return Response(v1.ContinuationReadGrant({
+            "versionId": version.pk, "url": url, "contentType": upload.content_type,
+            "sizeBytes": upload.size_bytes, "expiresAt": expires_at,
+        }).data, headers={"Cache-Control": "no-store"})
 
 
 class AuthorizeWorkflowUpload(WorkflowView):

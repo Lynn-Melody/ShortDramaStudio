@@ -23,10 +23,10 @@ for (const file of ['docs/production-flow.md', 'docs/product-design.md']) {
 
 test('production rules document independent cuts and versioned continuation inputs', () => {
   const flow = readFileSync(resolve(__dirname, 'production-flow.md'), 'utf8');
-  const section = flow.match(/^### 分镜视频的衔接（待实现）\r?\n([\s\S]*?)^### /m)?.[1];
+  const section = flow.match(/^### 分镜视频的衔接\r?\n([\s\S]*?)^### /m)?.[1];
   assert.ok(section);
   assert.match(section, /普通切镜是默认方式[\s\S]*?自己采用的分镜图作首帧[\s\S]*?可并行生成/);
-  assert.match(section, /续拍需明确标记[\s\S]*?上一镜的视频版本选定[\s\S]*?FFmpeg[\s\S]*?作为后镜的首帧/);
+  assert.match(section, /续拍需明确标记[\s\S]*?整个分镜任务等待上一镜完成[\s\S]*?视频版本选定[\s\S]*?FFmpeg[\s\S]*?作为后镜的首帧/);
   assert.match(section, /记录源视频版本和选帧时间/);
 });
 

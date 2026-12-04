@@ -69,6 +69,7 @@ def test_readiness_and_worker_use_postgresql_18(client):
         "/internal/v1/health",
         "/internal/v1/executions/{executionId}/accept",
         "/internal/v1/executions/{executionId}/status",
+        "/internal/v1/executions/{executionId}/continuation-source",
         "/internal/v1/executions/{executionId}/agent-context",
         "/internal/v1/executions/{executionId}/agent-input-reads",
         "/internal/v1/executions/{executionId}/uploads",

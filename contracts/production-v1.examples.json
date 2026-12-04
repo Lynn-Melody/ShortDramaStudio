@@ -1,5 +1,29 @@
 {
   "schemaVersion": "1",
+  "continuationVideo": {
+    "input": {
+      "episodeNumber": 1,
+      "shotNumber": 2,
+      "sceneId": "station",
+      "description": "Mei continues stepping onto the train.",
+      "firstFrame": null,
+      "lastFrame": null,
+      "lipSync": [],
+      "targetDurationMs": 1600,
+      "continuation": {
+        "source": {"assetKey": "production:e1:s1:video", "kind": "video", "versionId": "00000000-0000-4000-8000-000000000021"},
+        "durationMs": 2400,
+        "outMs": 2000
+      }
+    },
+    "result": {
+      "data": {"selectedSlot": "main", "durationMs": 1600, "handoff": {"frameMs": 1960, "outMs": 2000}},
+      "outputs": [
+        {"slot": "main", "assetKey": "production:e1:s2:video", "kind": "video", "title": "Shot 2 video", "uploadId": "00000000-0000-4000-8000-000000000024"},
+        {"slot": "handoff", "assetKey": "production:e1:s2:handoff", "kind": "image", "title": "Shot 2 handoff", "uploadId": "00000000-0000-4000-8000-000000000025"}
+      ]
+    }
+  },
   "tasks": {
     "series_plan": {
       "workflow": "series_plan",

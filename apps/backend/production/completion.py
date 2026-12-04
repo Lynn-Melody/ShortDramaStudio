@@ -72,6 +72,10 @@ def _apply_v1(execution, data, refs):
             _set_fields(shot, **result)
         case "shot_video":
             result = {"video": refs[data["selectedSlot"]], "durationMs": data["durationMs"]}
+            if "handoff" in data:
+                result["handoff"] = {
+                    **data["handoff"], "source": scope["continuation"]["source"], "frame": refs["handoff"],
+                }
             _set_fields(shot, video=result)
         case "shot_dialogue":
             result = {"dialogue": [

@@ -50,8 +50,8 @@ def positive(**kwargs):
     return Integer(min_value=1, max_value=2_147_483_647, **kwargs)
 
 
-def millis(*, minimum=0):
-    return Integer(min_value=minimum, max_value=MAX_DURATION_MS)
+def millis(*, minimum=0, **kwargs):
+    return Integer(min_value=minimum, max_value=MAX_DURATION_MS, **kwargs)
 
 
 def ordered_unique(items, key):
@@ -126,6 +126,13 @@ class ShotSpec(Object):
     assetKeys = s.ListField(child=Identifier())
     dialogue = Line(many=True)
     sound = Sound(many=True)
+    transition = s.ChoiceField(choices=("cut", "continue"), required=False)
+    sourceOutMs = millis(minimum=1, required=False)
+
+    def validate(self, data):
+        if "sourceOutMs" in data and data.get("transition") != "continue":
+            raise ValidationError({"sourceOutMs": "Only a continuation can set the previous video's out point."})
+        return data
 
     def validate_assetKeys(self, keys):
         if len(set(keys)) != len(keys):
@@ -256,17 +263,51 @@ class AdoptedDialogue(DialogueTiming):
     audio = AssetRef()
 
 
+class ContinuationInput(Object):
+    source = AssetRef()
+    durationMs = millis(minimum=1)
+    outMs = millis(minimum=1)
+
+    def validate(self, data):
+        if data["source"]["kind"] != "video" or data["outMs"] > data["durationMs"]:
+            raise ValidationError("The continuation out point must fall within its source video.")
+        return data
+
+
 class VideoInput(ShotInput):
     sceneId = Identifier()
     description = Text()
-    firstFrame = AssetRef()
+    firstFrame = AssetRef(allow_null=True)
     lastFrame = AssetRef(allow_null=True)
     lipSync = AdoptedDialogue(many=True)
     targetDurationMs = millis(minimum=1)
+    continuation = ContinuationInput(required=False)
+
+    def validate(self, data):
+        if continuation := data.get("continuation"):
+            if (data["shotNumber"] == 1 or data["firstFrame"] is not None
+                    or continuation["source"]["assetKey"] != production_asset_key(
+                        data["episodeNumber"], "video", shot_number=data["shotNumber"] - 1,
+                    )):
+                raise ValidationError({"continuation": "Use the previous shot's video to derive the first frame."})
+        elif data["firstFrame"] is None:
+            raise ValidationError({"firstFrame": "A cut requires a first frame."})
+        return data
+
+
+class ContinuationTiming(Object):
+    frameMs = millis()
+    outMs = millis(minimum=1)
+
+    def validate(self, data):
+        if data["frameMs"] >= data["outMs"]:
+            raise ValidationError("The handoff frame must precede the out point.")
+        return data
 
 
 class VideoData(SelectedSlot):
     durationMs = millis(minimum=1)
+    handoff = ContinuationTiming(required=False)
 
 
 class SoundInput(ShotInput):
@@ -288,17 +329,41 @@ class AdoptedSound(Object):
     audio = AssetRef()
 
 
+class AdoptedHandoff(ContinuationTiming):
+    source = AssetRef()
+    frame = AssetRef()
+
+    def validate(self, data):
+        data = super().validate(data)
+        if (data["source"]["kind"], data["frame"]["kind"]) != ("video", "image"):
+            raise ValidationError("A handoff requires the source video and the derived image.")
+        return data
+
+
 class EditShot(Object):
     shotNumber = positive()
     video = AssetRef()
     durationMs = millis(minimum=1)
     dialogue = AdoptedDialogue(many=True)
     sound = AdoptedSound(many=True)
+    handoff = AdoptedHandoff(required=False)
 
 
 class EditInput(EpisodeInput):
     title = Text(max_length=200)
     shots = EditShot(many=True, allow_empty=False)
+
+    def validate_shots(self, shots):
+        for index, shot in enumerate(shots):
+            if handoff := shot.get("handoff"):
+                if not index:
+                    raise ValidationError("A first shot cannot continue a previous video.")
+                previous = shots[index - 1]
+                minimum_out = max((line["endMs"] for line in previous["dialogue"]), default=0)
+                if (previous["shotNumber"] + 1 != shot["shotNumber"] or handoff["source"] != previous["video"]
+                        or not minimum_out <= handoff["outMs"] <= previous["durationMs"]):
+                    raise ValidationError("A handoff must use the preceding adopted video and preserve its dialogue.")
+        return shots
 
 
 # The result envelope binds to taskType and schemaVersion in the HTTP layer.
@@ -341,6 +406,8 @@ def validate_leaf_input(task_type, value):
 
 
 def _validate_breakdown(data, inputs):
+    if data["shots"][0].get("transition") == "continue":
+        raise ValidationError({"shots": "A first shot cannot continue a previous shot."})
     known = {asset["assetKey"]: asset for asset in inputs["assets"]}
     for asset in data["assets"]:
         key = asset["assetKey"]
@@ -400,6 +467,21 @@ def validate_leaf_success(task_type, inputs, value):
     elif task_type == "shot_sound":
         _validate_takes(data, inputs, slots, input_key="sound", id_key="cueId")
     else:
+        if task_type == "shot_video":
+            if data["durationMs"] < inputs["targetDurationMs"]:
+                raise ValidationError("The selected video must cover the requested duration.")
+            continuation = inputs.get("continuation")
+            if bool(continuation) != ("handoff" in data):
+                raise ValidationError("Only continuation video requires a handoff frame.")
+            if continuation:
+                shot_number = inputs["shotNumber"]
+                if (set(slots) != {"handoff", data["selectedSlot"]} or data["selectedSlot"] == "handoff"
+                        or slots["handoff"]["kind"] != "image" or data["handoff"]["outMs"] != continuation["outMs"]
+                        or slots["handoff"]["assetKey"] != production_asset_key(
+                            inputs["episodeNumber"], "handoff", shot_number=shot_number,
+                        )):
+                    raise ValidationError("The continuation must return its fixed handoff image and out point.")
+                del slots["handoff"]
         asset = inputs.get("asset")
         kind = asset["kind"] if asset else {"shot_image": "image", "shot_video": "video"}[task_type]
         if data["selectedSlot"] not in slots or any(item["kind"] != kind for item in slots.values()):
@@ -408,6 +490,4 @@ def validate_leaf_success(task_type, inputs, value):
             inputs["episodeNumber"], kind, shot_number=inputs["shotNumber"],
         )
         _validate_asset_keys(slots, dict.fromkeys(slots, key))
-        if task_type == "shot_video" and data["durationMs"] < inputs["targetDurationMs"]:
-            raise ValidationError("The selected video must cover the requested duration.")
     return {**output, "data": data}

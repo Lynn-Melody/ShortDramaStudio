@@ -11,6 +11,7 @@ import tempfile
 import wave
 import zlib
 from datetime import datetime, timezone
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from struct import pack
@@ -51,16 +52,58 @@ def wave_file(path, duration_ms):
         audio.writeframes(b"\x00\x00" * (8 * duration_ms))
 
 
-def video_file(path, duration_ms):
+def video_file(path, duration_ms, first_frame=None):
     # Round up to the next frame so the media covers the requested shot.
     frames = math.ceil(duration_ms / 40)
     if not 1 <= frames <= 25 * 120:
         raise ValueError("Fixture supports videos of at most 120 seconds.")
+    source = ["-loop", "1", "-framerate", "25", "-i", str(first_frame)] if first_frame else [
+        "-f", "lavfi", "-i", "color=c=navy:s=64x64:r=25",
+    ]
     subprocess.run([
-        "ffmpeg", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "color=c=navy:s=64x64:r=25",
-        "-frames:v", str(frames), "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path),
+        "ffmpeg", "-loglevel", "error", "-nostdin", *source, "-frames:v", str(frames),
+        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path),
     ], check=True, timeout=30)
     return frames * 40
+
+
+def extract_handoff(source, output, out_ms):
+    if type(out_ms) is not int or out_ms < 1:
+        raise ValueError("The continuation out point must be positive integer milliseconds.")
+    probe = subprocess.run([
+        "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-select_streams", "v:0", "-show_frames",
+        "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", str(source),
+    ], check=True, timeout=30, capture_output=True)
+    pts = [Decimal(frame["best_effort_timestamp_time"]) for frame in json.loads(probe.stdout)["frames"]]
+    if not pts:
+        raise ValueError("The continuation source has no video frames.")
+    # Frame timestamps on the video timeline start at its first presented image.
+    candidates = [(time - pts[0], index) for index, time in enumerate(pts) if (time - pts[0]) * 1000 < out_ms]
+    if not candidates:
+        raise ValueError("The cut has no retained video frame.")
+    frame, index = max(candidates)
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file", "-f", "mov", "-i", str(source), "-map", "0:v:0",
+        "-vf", f"select=eq(n\\,{index})", "-frames:v", "1", str(output),
+    ], check=True, timeout=30)
+    return {"frameMs": int(frame * 1000), "outMs": out_ms}
+
+
+def download_source(grant, destination):
+    url = urlsplit(grant["url"])
+    size = grant["sizeBytes"]
+    if ((url.scheme, url.netloc) != (ORIGIN.scheme, ORIGIN.netloc) or url.fragment
+            or not grant["contentType"].startswith("video/") or type(size) is not int or not 0 < size <= 256 * 1024**2):
+        raise ValueError("Invalid local source read grant.")
+    remaining = size
+    with build_opener(NoRedirect()).open(url.geturl(), timeout=5) as response, destination.open("wb") as file:
+        while chunk := response.read(min(128 * 1024, remaining + 1)):
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise ValueError("Continuation source exceeds its authorized size.")
+            file.write(chunk)
+    if remaining:
+        raise ValueError("Continuation source is incomplete.")
 
 
 def timestamp(ms):
@@ -70,7 +113,7 @@ def timestamp(ms):
     return f"{hours:02}:{minutes:02}:{seconds:02}.{millis:03}"
 
 
-def files_for(task, inputs, directory, view=None):
+def files_for(task, inputs, directory, view=None, first_frame=None):
     def row(slot, content_type, duration=None):
         entry = {"slot": slot, "contentType": content_type, "sizeBytes": (directory / slot).stat().st_size}
         if duration is not None:
@@ -91,18 +134,24 @@ def files_for(task, inputs, directory, view=None):
         return files
     if task == "shot_video":
         path = directory / "main.mp4"
-        duration = video_file(path, inputs["targetDurationMs"])
+        duration = video_file(path, inputs["targetDurationMs"], first_frame)
         path.rename(directory / "main")
-        return [row("main", "video/mp4", duration)]
+        files = [row("main", "video/mp4", duration)]
+        if first_frame:
+            first_frame.rename(directory / "handoff")
+            files.append(row("handoff", "image/png"))
+        return files
     if task != "episode_edit":
         raise ValueError("Unknown task type.")
     offset, cues, timeline = 0, ["WEBVTT\n"], []
+    cuts = {shot["shotNumber"] - 1: shot["handoff"]["outMs"] for shot in inputs["shots"] if "handoff" in shot}
     for shot in inputs["shots"]:
-        timeline.append({"offsetMs": offset, **shot})
+        out_ms = cuts.get(shot["shotNumber"], shot["durationMs"])
+        timeline.append({"offsetMs": offset, "outMs": out_ms, **shot})
         for dialogue in shot["dialogue"]:
             cues.append(f"{timestamp(offset + dialogue['startMs'])} --> {timestamp(offset + dialogue['endMs'])}\n"
                         f"{dialogue['text']}\n")
-        offset += shot["durationMs"]
+        offset += out_ms
     video_file(directory / "fixture.mp4", offset)
     (directory / "fixture.mp4").rename(directory / "video")
     (directory / "subtitles").write_text("\n".join(cues), encoding="utf-8")
@@ -125,22 +174,35 @@ def generate(body, key):
     if job_id != key:
         raise ValueError("Execution and idempotency key must match.")
     job = job_path(job_id)
-    fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    continuation = body["input"].get("continuation") if body["taskType"] == "shot_video" else None
+    source = body.get("sourceRead")
+    if continuation and (not source or source["versionId"] != continuation["source"]["versionId"]):
+        raise ValueError("The read grant does not match the continuation version.")
+    stable_body = {key: value for key, value in body.items() if key != "sourceRead"}
+    fingerprint = hashlib.sha256(json.dumps(stable_body, sort_keys=True).encode()).hexdigest()
     if job.exists():
         previous = manifest(job)
         if previous["fingerprint"] != fingerprint:
             raise ValueError("Idempotency key has different input.")
-        return {"jobId": job_id, "files": previous["files"]}
+        return {"jobId": job_id, **{key: value for key, value in previous.items() if key != "fingerprint"}}
     deadline = datetime.fromisoformat(body["deadlineAt"])
     if deadline <= datetime.now(timezone.utc):
         raise ValueError("Execution deadline passed.")
     with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-        work = Path(directory) / "output"
+        temporary = Path(directory)
+        work = temporary / "output"
         work.mkdir()
-        files = files_for(body["taskType"], body["input"], work, plan.get("view") if step else None)
-        (work / "manifest.json").write_text(json.dumps({"fingerprint": fingerprint, "files": files}), encoding="utf-8")
+        first_frame = None
+        result = {}
+        if continuation:
+            source_file = temporary / "source.mp4"
+            download_source(source, source_file)
+            first_frame = temporary / "handoff.png"
+            result["handoff"] = extract_handoff(source_file, first_frame, continuation["outMs"])
+        result["files"] = files_for(body["taskType"], body["input"], work, plan.get("view") if step else None, first_frame)
+        (work / "manifest.json").write_text(json.dumps({"fingerprint": fingerprint, **result}), encoding="utf-8")
         work.rename(job)
-    return {"jobId": job_id, "files": files}
+    return {"jobId": job_id, **result}
 
 
 def upload(body):

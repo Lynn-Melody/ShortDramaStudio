@@ -43,6 +43,14 @@ class WorkflowUploadGrant(Object):
     expiresAt = s.DateTimeField()
 
 
+class ContinuationReadGrant(Object):
+    versionId = UUID()
+    url = s.URLField()
+    contentType = s.CharField()
+    sizeBytes = Integer(min_value=1)
+    expiresAt = s.DateTimeField()
+
+
 class WorkflowCompleted(ExecutionIdentity, Success):
     outcome = s.ChoiceField(choices=["completed"])
 

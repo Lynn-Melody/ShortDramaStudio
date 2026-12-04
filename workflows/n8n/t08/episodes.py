@@ -20,10 +20,15 @@ SHOT = record(
     sound=items(record(cueId=IDENTIFIER, description=TEXT)),
 )
 BREAKDOWN = record(shots=items(SHOT, 1), assets=items(ASSET))
+SHOT_V2 = {**SHOT, "required": [*SHOT["required"], "transition"], "properties": {
+    **SHOT["properties"], "transition": {"enum": ["cut", "continue"]},
+    "sourceOutMs": {"type": "integer", "minimum": 1, "maximum": 86_400_000},
+}, "if": {"properties": {"transition": {"const": "cut"}}}, "then": {"not": {"required": ["sourceOutMs"]}}}
+BREAKDOWN_V2 = record(shots=items(SHOT_V2, 1), assets=items(ASSET))
 ROLE_VERSIONS = {
     "screenwriter": {"episode-script-draft-v1": SCRIPT, "episode-script-revision-v1": SCRIPT_REVISION},
     "script_reviewer": {"episode-script-review-v1": REVIEW},
-    "director": {"episode-breakdown-v1": BREAKDOWN},
+    "director": {"episode-breakdown-v1": BREAKDOWN, "episode-breakdown-v2": BREAKDOWN_V2},
 }
 
 
@@ -45,18 +50,20 @@ def episode_breakdown(agent_ids=None):
     graph = Graph("episode_breakdown", "T08 分集剧本结构化")
     entry = graph.dispatch(agent_ids or {"director": ""})
     result = graph.agent(
-        entry, name="导演分镜", role="director", version="episode-breakdown-v1",
+        entry, name="导演分镜", role="director", version="episode-breakdown-v2",
         key="episode-breakdown.plan", agent="director", x=880, y=0,
         prompt=prompt("将平台固定的分集剧本按顺序拆成 shots。沿用已有素材的 assetKey，"
                       "只在 assets 声明本集新增素材。sceneId 必须指向场景素材。"
                       "填写 estimatedDurationMs、assetKeys、dialogue 和 sound。"
-                      "同镜的 lineId 与 cueId 在各自列表中唯一。"),
+                      "同镜的 lineId 与 cueId 在各自列表中唯一。"
+                      "第一镜和普通切镜填 transition=cut。仅当同一条连续镜头拆段、需要从上一段实际画面接拍时填 continue。"
+                      "同场景也默认 cut。sourceOutMs 只能由明确的剪辑出点指定；常规续拍省略它。"),
     )
     validated = graph.code("核对分镜的素材引用", f"""
 const input = {first('Accept')}.input;
 const breakdown = {data(result)};
 const assets = new Map(input.assets.map(asset => [asset.assetKey, asset.kind]));
-let valid = true;
+let valid = breakdown.shots[0].transition === 'cut';
 for (const asset of breakdown.assets) {{
   if (assets.has(asset.assetKey)) valid = false;
   assets.set(asset.assetKey, asset.kind);

@@ -156,7 +156,7 @@ class ShotBatch(ProductionTask):
             return self.finish({"shots": []}, reason="No shots in batch")
         if self.cur_step == 0:
             children = [
-                self.child(str(n), self.leaf_task, self.shot_input(n, shot))
+                self.shot_child(n, shot)
                 for n, shot in enumerate(self.input["shots"], 1)
             ]
             return self.wait_for_children(children, [child.key for child in children], next_step=1)
@@ -166,6 +166,9 @@ class ShotBatch(ProductionTask):
 
     def shot_scope(self, number):
         return {"episodeNumber": self.input["episodeNumber"], "shotNumber": number}
+
+    def shot_child(self, number, shot):
+        return self.child(str(number), self.leaf_task, self.shot_input(number, shot))
 
 
 class AllShotImages(ShotBatch):
@@ -191,6 +194,16 @@ class MakeShot(ProductionTask):
     def on_processing(self):
         shot = self.input["shot"]
         scope = {key: self.input[key] for key in ("episodeNumber", "shotNumber")}
+        continuation = {}
+        if shot.get("transition") == "continue":
+            previous, = self.dependency_outputs.values()
+            minimum_out = max((line["endMs"] for line in previous["dialogue"]), default=0)
+            out = shot.get("sourceOutMs", previous["durationMs"])
+            if not minimum_out <= out <= previous["durationMs"]:
+                return self.fail("invalid_continuation_out", "The previous shot cut must preserve its dialogue and stay within its video.")
+            continuation = {"continuation": {
+                "source": previous["video"], "durationMs": previous["durationMs"], "outMs": out,
+            }}
         if self.cur_step == 0:
             return self.wait_for_stage("dialogue", leaves.ShotDialogue, {**scope, "dialogue": shot["dialogue"]})
 
@@ -202,8 +215,9 @@ class MakeShot(ProductionTask):
             return self.wait_for_children(
                 [
                     self.child("video", leaves.ShotVideo, {
-                        **scope, "sceneId": shot["sceneId"], "description": shot["description"],
-                        "firstFrame": self.input["firstFrame"], "lastFrame": self.input["lastFrame"],
+                        **scope, **continuation, "sceneId": shot["sceneId"], "description": shot["description"],
+                        "firstFrame": None if continuation else self.input["firstFrame"],
+                        "lastFrame": self.input["lastFrame"],
                         "lipSync": [line for line in dialogue if line["delivery"] == "lip_sync"],
                         "targetDurationMs": duration,
                     }, depends_on=("dialogue",)),
@@ -224,12 +238,16 @@ class AllShots(ShotBatch):
     task_type = "all_shots"
     leaf_task = MakeShot
 
+    def shot_child(self, number, shot):
+        depends_on = (str(number - 1),) if shot.get("transition") == "continue" else ()
+        return self.child(str(number), self.leaf_task, self.shot_input(number, shot), depends_on=depends_on)
+
     def shot_input(self, number, shot):
         shots = self.input["shots"]
         images = self.input["images"]
-        same_scene = number < len(shots) and shot["sceneId"] == shots[number]["sceneId"]
+        legacy_tail = "transition" not in shot and number < len(shots) and shot["sceneId"] == shots[number]["sceneId"]
         return {
             **self.shot_scope(number), "shot": shot,
             "firstFrame": images[number - 1]["image"],
-            "lastFrame": images[number]["image"] if same_scene else None,
+            "lastFrame": images[number]["image"] if legacy_tail else None,
         }

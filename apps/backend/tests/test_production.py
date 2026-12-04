@@ -6,8 +6,10 @@ import pytest
 from django.contrib.auth.models import Group
 from django.db import connection
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from contracts import production_v1 as v1
+from media.models import AssetItem, AssetVersion, ExecutionUpload
 from production.models import Episode, Project, Shot
 from production.services import create_project
 from scheduler.models import Dispatch, DispatchKind, Execution, ExecutionState, Schedule, Task, TaskState
@@ -77,6 +79,9 @@ def fake_result(task_type, inp):
     elif task_type == "shot_video":
         data = {"selectedSlot": "main", "durationMs": inp["targetDurationMs"]}
         outputs = [descriptor("main", shot_key("video"), "video")]
+        if continuation := inp.get("continuation"):
+            data["handoff"] = {"frameMs": continuation["outMs"] - 1, "outMs": continuation["outMs"]}
+            outputs.append(descriptor("handoff", shot_key("handoff"), "image"))
     elif task_type == "shot_sound":
         data = {"takes": [{"cueId": cue["cueId"], "slot": cue["cueId"]} for cue in inp["sound"]]}
         outputs = [
@@ -125,14 +130,13 @@ class Pipeline:
         self.pending[request.execution_id] = (request, acceptance.payload)
         self.calls.append((request, acceptance.payload))
 
-    def idle(self):
+    def idle(self, *, blocked=()):
         for _ in range(150):
             if not self.worker.tick():
                 break
         else:
             pytest.fail("Worker did not reach idle")
-        blocked = list(Task.objects.exclude(blocked_reason="").values_list("task_type", "blocked_reason"))
-        assert not blocked
+        assert list(Task.objects.exclude(blocked_reason="").values_list("task_type", "blocked_reason")) == list(blocked)
 
     def requests(self, task_type):
         return [(req, inp) for req, inp in self.pending.values() if req.task_type == task_type]
@@ -337,6 +341,108 @@ def test_two_episodes_from_paused_idea_to_delivery(monkeypatch):
     assert not p.pending
     assert create_project(IDEA, project_id=project.pk) == (project, root)
     assert Schedule.objects.get(pk=project.pk).enabled
+
+
+def test_continuation_waits_for_previous_shot_and_preserves_the_handoff(settings, monkeypatch):
+    original = fake_result
+
+    def three_shots(task_type, inputs):
+        result = original(task_type, inputs)
+        if task_type == "episode_breakdown":
+            first, second = result.output["data"]["shots"]
+            first["transition"] = second["transition"] = "cut"
+            second["dialogue"] = [LINE, VOICEOVER]
+            result.output["data"]["shots"].append({**second, "transition": "continue", "sourceOutMs": 3150})
+        return result
+
+    monkeypatch.setattr(__name__ + ".fake_result", three_shots)
+    p = Pipeline()
+    project, _ = create_project(IDEA)
+    p.scheduler.set_enabled(project.pk, True)
+    p.idle()
+    for task_type, count in (
+        ("series_plan", 1), ("character_asset", 1), ("scene_asset", 2), ("episode_script", 1),
+        ("episode_breakdown", 1), ("prop_asset", 1), ("shot_image", 3),
+    ):
+        p.finish_type(task_type, count)
+
+    shot_three = Task.objects.get(task_type="make_shot", input__shotNumber=3)
+    shot_two = Task.objects.get(task_type="make_shot", input__shotNumber=2)
+    assert list(shot_three.dependencies.values_list("prerequisite_id", flat=True)) == [shot_two.pk]
+    assert {inp["shotNumber"] for _, inp in p.requests("shot_dialogue")} == {1, 2}
+    assert shot_three.current_execution_id is None
+    p.finish_type("shot_dialogue", 2)
+    requests = {inp["shotNumber"]: (req, inp) for req, inp in p.requests("shot_video")}
+    assert set(requests) == {1, 2}
+    assert all(inp["firstFrame"] and inp["lastFrame"] is None for _, inp in requests.values())
+
+    failed, _ = requests[2]
+    assert p.scheduler.submit_workflow_result(failed.execution_id, Failed("bad_media", "Generation failed")) == "applied"
+    p.pending.pop(failed.execution_id)
+    p.idle(blocked=(("shot_video", "bad_media"),))
+    shot_three.refresh_from_db()
+    assert shot_three.current_execution_id is None
+
+    p.scheduler.retry(project.pk, failed.task_id)
+    p.idle()
+    second, second_input = next((req, inp) for req, inp in p.requests("shot_video") if inp["shotNumber"] == 2)
+    assert second.execution_id != failed.execution_id
+    p.complete(second, second_input)
+    p.idle()
+    assert not p.requests("shot_dialogue")
+
+    source_key = v1.production_asset_key(1, "video", shot_number=2)
+    source_asset = AssetItem.objects.create(
+        project=project, asset_key=source_key, kind="video", title="Second shot",
+        episode=project.episodes.get(number=1), shot=Shot.objects.get(episode__project=project, number=2),
+    )
+    upload = ExecutionUpload.objects.create(
+        execution_id=second.execution_id, slot="main", bucket="private-fixture", object_key="source.mp4",
+        content_type="video/mp4", size_bytes=321,
+    )
+    source = AssetVersion.objects.create(
+        id=version_id(second.execution_id, "main"), asset=source_asset, upload=upload, title="Selected take", etag="fixture",
+    )
+    settings.WORKFLOW_SERVICE_TOKEN = "continuation-test"
+
+    def sign_source(selected, *, deadline_at):
+        assert selected == upload
+        return "http://minio:9000/private-fixture/source.mp4", deadline_at
+
+    monkeypatch.setattr("studio.workflow_views.sign_preview", sign_source)
+    p.finish_type("shot_sound", 2)
+    [(third_dialogue, dialogue_input)] = p.requests("shot_dialogue")
+    assert dialogue_input["shotNumber"] == 3
+    p.complete(third_dialogue, dialogue_input)
+    p.idle()
+    third, third_input = next((req, inp) for req, inp in p.requests("shot_video") if inp["shotNumber"] == 3)
+    assert third_input["firstFrame"] is None
+    assert third_input["continuation"] == {
+        "source": {"assetKey": source_key, "kind": "video", "versionId": str(source.pk)},
+        "durationMs": 3250, "outMs": 3150,
+    }
+    client = APIClient(HTTP_AUTHORIZATION="Bearer continuation-test")
+
+    def read_source(request):
+        return client.post(f"/internal/v1/executions/{request.execution_id}/continuation-source", {
+            "projectId": str(project.pk), "taskId": str(request.task_id),
+            "executionId": str(request.execution_id), "schemaVersion": v1.VERSION,
+        }, format="json")
+
+    assert read_source(requests[1][0]).status_code == 404
+    assert read_source(third).json()["versionId"] == str(source.pk)
+    p.complete(third, third_input)
+    assert read_source(third).status_code == 409
+    p.complete(*requests[1])
+    p.finish_type("shot_sound", 1)
+
+    [(_, edit)] = p.requests("episode_edit")
+    handoff = edit["shots"][2]["handoff"]
+    assert handoff == {
+        "source": edit["shots"][1]["video"], "frameMs": 3149, "outMs": 3150,
+        "frame": {"assetKey": v1.production_asset_key(1, "handoff", shot_number=3), "kind": "image",
+                  "versionId": version_id(third.execution_id, "handoff")},
+    }
 
 
 def test_invalid_result_blocks_before_recording_and_can_retry():

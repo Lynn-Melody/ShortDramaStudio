@@ -20,6 +20,7 @@ API 环境设置 `STUDIO_WORKFLOW_SERVICE_TOKEN`，n8n 的出站 HTTP 节点使�
 | --- | --- |
 | POST `/accept` | 原子领取并返回一次固定输入。其他状态为 `already_accepted`、`already_processed`、`expired`、`not_ready` |
 | GET `/status` | 每次发起付费或耗时步骤前检查 `active`。仅当前、已接收且在截止时间内的执行返回 `true` |
+| POST `/continuation-source` | 续拍视频工具读取固定源素材。以工作流身份提交执行身份，平台只为当前已接收的续拍执行签发上一镜采用视频版本的限时 GET 地址 |
 | POST `/uploads` | 为当前执行的输出槽位申请私有对象上传授权，返回 `uploadId`、签名 PUT 地址和所需请求头 |
 | POST `/result` | `outcome: completed` 携带 `data` 和 `outputs`，`outcome: failed` 携带 `errorCode` 与 `message`。返回 `applied`、`already_processed`、`expired` 或 `not_accepted` |
 | PUT `/provider-jobs/{stepKey}` | 取得供应商作业 ID 后立即登记。同一步骤重传相同供应商和 ID 返回 204，冲突返回 409。支持当前超时执行补报 |

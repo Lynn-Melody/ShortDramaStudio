@@ -61,6 +61,10 @@ Worker 的 `STUDIO_IMAGE_MEDIA_URL` 与 `STUDIO_IMAGE_MEDIA_TOKEN` 指向图片�
 
 生产任务按 `selectedSlot` 采用素材、分镜图或视频候选。选定素材续传到后续分集和分镜图，采用的分镜图用于首尾帧，逐句配音引用用于视频和合成，采用的视频及音效引用用于合成。引用都包含确切的 `versionId`。合成交付固定为 `video`、`subtitles`、`timeline`。全剧规划、剧本和结构化镜头使用已完成任务的结构化输出快照，作为后续任务的固定输入。
 
+### 分镜续拍
+
+`episode-breakdown-v2` 在每镜交付 `transition`。普通镜使用 `cut`，续拍使用 `continue` 并在生成任务创建时依赖同一集的上一镜。旧快照没有该字段时沿用旧规则。续拍输入的 `firstFrame` 为 `null`，`continuation` 固定上一镜采用视频及排他出点。工作流凭据只可为当前已接收的续拍请求该版本的限时读授权。视频输出同时登记 `handoff` 图像，合成固定输入保留同一个出点和素材引用。工具请求和部署顺序见 [T08 媒体接入](../workflows/n8n/README.md#媒体工具与私有上传)。
+
 ## 项目与工作台（T05）
 
 `production.services.create_project(idea, *, project_id=None, definition_version=None)` 返回 `(project, root_task)`。项目主键是调度 UUID。创建时根任务类型为 `short_drama`，调度暂停，根任务等待。未指定版本时按部署配置为新项目选择版本，重放同一 UUID 时沿用原版本与 Agent 绑定。开始和暂停均通过 `set_enabled(project.pk, enabled)`。

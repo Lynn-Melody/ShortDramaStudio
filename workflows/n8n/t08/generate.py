@@ -44,6 +44,10 @@ def fixed_models(case):
     breakdown["shots"].append({
         **breakdown["shots"][0], "description": "Mei looks down at the ticket.", "dialogue": [], "sound": [],
     })
+    for shot in breakdown["shots"]:
+        shot["transition"] = "cut"
+    if case == "full":
+        breakdown["shots"][1]["transition"] = "continue"
     brief = {"instructions": "Use the fixed local media fixture for this step."}
     answers = {
         "writer": draft, "reviewer": approved, "artDirector": art, "episodeWriter": {

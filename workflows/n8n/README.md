@@ -92,16 +92,19 @@ python workflows/n8n/t08/verify_fixed.py --configure-all .cache/t08/imports
 python workflows/n8n/t08/verify_fixed.py --full
 ```
 
-两个分集各有两个镜头，其中一个有对白和音效，另一个没有。验证程序等待项目完成，并经工作台公开 API 检查每集两镜且已交付。联调工具产生可读的 PNG、静音 WAV、纯色 MP4、VTT 和样例 JSON 时间轴，校验目标是私有上传、素材采用及任务推进。成片画面生成、配音和 T09 渲染需要生产工具。为真实模型生成岗位注册文件时使用 `python workflows/n8n/t08/generate.py --roles-env .cache/t08/roles.env`，再按 [Agent 服务接入](../../docs/agent-service-api.md#模型和岗位配置)提供生产模型配置。
+两个分集各有两个镜头，第二镜续拍第一镜。第一镜有对白和音效，第二镜没有。验证程序等待项目完成，并经工作台公开 API 检查每集两镜且已交付。联调工具产出可读的 PNG、静音 WAV、样例 MP4、VTT 和 JSON 时间轴，覆盖私有上传、采用版本、实际抽帧和任务推进。真实成片、配音和 T09 渲染由生产工具接入。为真实模型生成岗位注册文件时使用 `python workflows/n8n/t08/generate.py --roles-env .cache/t08/roles.env`，再按 [Agent 服务接入](../../docs/agent-service-api.md#模型和岗位配置)提供生产模型配置。
 
 ### 媒体工具与私有上传
 
 `Generate media` 将当前执行身份、可信截止时间、固定输入和 Agent 方案发给配置的媒体工具 `POST /generate`，`Idempotency-Key` 使用执行 ID。工具必须为同一键与输入保留同一作业和产物，返回 `{jobId, files:[{slot, contentType, sizeBytes, durationMs?}]}`。时长取实际产物。处理完成后报告作业 ID；工作流用平台接口登记该 ID，再按固定输入验证产物和申请上传。
 
 - 关键素材、分镜图和分镜视频使用 `main`；对白、音效分别按输入顺序使用 `line-1`、`sound-1` 及后续编号。分集交付使用 `video`、`subtitles`、`timeline`。
+- 续拍视频请求的 `continuation` 固定源视频版本和排他剪辑出点 `outMs`，`sourceRead` 是平台签发的短期读取授权。工具应在出点前解码最后一帧，用该图实际生成后镜，额外返回 `handoff` PNG 槽位和 `{frameMs, outMs}`。同一执行刷新的签名 URL 不改变作业的幂等输入。剪辑时间轴按后镜的 `handoff.outMs` 裁切上一镜，并据此累计后镜和字幕的时间偏移。
 - `POST /upload` 接收 `{jobId, grants}`，每项授权包含槽位、平台签名地址和写入所需请求头。工具按 [素材接入约定](../../docs/media-integration.md#上传私有对象)写入同一份字节。成功后工作流才提交包含 `uploadId` 的生产回传。
 - 工具调用状态不明时，工作流保留当前执行，由核查方在确认 n8n 停止后按执行 ID 查询工具作业，并结合平台和 Agent 记录完成核查。联调工具的作业目录以执行 ID 命名，可用于核对该次生成的清单。
-- 生产工具需获得输入中固定素材版本的受限读取权限，然后接入对应图像、音频、视频供应商。现有执行级输入读授权由 Agent 服务使用。T08 样例通过版本引用验证交接，T09 的真实时间轴格式和渲染调用待接入。
+- 平台目前给续拍媒体工具签发固定源视频的读授权。其他生产工具仍需接入各自所需的固定素材读取、媒体供应商与 T09 真实时间轴渲染。
+
+续拍部署时，先更新平台、媒体工具和 Agent 岗位注册。待旧工作流执行收尾，再发布分镜视频工作流和剪辑工具，最后发布使用 `episode-breakdown-v2` 的结构化工作流。已固定的旧分镜快照能继续按原规则执行。
 
 ### 本地检查
 
