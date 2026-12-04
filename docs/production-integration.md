@@ -51,9 +51,11 @@ Agent 服务继续使用 T08 岗位注册文件。运行 ID、步骤和结果存
 
 ## 素材与交付登记（T04）
 
-### 平台原生全局素材制作
+### 平台原生关键素材制作
 
-配置原生全剧规划后，在 API 为新项目配置 `STUDIO_GLOBAL_IMAGE_REVIEWER`，值为一个已启用的图片审核 Agent UUID。项目创建时固定绑定。全局素材采用平台派发，其他素材任务沿用其原工作流。Agent 注册 `image_reviewer/global-image-review-v1` 岗位和支持 `["text", "image"]` 的模型。`python workflows/n8n/t08/generate.py --roles-env <path>` 可以导出岗位契约。
+配置原生全剧规划后，在 API 为新项目配置 `STUDIO_GLOBAL_IMAGE_REVIEWER`，值为一个已启用的图片审核 Agent UUID。项目创建时固定全局和分集关键素材的派发选择与 Agent 绑定，两处共用同一 Agent 和图片工具。此前只启用全局原生素材的项目保留原分集路线，同一项目 UUID 的创建重放沿用快照中的绑定。Agent 注册 `image_reviewer/global-image-review-v1` 岗位和支持 `["text", "image"]` 的模型。`python workflows/n8n/t08/generate.py --roles-env <path>` 可以导出岗位契约。
+
+分集生成请求和候选审核输入均携带 `episodeNumber`，采用版本归属本集。导演用 `episode-breakdown-v2` 在新增场景中可选填写 `reverseViewPrompt`。本集只为新增素材键创建制作任务，复用的素材固定到已采用的 `versionId`。新增清单为空时，分集素材批次直接完成。
 
 Worker 的 `STUDIO_IMAGE_MEDIA_URL` 与 `STUDIO_IMAGE_MEDIA_TOKEN` 指向图片工具。复用 `POST /generate` 和 `POST /upload` 的媒体清单及签名上传接口。原生请求在 `plan` 中附带 `viewStep`、`view`、`instructions` 和 `references`。工具按 `Idempotency-Key` 复用同一步的作业和文件。键由执行 UUID 与 `viewStep` 生成，与请求所属的 `executionId` 分开。参考图用 `{view, contentType, base64}` 传入，工具返回一个 `main` 图像槽位。Worker 校验实际文件，组装多视图后将同一候选交给审核和采用事务。
 

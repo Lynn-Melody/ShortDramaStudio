@@ -6,6 +6,12 @@ from series_plan import ASSET_KEY, REVIEW, REVISION_PROMPT, TEXT, TITLE, data, i
 IDENTIFIER = {"type": "string", "maxLength": 100, "pattern": r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"}
 ASSET = record(assetKey=ASSET_KEY, kind={"enum": ["character", "scene", "prop"]},
                title=TITLE, description=TEXT)
+ASSET_V2 = {
+    **ASSET,
+    "properties": {**ASSET["properties"], "reverseViewPrompt": TEXT},
+    "if": {"properties": {"kind": {"const": "scene"}}},
+    "else": {"not": {"required": ["reverseViewPrompt"]}},
+}
 SCRIPT = record(script=TEXT)
 SCRIPT_WITH_HANDOFF = record(script=TEXT, nextEpisodeHandoff={"type": "string", "maxLength": 2000})
 RETAIN_SCRIPT = record(action={"const": "retain"}, rationale=TEXT)
@@ -30,7 +36,7 @@ SHOT_V2 = {**SHOT, "required": [*SHOT["required"], "transition"], "properties": 
     **SHOT["properties"], "transition": {"enum": ["cut", "continue"]},
     "sourceOutMs": {"type": "integer", "minimum": 1, "maximum": 86_400_000},
 }, "if": {"properties": {"transition": {"const": "cut"}}}, "then": {"not": {"required": ["sourceOutMs"]}}}
-BREAKDOWN_V2 = record(shots=items(SHOT_V2, 1), assets=items(ASSET))
+BREAKDOWN_V2 = record(shots=items(SHOT_V2, 1), assets=items(ASSET_V2))
 ROLE_VERSIONS = {
     "screenwriter": {
         "episode-script-draft-v1": SCRIPT,
@@ -72,6 +78,8 @@ def episode_breakdown(agent_ids=None):
         key="episode-breakdown.plan", agent="director", x=880, y=0,
         prompt=prompt("将平台固定的分集剧本按顺序拆成 shots。沿用已有素材的 assetKey，"
                       "只在 assets 声明本集新增素材。sceneId 必须指向场景素材。"
+                      "人物出现需要单独保留的新造型时，为该造型分配新 assetKey。"
+                      "若新增场景的剧情必用区域在全貌中被遮挡，可用 reverseViewPrompt 写明需要补拍的方向与区域。"
                       "填写 estimatedDurationMs、assetKeys、dialogue 和 sound。"
                       "同镜的 lineId 与 cueId 在各自列表中唯一。"
                       "第一镜和普通切镜填 transition=cut。仅当同一条连续镜头拆段、需要从上一段实际画面接拍时填 continue。"

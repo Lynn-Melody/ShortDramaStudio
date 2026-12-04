@@ -17,5 +17,7 @@ def episode_breakdown_step(results):
         "每镜填写 sceneId、assetKeys、dialogue、sound 和 transition。"
         "第一镜和普通切镜填 cut，只有从上一段实际画面接拍时填 continue。"
         "需要从上一镜较早剪辑点接拍时填写 sourceOutMs，保留上一镜的对白。"
-        "沿用已有素材的 assetKey，在 assets 中只列本集必须新增的素材。",
+        "沿用已有素材的 assetKey，在 assets 中只列本集必须新增的素材。"
+        "人物出现需要单独保留的新造型时，为该造型分配新 assetKey。"
+        "若新增场景的剧情必用区域在全貌中被遮挡，可用 reverseViewPrompt 写明需要补拍的方向与区域。",
     )

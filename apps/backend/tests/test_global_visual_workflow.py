@@ -60,10 +60,12 @@ class Runtime:
         self.api = APIClient()
         self.api.credentials(HTTP_AUTHORIZATION="Bearer test-agent-platform")
         self.generation_calls = []
+        self.generation_inputs = []
         self.fail_first_generation = True
         self.pending_first_generation = False
         self.programmed_reviews = []
         self.audits = []
+        self.review_inputs = []
         self.runs = {}
         self.scheduler = configured_scheduler()
         monkeypatch.setattr("production.global_visual_workflow.storage_client", lambda: self.storage)
@@ -86,6 +88,7 @@ class Runtime:
         if url.endswith("/generate"):
             plan = json["plan"]
             self.generation_calls.append((plan["viewStep"], headers["Idempotency-Key"]))
+            self.generation_inputs.append(json["input"])
             for reference in plan["references"]:
                 with Image.open(BytesIO(b64decode(reference["base64"]))) as image:
                     assert image.size == (24, 32)
@@ -115,6 +118,7 @@ class Runtime:
         assert response.status_code == 200 and response.json()["active"]
         fixed_input = response.json()["fixedInput"]
         assert fixed_input["visualGuide"] == "warm interiors"
+        self.review_inputs.append((json["agentId"], fixed_input))
         candidate = fixed_input["candidateUploadId"]
         grant = self.api.post(path + "/agent-input-reads", {**identity, "uploadId": candidate}, format="json")
         assert grant.status_code == 200
@@ -225,3 +229,4 @@ def test_opt_in_review_binding_is_frozen_for_new_projects(settings):
     settings.GLOBAL_IMAGE_REVIEWER = str(uuid4())
     assert create_project("A new short drama", project_id=project.pk)[1] == root
     assert root.definition_version == "2" and root.input["imageReviewer"] == reviewer
+    assert root.input["episodeAssetReviewer"] == reviewer

@@ -130,7 +130,7 @@ def _generate(request, execution, inputs, checkpoint, view, instruction):
         "projectId": str(request.schedule_id), "taskId": str(request.task_id),
         "executionId": str(request.execution_id), "deadlineAt": request.deadline_at.isoformat(),
         "taskType": f"{inputs['asset']['kind']}_asset", "schemaVersion": request.definition_version,
-        "input": {"asset": inputs["asset"], "visualGuide": inputs["visualGuide"]},
+        "input": {key: inputs[key] for key in ("episodeNumber", "asset", "visualGuide") if key in inputs},
         "plan": {"viewStep": step, "view": view, "instructions": instruction, "references": refs},
     }, key=str(uuid5(request.execution_id, step)))
     files = result.get("files")

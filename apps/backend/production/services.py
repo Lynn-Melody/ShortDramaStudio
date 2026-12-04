@@ -40,6 +40,9 @@ def create_project(idea, *, project_id=None, definition_version=None, scheduler=
         reviewer = existing.input.get("imageReviewer") if existing is not None else settings.GLOBAL_IMAGE_REVIEWER
         if reviewer:
             inputs["imageReviewer"] = reviewer
+            episode_reviewer = existing.input.get("episodeAssetReviewer") if existing is not None else reviewer
+            if episode_reviewer:
+                inputs["episodeAssetReviewer"] = episode_reviewer
     script_agents = existing.input.get("episodeScriptAgents") if existing is not None else settings.EPISODE_SCRIPT_AGENTS
     if script_agents:
         inputs["episodeScriptAgents"] = script_agents

@@ -5,7 +5,7 @@ from . import leaves
 
 
 DIALOGUE_TAIL_MS = 250
-EPISODE_CONFIGURATION = ("episodeScriptAgents", "episodeBreakdown")
+EPISODE_CONFIGURATION = ("episodeScriptAgents", "episodeBreakdown", "episodeAssetReviewer")
 
 
 class ProductionTask(BaseTask):
@@ -143,9 +143,12 @@ class MakeEpisode(ProductionTask):
             return self.wait_for_stage("breakdown", leaves.EpisodeBreakdown, breakdown_input)
         breakdown = self.child_output("breakdown")
         if self.cur_step == 2:
-            return self.wait_for_stage("assets", EpisodeAssets, {
+            asset_input = {
                 **scope, "assets": breakdown["assets"], "visualGuide": guide,
-            })
+            }
+            if reviewer := self.input.get("episodeAssetReviewer"):
+                asset_input["imageReviewer"] = reviewer
+            return self.wait_for_stage("assets", EpisodeAssets, asset_input)
         versions = {**self.input["versions"], **self.child_output("assets")["versions"]}
         if self.cur_step == 3:
             return self.wait_for_stage("images", AllShotImages, {
