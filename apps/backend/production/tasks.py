@@ -5,6 +5,7 @@ from . import leaves
 
 
 DIALOGUE_TAIL_MS = 250
+EPISODE_CONFIGURATION = ("episodeScriptAgents", "episodeBreakdown")
 
 
 class ProductionTask(BaseTask):
@@ -28,7 +29,7 @@ class ShortDrama(ProductionTask):
 
     def on_processing(self):
         if self.cur_step == 0:
-            plan_input = {key: value for key, value in self.input.items() if key != "episodeScriptAgents"}
+            plan_input = {key: value for key, value in self.input.items() if key not in EPISODE_CONFIGURATION}
             return self.wait_for_stage("plan", self.plan_task, plan_input)
         plan = self.child_output("plan")
         if self.cur_step == 1:
@@ -40,8 +41,7 @@ class ShortDrama(ProductionTask):
             inputs = {
                 "plan": plan, "versions": self.child_output("global_assets")["versions"],
             }
-            if bindings := self.input.get("episodeScriptAgents"):
-                inputs["episodeScriptAgents"] = bindings
+            inputs.update({key: self.input[key] for key in EPISODE_CONFIGURATION if key in self.input})
             return self.wait_for_stage("episodes", AllEpisodes, inputs)
         return self.finish({"title": plan["title"], "episodes": self.child_output("episodes")["episodes"]})
 
@@ -106,8 +106,7 @@ class AllEpisodes(ProductionTask):
         }
         if handoff:
             episode_input["previousEpisodeHandoff"] = handoff
-        if bindings := self.input.get("episodeScriptAgents"):
-            episode_input["episodeScriptAgents"] = bindings
+        episode_input.update({key: self.input[key] for key in EPISODE_CONFIGURATION if key in self.input})
         return self.wait_for_stage(str(index + 1), MakeEpisode, episode_input)
 
 
@@ -134,10 +133,14 @@ class MakeEpisode(ProductionTask):
                 script_input["episodeScriptAgents"] = bindings
             return self.wait_for_stage("script", leaves.EpisodeScript, script_input)
         if self.cur_step == 1:
-            return self.wait_for_stage("breakdown", leaves.EpisodeBreakdown, {
+            breakdown_input = {
                 **scope, "script": self.child_output("script")["script"], "visualGuide": guide,
                 "assets": self.input["assets"],
-            })
+            }
+            if config := self.input.get("episodeBreakdown"):
+                breakdown_input["episodeBreakdownAgents"] = config["agents"]
+                breakdown_input["maxShotDurationMs"] = config["maxShotDurationMs"]
+            return self.wait_for_stage("breakdown", leaves.EpisodeBreakdown, breakdown_input)
         breakdown = self.child_output("breakdown")
         if self.cur_step == 2:
             return self.wait_for_stage("assets", EpisodeAssets, {

@@ -68,6 +68,8 @@ python workflows/n8n/t08/verify_fixed.py --smoke completed --webhook http://127.
 
 已绑定分集编审 Agent 的新项目也可由平台原生执行分集剧本。岗位注册文件由两条路径共用。配置见[平台原生分集剧本](../../docs/production-integration.md#平台原生分集剧本)。
 
+已绑定导演 Agent 的新项目可由平台原生执行结构化，同样使用 `episode-breakdown-v2`。配置见[平台原生分集剧本结构化](../../docs/production-integration.md#平台原生分集剧本结构化)。
+
 1. 使用上节的工作流和 Agent 凭据。为媒体工具另建 Header Auth 凭据 `T08 media tool`，头名为 `Authorization`，值为 `Bearer <T08_MEDIA_TOKEN>`。给本地媒体工具使用单独的随机测试值。
 2. 生成两集四镜固定模型注册文件，设置八条 Webhook 映射，再启动 Compose。示例以 `studio-t08` 为 Compose 项目名；使用别的名称时同步修改媒体容器所加入的网络。
 

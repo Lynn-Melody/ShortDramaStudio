@@ -1,7 +1,9 @@
 from datetime import timedelta
 
+from rest_framework.exceptions import ValidationError
+
 from contracts import production_v1 as v1
-from scheduler.tasks import BaseTask, Failed, RetryPolicy
+from scheduler.tasks import BaseTask, Completed, Failed, RetryPolicy
 
 from .completion import record_workflow_completion
 
@@ -31,21 +33,32 @@ class SeriesPlan(WorkflowLeaf):
     task_type = "series_plan"
 
 
-class EpisodeScript(WorkflowLeaf):
-    task_type = "episode_script"
-
+class ManagedEpisodeLeaf(WorkflowLeaf):
     def workflow_input(self):
-        inputs = {key: value for key, value in self.input.items() if key != "episodeScriptAgents"}
+        inputs = {key: value for key, value in self.input.items() if key != self.binding_field}
         return v1.validate_leaf_input(self.task_type, inputs)
 
     def on_processing(self):
-        if "episodeScriptAgents" in self.input:
+        if self.binding_field in self.input:
             return self.invoke_workflow(self.task_type, self.workflow_input(), managed=True)
         return super().on_processing()
 
 
-class EpisodeBreakdown(WorkflowLeaf):
+class EpisodeScript(ManagedEpisodeLeaf):
+    task_type = "episode_script"
+    binding_field = "episodeScriptAgents"
+
+
+class EpisodeBreakdown(ManagedEpisodeLeaf):
     task_type = "episode_breakdown"
+    binding_field = "episodeBreakdownAgents"
+
+    def on_workflow_result(self, result):
+        outcome = super().on_workflow_result(result)
+        if self.binding_field in self.input and isinstance(outcome, Completed):
+            if any("transition" not in shot for shot in outcome.output["data"]["shots"]):
+                raise ValidationError({"shots": "Each shot in a v2 episode breakdown must specify its transition."})
+        return outcome
 
 
 class VisualAsset(WorkflowLeaf):

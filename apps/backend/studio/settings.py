@@ -4,6 +4,8 @@ from uuid import UUID
 
 from django.core.exceptions import ImproperlyConfigured
 
+from contracts import DEFAULT_SHOT_DURATION_LIMIT_MS
+
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "local-studio-development-only")
 DEBUG = os.getenv("DJANGO_DEBUG", "1") == "1"
 ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,api").split(",")
@@ -150,6 +152,16 @@ def _agent_bindings(setting, roles):
 
 SERIES_PLAN_AGENTS = _agent_bindings("STUDIO_SERIES_PLAN_AGENTS", ("writer", "reviewer", "artDirector"))
 EPISODE_SCRIPT_AGENTS = _agent_bindings("STUDIO_EPISODE_SCRIPT_AGENTS", ("writer", "reviewer"))
+EPISODE_BREAKDOWN_AGENTS = _agent_bindings("STUDIO_EPISODE_BREAKDOWN_AGENTS", ("director",))
+
+try:
+    EPISODE_MAX_SHOT_DURATION_MS = int(os.getenv("STUDIO_EPISODE_MAX_SHOT_DURATION_MS") or DEFAULT_SHOT_DURATION_LIMIT_MS)
+    if not 1 <= EPISODE_MAX_SHOT_DURATION_MS <= DEFAULT_SHOT_DURATION_LIMIT_MS:
+        raise ValueError
+except ValueError as exc:
+    raise ImproperlyConfigured(
+        f"STUDIO_EPISODE_MAX_SHOT_DURATION_MS must be an integer from 1 to {DEFAULT_SHOT_DURATION_LIMIT_MS}",
+    ) from exc
 
 try:
     GLOBAL_IMAGE_REVIEWER = str(UUID(reviewer)) if (reviewer := os.getenv("STUDIO_GLOBAL_IMAGE_REVIEWER")) else ""

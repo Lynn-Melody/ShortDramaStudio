@@ -3,6 +3,8 @@
 from rest_framework import serializers as s
 from rest_framework.exceptions import ValidationError
 
+from . import DEFAULT_SHOT_DURATION_LIMIT_MS
+
 
 VERSION = "1"
 RETRYABLE_ERROR_CODES = frozenset({"provider_busy"})
@@ -201,6 +203,7 @@ class EpisodeBreakdownInput(EpisodeInput):
     script = Text(trim_whitespace=False)
     visualGuide = Text()
     assets = AssetSpec(many=True)
+    maxShotDurationMs = Integer(min_value=1, max_value=DEFAULT_SHOT_DURATION_LIMIT_MS, required=False)
 
 
 class EpisodeBreakdownData(Object):
@@ -416,7 +419,10 @@ def _validate_breakdown(data, inputs):
         if key in known:
             raise ValidationError({key: "Existing assets must be referenced by key only."})
         known[key] = asset
-    for shot in data["shots"]:
+    max_duration = inputs.get("maxShotDurationMs")
+    for number, shot in enumerate(data["shots"], 1):
+        if max_duration is not None and shot["estimatedDurationMs"] > max_duration:
+            raise ValidationError({"shots": f"Shot {number} exceeds the estimated duration limit of {max_duration} ms."})
         scene = known.get(shot["sceneId"])
         if scene is None or scene["kind"] != "scene":
             raise ValidationError("sceneId must identify a declared scene asset.")

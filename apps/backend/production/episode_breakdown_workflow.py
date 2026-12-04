@@ -1,0 +1,21 @@
+"""Ask the director to break the adopted episode script into shots."""
+
+from scheduler.tasks import Completed
+
+from .series_plan_workflow import AgentStep
+
+
+def episode_breakdown_step(results):
+    if "plan" in results:
+        return Completed({"data": results["plan"]["data"], "outputs": []})
+    return AgentStep(
+        "plan", "director", "director", "episode-breakdown-v2",
+        "根据固定的采用剧本、视觉规范和素材，按演出顺序拆成 shots。"
+        "每镜 description 写清动作从什么画面开始、主要可见动作和结束状态。"
+        "每镜 estimatedDurationMs 不得超过固定输入 maxShotDurationMs。"
+        "预计超限就在原台词的自然停顿或动作落定处拆分，再逐镜估时。"
+        "每镜填写 sceneId、assetKeys、dialogue、sound 和 transition。"
+        "第一镜和普通切镜填 cut，只有从上一段实际画面接拍时填 continue。"
+        "需要从上一镜较早剪辑点接拍时填写 sourceOutMs，保留上一镜的对白。"
+        "沿用已有素材的 assetKey，在 assets 中只列本集必须新增的素材。",
+    )

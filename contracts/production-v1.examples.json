@@ -123,6 +123,7 @@
         "episodeNumber": 1,
         "script": "Mei: Wait for me!",
         "visualGuide": "Cool fluorescent light and fixed camera.",
+        "maxShotDurationMs": 8000,
         "assets": [
           {
             "assetKey": "station",
@@ -143,8 +144,9 @@
           "shots": [
             {
               "sceneId": "station",
-              "description": "Mei reaches the platform as the doors close.",
+              "description": "Mei is at the foot of the platform stairs. She runs up as the doors slide shut and stops at the edge.",
               "estimatedDurationMs": 1200,
+              "transition": "cut",
               "assetKeys": [
                 "mei",
                 "pass"

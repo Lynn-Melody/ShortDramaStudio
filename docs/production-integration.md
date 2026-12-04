@@ -41,6 +41,14 @@ Worker 使用 `STUDIO_AGENT_SERVICE_URL` 和 `STUDIO_AGENT_RUN_TOKEN` 连接 Age
 
 Worker 沿用上述 Agent 服务 URL 和运行令牌。Agent 服务可通过 `python workflows/n8n/t08/generate.py --roles-env <path>` 注册 `episode-script-draft-v2`、`episode-script-review-v2` 和 `episode-script-revision-v2`。平台以既有 v1 Agent HTTP 协议提交这些岗位步骤，持久化步骤结果和运行编号。编剧改稿与审核复审各自续用原会话。仅有可选意见时可说明理由保留初稿。有必改项却保留初稿，或复审仍有待处理意见时，以 `script_review_limit` 阻塞该分集。通过时，正文及同一份稿件的承接要点一起采用。
 
+## 平台原生分集剧本结构化
+
+在 API 设置 `STUDIO_EPISODE_BREAKDOWN_AGENTS`，用 JSON 对象的 `director` 键绑定一个已启用的导演 Agent UUID。此配置可独立于原生全剧规划和分集编审启用。配置为空的项目走既有 `episode_breakdown` n8n 工作流。
+
+用 `STUDIO_EPISODE_MAX_SHOT_DURATION_MS` 设置单镜预计时长上限，默认 8000，支持 1 至 8000 的整数。启用原生结构化后，项目创建时固定导演绑定和生效上限。Worker 用 v1 Agent HTTP 协议派发一次 `episode-breakdown-v2`，导演从固定输入的 `maxShotDurationMs` 读取上限。平台在写入分镜之前按同一值检查每镜的 `estimatedDurationMs`，等于上限可以通过，超限会阻塞任务。旧的固定输入没有上限字段时，仍按原有契约验证。
+
+Agent 服务继续使用 T08 岗位注册文件。运行 ID、步骤和结果存入已有派发检查点。同一项目 UUID 的创建重放继续读取原绑定与上限，Worker 重启时使用固定输入和步骤键恢复原执行。
+
 ## 素材与交付登记（T04）
 
 ### 平台原生全局素材制作

@@ -43,6 +43,14 @@ def create_project(idea, *, project_id=None, definition_version=None, scheduler=
     script_agents = existing.input.get("episodeScriptAgents") if existing is not None else settings.EPISODE_SCRIPT_AGENTS
     if script_agents:
         inputs["episodeScriptAgents"] = script_agents
+    if existing is not None:
+        breakdown = existing.input.get("episodeBreakdown")
+    elif settings.EPISODE_BREAKDOWN_AGENTS:
+        breakdown = {"agents": settings.EPISODE_BREAKDOWN_AGENTS, "maxShotDurationMs": settings.EPISODE_MAX_SHOT_DURATION_MS}
+    else:
+        breakdown = None
+    if breakdown:
+        inputs["episodeBreakdown"] = breakdown
     scheduler = scheduler if scheduler is not None else configured_scheduler()
     root_class = scheduler.registry.resolve(ShortDrama.task_type, definition_version)
     schedule, root = scheduler.create_schedule(root_class, inputs, schedule_id=project_id)

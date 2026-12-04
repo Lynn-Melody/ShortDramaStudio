@@ -7,6 +7,7 @@ from rest_framework.exceptions import ValidationError
 
 from contracts.agent_run_v1 import AgentRun
 from contracts.production_v1 import validated
+from production.episode_breakdown_workflow import episode_breakdown_step
 from production.episode_script_workflow import episode_script_step
 from production.global_visual_workflow import advance_global_visual_asset
 from production.series_plan_workflow import AgentStep, story_step, visual_step
@@ -18,6 +19,7 @@ WORKFLOWS = {
     "series_story": ("series-plan", "agentBindings", story_step),
     "series_visual_plan": ("series-plan", "agentBindings", visual_step),
     "episode_script": ("episode-script", "episodeScriptAgents", episode_script_step),
+    "episode_breakdown": ("episode-breakdown", "episodeBreakdownAgents", episode_breakdown_step),
 }
 AGENT_RUNS_PATH = "/internal/v1/agent-runs"
 

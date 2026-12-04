@@ -161,6 +161,19 @@ class Pipeline:
         self.idle()
         return requests
 
+    def drive_managed_until(self, until):
+        for _ in range(300):
+            if until():
+                return
+            for request, inputs in list(self.pending.values()):
+                self.complete(request, inputs)
+            Dispatch.objects.filter(kind=DispatchKind.MANAGED, delivered_at__isnull=True).update(
+                available_at=timezone.now(),
+            )
+            # A fresh Worker reads each step from the persisted dispatch checkpoint.
+            Worker(self.scheduler, dispatch_workflow=self.accept, advance_workflow=advance_workflow).tick()
+        pytest.fail("Production did not reach the expected state")
+
 
 class EpisodeScriptRuntime:
     first_draft = {"script": "Mei leaves her pass at the station.", "nextEpisodeHandoff": "The attendant holds the pass."}
@@ -225,20 +238,6 @@ class EpisodeScriptRuntime:
             raise httpx.ReadTimeout("Agent accepted the draft before losing the response")
         return httpx.Response(202, json=run)
 
-    @staticmethod
-    def drive(pipeline, until):
-        for _ in range(300):
-            if until():
-                return
-            for request, inputs in list(pipeline.pending.values()):
-                pipeline.complete(request, inputs)
-            Dispatch.objects.filter(kind=DispatchKind.MANAGED, delivered_at__isnull=True).update(
-                available_at=timezone.now(),
-            )
-            # A fresh Worker reads each step from the persisted dispatch checkpoint.
-            Worker(pipeline.scheduler, dispatch_workflow=pipeline.accept, advance_workflow=advance_workflow).tick()
-        pytest.fail("Production did not reach the expected state")
-
 
 def test_native_episode_script_hands_off_only_the_adopted_draft(settings, monkeypatch):
     legacy, legacy_root = create_project(IDEA)
@@ -251,7 +250,7 @@ def test_native_episode_script_hands_off_only_the_adopted_draft(settings, monkey
     assert create_project(IDEA, project_id=project.pk)[1].input == root.input
     pipeline = Pipeline()
     pipeline.scheduler.set_enabled(project.pk, True)
-    agent.drive(pipeline, lambda: Task.objects.get(pk=root.pk).state == TaskState.COMPLETED)
+    pipeline.drive_managed_until(lambda: Task.objects.get(pk=root.pk).state == TaskState.COMPLETED)
     assert "episode_script" not in [request.task_type for request, _ in pipeline.calls]
     assert agent.replayed == ["episode-script.draft"]
     assert list(project.episodes.order_by("number").values_list("script", flat=True)) == [
@@ -271,7 +270,7 @@ def test_native_episode_script_hands_off_only_the_adopted_draft(settings, monkey
     assert all(inputs["previousEpisodeHandoff"] == agent.revised["nextEpisodeHandoff"] for _, inputs, _ in records[4:])
 
     pipeline.scheduler.set_enabled(legacy.pk, True)
-    agent.drive(pipeline, lambda: bool(pipeline.requests("episode_script")))
+    pipeline.drive_managed_until(lambda: bool(pipeline.requests("episode_script")))
     [(request, inputs)] = pipeline.requests("episode_script")
     assert request.schedule_id == legacy.pk and "previousEpisodeHandoff" not in inputs
     assert len(agent.receipts) == 7
@@ -282,10 +281,103 @@ def test_native_episode_script_recheck_blocks_downstream(settings, monkeypatch):
     project, _ = create_project(IDEA)
     pipeline = Pipeline()
     pipeline.scheduler.set_enabled(project.pk, True)
-    agent.drive(pipeline, lambda: Task.objects.filter(task_type="episode_script", blocked_reason="script_review_limit").exists())
+    pipeline.drive_managed_until(lambda: Task.objects.filter(task_type="episode_script", blocked_reason="script_review_limit").exists())
     assert len(agent.receipts) == 4
     assert not Task.objects.filter(task_type="episode_breakdown").exists()
     assert not project.episodes.get(number=1).script
+
+
+@pytest.mark.parametrize("fault", [None, "over-limit", "unknown-asset", "first-continue", "missing-transition"])
+def test_native_episode_breakdown_uses_fixed_director_and_duration_limit(settings, monkeypatch, fault):
+    legacy, legacy_root = create_project(IDEA)
+    director = str(uuid4())
+    limit = 4000
+    settings.EPISODE_BREAKDOWN_AGENTS = {"director": director}
+    settings.EPISODE_MAX_SHOT_DURATION_MS = limit
+    settings.AGENT_SERVICE_URL = "http://agents:8010"
+    settings.AGENT_RUN_TOKEN = "test-breakdown-runtime"
+    settings.AGENT_PLATFORM_TOKEN = "test-breakdown-platform"
+    project, root = create_project(IDEA)
+    assert root.input["episodeBreakdown"] == {"agents": {"director": director}, "maxShotDurationMs": limit}
+    settings.EPISODE_BREAKDOWN_AGENTS = {"director": str(uuid4())}
+    settings.EPISODE_MAX_SHOT_DURATION_MS = 2000
+    assert create_project(IDEA, project_id=project.pk)[1].input == root.input
+    assert create_project(IDEA, project_id=legacy.pk)[1].input == legacy_root.input
+
+    platform = APIClient(HTTP_AUTHORIZATION="Bearer test-breakdown-platform")
+    posts = []
+    run = None
+
+    def agent_request(method, url, *, params, json, headers, **kwargs):
+        nonlocal run
+        assert headers["Authorization"] == "Bearer test-breakdown-runtime"
+        if method == "GET":
+            assert url.endswith(f'/agent-runs/{run["id"]}') and params["schemaVersion"] == v1.VERSION
+            return httpx.Response(200, json=run)
+        posts.append(json)
+        if run is not None:
+            assert json == posts[0]
+            return httpx.Response(200, json=run)
+
+        assert json["agentId"] == director and json["stepKey"] == "episode-breakdown.plan"
+        assert json["role"] == "director" and json["stepVersion"] == "episode-breakdown-v2"
+        assert json["schemaVersion"] == v1.VERSION
+        assert all(word in json["prompt"] for word in ("从什么画面开始", "主要可见动作", "结束状态", "maxShotDurationMs"))
+        scope = {name: json[name] for name in ("projectId", "taskId", "schemaVersion")}
+        context = platform.get(f'/internal/v1/executions/{json["executionId"]}/agent-context', scope)
+        assert context.status_code == 200 and context.json()["active"]
+        fixed = context.json()["fixedInput"]
+        assert fixed == {
+            "episodeNumber": 1, "script": project.episodes.get(number=1).script,
+            "visualGuide": "Cool fluorescent light", "assets": [SCENE, SECOND_SCENE, CHARACTER],
+            "maxShotDurationMs": limit,
+        }
+        data = fake_result("episode_breakdown", fixed).output["data"]
+        first, second = data["shots"]
+        first.update(transition="cut", estimatedDurationMs=limit)
+        second.update(transition="continue")
+        if fault == "over-limit":
+            first["estimatedDurationMs"] = limit + 1
+        elif fault == "unknown-asset":
+            first["assetKeys"].append("unknown")
+        elif fault == "first-continue":
+            first["transition"] = "continue"
+        elif fault == "missing-transition":
+            del first["transition"]
+        run = {
+            "id": str(uuid4()), "agentId": director, "sessionId": str(uuid4()), "turnId": str(uuid4()),
+            "turnNo": 1, "status": "succeeded", "deadlineAt": json["deadlineAt"], "error": None,
+            "result": {"schemaVersion": "episode-breakdown-v2", "data": data},
+        }
+        raise httpx.ReadTimeout("Agent accepted the breakdown before losing the response")
+
+    monkeypatch.setattr(httpx, "request", agent_request)
+    pipeline = Pipeline()
+    pipeline.scheduler.set_enabled(project.pk, True)
+    tasks = Task.objects.filter(schedule_id=project.pk)
+    pipeline.drive_managed_until(lambda: tasks.filter(task_type="episode_assets").exists()
+                                 or tasks.filter(task_type="episode_breakdown", blocked_reason="invalid_workflow_result").exists())
+    assert len(posts) == 2 and posts[0] == posts[1]
+    assert not pipeline.requests("episode_breakdown")
+    assert any(request.task_type == "episode_script" for request, _ in pipeline.calls)
+    shots = Shot.objects.filter(episode__project=project).order_by("number")
+    if fault is not None:
+        assert not shots.exists() and not tasks.filter(task_type="episode_assets").exists()
+        assert tasks.get(task_type="episode_breakdown").blocked_reason == "invalid_workflow_result"
+        return
+    assert [(shot.spec["transition"], shot.spec["estimatedDurationMs"]) for shot in shots] == [
+        ("cut", limit), ("continue", 900),
+    ]
+    pipeline.scheduler.set_enabled(project.pk, False)
+    pipeline.scheduler.set_enabled(legacy.pk, True)
+    pipeline.drive_managed_until(lambda: bool(pipeline.requests("episode_breakdown")))
+    [(request, inputs)] = pipeline.requests("episode_breakdown")
+    assert request.schedule_id == legacy.pk and "maxShotDurationMs" not in inputs
+    result = fake_result("episode_breakdown", inputs)
+    result.output["data"]["shots"][0]["estimatedDurationMs"] = v1.DEFAULT_SHOT_DURATION_LIMIT_MS + 1
+    pipeline.complete(request, inputs, result=result)
+    assert Shot.objects.get(episode__project=legacy, number=1).spec["estimatedDurationMs"] > v1.DEFAULT_SHOT_DURATION_LIMIT_MS
+    assert len(posts) == 2
 
 
 def test_project_creation_replay_and_rollback(monkeypatch):
