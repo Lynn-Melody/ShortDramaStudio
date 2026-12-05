@@ -28,7 +28,7 @@
 
 ## 模型和岗位配置
 
-关键素材审核使用 `image_reviewer/global-image-review-v1`。Agent 在接单时固定当前候选的上传 ID，通过 `agent-input-reads` 申请限时只读 URL 并读取该候选字节。该接口分别用 `uploadId` 读取当前原生素材执行的候选，用 `versionId` 读取执行已固定的参考版本，请求提供其中一个。
+关键素材审核使用 `image_reviewer/global-image-review-v1`，分镜图审核使用 `image_reviewer/shot-image-review-v1`。Agent 在接单时固定当前候选的上传 ID，通过 `agent-input-reads` 申请限时只读 URL 并读取该候选字节。该接口分别用 `uploadId` 读取当前原生图片执行的候选，用 `versionId` 读取执行已固定的参考版本，请求提供其中一个。
 
 视觉模型注册的 `capabilities` 为 `["text", "image"]`。支持视觉的 HTTP 网关接收 `input.inputImages`，数组按候选图、已有参考图的顺序传递 `{uploadId 或 versionId, contentType, base64}`。数据仅用于模型请求，签名 URL 和图像字节不进入会话快照。
 

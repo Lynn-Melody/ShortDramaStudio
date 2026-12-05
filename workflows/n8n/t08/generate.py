@@ -65,6 +65,10 @@ def fixed_models(case):
             "name": "T08 imageReviewer", "adapter": "fixed", "provider": "fixed", "pool": "t08",
             "capabilities": ["text", "image"], "response": {"decision": "pass", "issues": []},
         },
+        "t08-shotImageDirector": {
+            "name": "T08 shotImageDirector", "adapter": "fixed", "provider": "fixed", "pool": "t08",
+            "response": {"prompt": "Adopted first frame for the local fixture.", "references": []},
+        },
     }
 
 

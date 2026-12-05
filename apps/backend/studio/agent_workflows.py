@@ -11,6 +11,7 @@ from production.episode_breakdown_workflow import episode_breakdown_step
 from production.episode_script_workflow import episode_script_step
 from production.global_visual_workflow import advance_global_visual_asset
 from production.series_plan_workflow import AgentStep, story_step, visual_step
+from production.shot_image_workflow import advance_shot_image
 from scheduler.tasks import Failed
 from scheduler.worker import DeliveryError
 
@@ -50,6 +51,8 @@ def _request(method, path, request, *, params=None, data=None):
 def advance_workflow(request, inputs, checkpoint):
     if request.name == "global_visual_asset":
         return advance_global_visual_asset(request, inputs, checkpoint, _request)
+    if request.name == "shot_image":
+        return advance_shot_image(request, inputs, checkpoint, _request)
     workflow = WORKFLOWS.get(request.name)
     if workflow is None:
         return Failed("agent_workflow_unknown")

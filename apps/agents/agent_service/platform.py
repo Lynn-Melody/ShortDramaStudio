@@ -9,15 +9,14 @@ from django.conf import settings
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from contracts.agent_platform_v1 import MAX_REVIEW_IMAGE_BYTES, MAX_REVIEW_IMAGES_BYTES
+
 from .errors import AgentError
 from .transport import exchange
 
 
 class PlatformUnavailable(Exception):
     pass
-
-
-MAX_REVIEW_IMAGE_BYTES = 8 * 1024 * 1024
 
 
 class PlatformClient:
@@ -73,7 +72,7 @@ class PlatformClient:
         execution = run.receipt.execution_id
         sources = [{"uploadId": run.snapshot["fixedInput"]["candidateUploadId"]}]
         sources.extend({"versionId": ref["versionId"]} for ref in run.snapshot["inputRefs"])
-        budget = MAX_REVIEW_IMAGE_BYTES * 2
+        budget = MAX_REVIEW_IMAGES_BYTES
         images = []
         for source in sources:
             image, size = self._read_image(execution, scope, source, min(MAX_REVIEW_IMAGE_BYTES, budget), run.deadline)

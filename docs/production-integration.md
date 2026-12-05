@@ -83,6 +83,16 @@ Worker 的 `STUDIO_IMAGE_MEDIA_URL` 与 `STUDIO_IMAGE_MEDIA_TOKEN` 指向图片�
 
 `episode-breakdown-v2` 在每镜交付 `transition`。普通镜使用 `cut`，续拍使用 `continue` 并在生成任务创建时依赖同一集的上一镜。旧快照没有该字段时沿用旧规则。续拍输入的 `firstFrame` 为 `null`，`continuation` 固定上一镜采用视频及排他出点。工作流凭据只可为当前已接收的续拍请求该版本的限时读授权。视频输出同时登记 `handoff` 图像，合成固定输入保留同一个出点和素材引用。工具请求和部署顺序见 [T08 媒体接入](../workflows/n8n/README.md#媒体工具与私有上传)。
 
+### 平台原生分镜图制作
+
+启用平台原生关键素材制作后，可在 API 为新项目配置 `STUDIO_SHOT_IMAGE_AGENTS`。JSON 对象的 `director` 键绑定一个已启用的分镜导演 Agent UUID。项目创建时固定导演和已有图片审核 Agent 的绑定。未绑定分镜导演的项目沿用其原有的分镜图工作流。
+
+用 `python workflows/n8n/t08/generate.py --roles-env <path>` 更新 Agent 岗位注册。分镜导演用 `shot-composition-v2` 交付首帧 `prompt` 和 `references`。每项引用写明固定的 `assetKey`、`versionId` 和 `view`。原生人物三视图可选择 `front`、`side` 或 `back`。旧单图和其他参考使用 `whole`。执行器只从具备采用记录的原生人物拼版裁栏。
+
+Worker 复用已有的图片工具和签名上传接口。普通镜请求的 `taskType` 为 `shot_image`，`plan.view` 为 `frame`，`plan.instructions` 是导演的提示词，`plan.references` 含本次选择的实际参考图。图片审核以 `shot-image-review-v1` 读取当前候选和本次使用的固定参考版本。单图上限为 8 MiB，审核的候选与参考合计上限为 16 MiB。审核通过后登记采用版本，可定向补做一次。
+
+续拍镜保留分镜图子任务位置，直接完成并记录首帧来源。它的实际交接帧仍在视频制作时从已采用的前镜视频提取。
+
 ## 项目与工作台（T05）
 
 `production.services.create_project(idea, *, project_id=None, definition_version=None)` 返回 `(project, root_task)`。项目主键是调度 UUID。创建时根任务类型为 `short_drama`，调度暂停，根任务等待。未指定版本时按部署配置为新项目选择版本，重放同一 UUID 时沿用原版本与 Agent 绑定。开始和暂停均通过 `set_enabled(project.pk, enabled)`。

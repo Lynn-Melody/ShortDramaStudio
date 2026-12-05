@@ -1,11 +1,11 @@
 from contracts.production_v1 import MAX_DURATION_MS, VERSION
-from scheduler.tasks import BaseTask
+from scheduler.tasks import BaseTask, PlanError
 
 from . import leaves
 
 
 DIALOGUE_TAIL_MS = 250
-EPISODE_CONFIGURATION = ("episodeScriptAgents", "episodeBreakdown", "episodeAssetReviewer")
+EPISODE_CONFIGURATION = ("episodeScriptAgents", "episodeBreakdown", "episodeAssetReviewer", "shotImageAgents")
 
 
 class ProductionTask(BaseTask):
@@ -151,9 +151,12 @@ class MakeEpisode(ProductionTask):
             return self.wait_for_stage("assets", EpisodeAssets, asset_input)
         versions = {**self.input["versions"], **self.child_output("assets")["versions"]}
         if self.cur_step == 3:
-            return self.wait_for_stage("images", AllShotImages, {
+            image_input = {
                 **scope, "shots": breakdown["shots"], "visualGuide": guide, "versions": versions,
-            })
+            }
+            if agents := self.input.get("shotImageAgents"):
+                image_input["shotImageAgents"] = agents
+            return self.wait_for_stage("images", AllShotImages, image_input)
         if self.cur_step == 4:
             return self.wait_for_stage("shots", AllShots, {
                 **scope, "shots": breakdown["shots"], "images": self.child_output("images")["shots"],
@@ -201,11 +204,17 @@ class AllShotImages(ShotBatch):
     leaf_task = leaves.ShotImage
 
     def shot_input(self, number, shot):
-        keys = dict.fromkeys([shot["sceneId"], *shot["assetKeys"]])
-        return {
+        agents = self.input.get("shotImageAgents")
+        keys = () if agents and shot.get("transition") == "continue" else dict.fromkeys(
+            [shot["sceneId"], *shot["assetKeys"]],
+        )
+        inputs = {
             **self.shot_scope(number), "shot": shot, "visualGuide": self.input["visualGuide"],
             "assets": [self.input["versions"][key] for key in keys],
         }
+        if agents:
+            inputs["shotImageAgents"] = agents
+        return inputs
 
 
 class MakeShot(ProductionTask):
@@ -270,9 +279,12 @@ class AllShots(ShotBatch):
     def shot_input(self, number, shot):
         shots = self.input["shots"]
         images = self.input["images"]
+        first_frame = images[number - 1]["image"]
+        if first_frame is None and shot.get("transition") != "continue":
+            raise PlanError("A cut requires an adopted first frame.")
         legacy_tail = "transition" not in shot and number < len(shots) and shot["sceneId"] == shots[number]["sceneId"]
         return {
             **self.shot_scope(number), "shot": shot,
-            "firstFrame": images[number - 1]["image"],
+            "firstFrame": first_frame,
             "lastFrame": images[number]["image"] if legacy_tail else None,
         }

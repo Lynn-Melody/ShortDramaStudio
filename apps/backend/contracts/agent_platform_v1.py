@@ -8,6 +8,10 @@ from .production_v1 import Object, UUID
 from .workflow_v1 import ExecutionIdentity
 
 
+MAX_REVIEW_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_REVIEW_IMAGES_BYTES = MAX_REVIEW_IMAGE_BYTES * 2
+
+
 class AgentExecutionContext(Object):
     active = s.BooleanField()
     deadlineAt = s.DateTimeField()

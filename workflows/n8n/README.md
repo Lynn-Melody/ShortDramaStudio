@@ -100,6 +100,8 @@ python workflows/n8n/t08/verify_fixed.py --full
 
 两个分集各有两个镜头，第二镜续拍第一镜。第一镜有对白和音效，第二镜没有。验证程序等待项目完成，并经工作台公开 API 检查每集两镜且已交付。联调工具产出可读的 PNG、静音 WAV、样例 MP4、VTT 和 JSON 时间轴，覆盖私有上传、采用版本、实际抽帧和任务推进。真实成片、配音和 T09 渲染由生产工具接入。为真实模型生成岗位注册文件时使用 `python workflows/n8n/t08/generate.py --roles-env .cache/t08/roles.env`，再按 [Agent 服务接入](../../docs/agent-service-api.md#模型和岗位配置)提供生产模型配置。
 
+验证平台原生分镜图时，在工作台创建并启用使用 `t08-shotImageDirector` 固定模型的分镜导演，再以该实例绑定新项目。沿用关键素材阶段的 `t08-imageReviewer` 和图片工具。配置见 [平台原生分镜图制作](../../docs/production-integration.md#平台原生分镜图制作)。
+
 ### 媒体工具与私有上传
 
 `Generate media` 将当前执行身份、可信截止时间、固定输入和 Agent 方案发给配置的媒体工具 `POST /generate`，`Idempotency-Key` 使用执行 ID。工具必须为同一键与输入保留同一作业和产物，返回 `{jobId, files:[{slot, contentType, sizeBytes, durationMs?}]}`。时长取实际产物。处理完成后报告作业 ID；工作流用平台接口登记该 ID，再按固定输入验证产物和申请上传。

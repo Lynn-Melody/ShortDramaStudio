@@ -153,6 +153,7 @@ def _agent_bindings(setting, roles):
 SERIES_PLAN_AGENTS = _agent_bindings("STUDIO_SERIES_PLAN_AGENTS", ("writer", "reviewer", "artDirector"))
 EPISODE_SCRIPT_AGENTS = _agent_bindings("STUDIO_EPISODE_SCRIPT_AGENTS", ("writer", "reviewer"))
 EPISODE_BREAKDOWN_AGENTS = _agent_bindings("STUDIO_EPISODE_BREAKDOWN_AGENTS", ("director",))
+SHOT_IMAGE_AGENTS = _agent_bindings("STUDIO_SHOT_IMAGE_AGENTS", ("director",))
 
 try:
     EPISODE_MAX_SHOT_DURATION_MS = int(os.getenv("STUDIO_EPISODE_MAX_SHOT_DURATION_MS") or DEFAULT_SHOT_DURATION_LIMIT_MS)

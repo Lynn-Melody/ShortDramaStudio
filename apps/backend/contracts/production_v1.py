@@ -234,6 +234,20 @@ class ShotImageInput(ShotInput):
     assets = AssetRef(many=True)
 
 
+class ShotImageSelection(Object):
+    assetKey = Identifier()
+    versionId = UUID()
+    view = s.ChoiceField(choices=("whole", "front", "side", "back"))
+
+
+class ShotImageDirection(Object):
+    prompt = Text(max_length=10000)
+    references = ShotImageSelection(many=True, max_length=100)
+
+    def validate_references(self, references):
+        return ordered_unique(references, "assetKey")
+
+
 class DialogueTaskInput(ShotInput):
     dialogue = Line(many=True)
 

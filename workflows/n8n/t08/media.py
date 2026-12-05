@@ -15,21 +15,36 @@ DIRECTED = {
     "shot_video": ("shot-performance-v1", "沿用首尾帧，描述目标时长内的动作、表演和镜头节奏。"),
 }
 BRIEF = record(instructions=TEXT)
-IMAGE_ISSUE = record(
-    view={"enum": ["front", "side", "back", "overview", "reverse", "prop", "all"]},
-    location={**TEXT, "maxLength": 250}, evidence={**TEXT, "maxLength": 600},
-    acceptance={**TEXT, "maxLength": 600},
+SHOT_COMPOSITION = record(
+    prompt={**TEXT, "maxLength": 10000},
+    references={**items(record(assetKey=TEXT, versionId={"type": "string", "format": "uuid"},
+                               view={"enum": ["whole", "front", "side", "back"]})), "maxItems": 100},
 )
-IMAGE_REVIEW = {"type": "object", "oneOf": [
-    record(decision={"const": "pass"}, issues={"const": []}),
-    record(decision={"const": "revise"}, issues={**items(IMAGE_ISSUE, 1), "maxItems": 8}),
-    record(decision={"const": "manual"}, issues={**items(IMAGE_ISSUE, 1), "maxItems": 8}),
-]}
+
+
+def image_review(views):
+    issue = record(
+        view={"enum": views}, location={**TEXT, "maxLength": 250}, evidence={**TEXT, "maxLength": 600},
+        acceptance={**TEXT, "maxLength": 600},
+    )
+    return {"type": "object", "oneOf": [
+        record(decision={"const": "pass"}, issues={"const": []}),
+        record(decision={"const": "revise"}, issues={**items(issue, 1), "maxItems": 8}),
+        record(decision={"const": "manual"}, issues={**items(issue, 1), "maxItems": 8}),
+    ]}
+
+
 ROLE_VERSIONS = {
     **{role: {version: BRIEF for _, _, candidate, version in PRODUCTION_NAME.values() if candidate == role}
        for role in sorted({item[2] for item in PRODUCTION_NAME.values()})},
-    "storyboard_director": {version: BRIEF for version, _ in DIRECTED.values()},
-    "image_reviewer": {"global-image-review-v1": IMAGE_REVIEW},
+    "storyboard_director": {
+        **{version: BRIEF for version, _ in DIRECTED.values()},
+        "shot-composition-v2": SHOT_COMPOSITION,
+    },
+    "image_reviewer": {
+        "global-image-review-v1": image_review(["front", "side", "back", "overview", "reverse", "prop", "all"]),
+        "shot-image-review-v1": image_review(["frame", "all"]),
+    },
 }
 INSTRUCTIONS = {
     "visual_asset": "按固定素材及全剧视觉规范提供一张关键参考图的生图指令。",

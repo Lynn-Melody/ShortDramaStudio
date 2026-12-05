@@ -17,6 +17,9 @@ from .workflow_auth import PlatformAgentAuthentication
 from .workflow_views import ERRORS, WorkflowConflict, WorkflowView
 
 
+IMAGE_REVIEW_WORKFLOWS = ("global_visual_asset", "shot_image")
+
+
 def input_refs(fixed):
     pending = [fixed]
     refs = {}
@@ -41,7 +44,7 @@ class AgentExecutionView(WorkflowView):
             raise NotFound()
         dispatch = get_object_or_404(execution.dispatches, kind__in=(DispatchKind.WORKFLOW, DispatchKind.MANAGED))
         fixed = dispatch.payload["input"]
-        if dispatch.kind == DispatchKind.MANAGED and dispatch.payload["name"] == "global_visual_asset":
+        if dispatch.kind == DispatchKind.MANAGED and dispatch.payload["name"] in IMAGE_REVIEW_WORKFLOWS:
             candidate = dispatch.payload.get("checkpoint", {}).get("candidateUploadId")
             if candidate:
                 fixed = {**fixed, "candidateUploadId": candidate}
@@ -79,10 +82,13 @@ class AgentInputReads(AgentExecutionView):
     def post(self, request, executionId):
         data = validated(schema.AgentInputReadRequest, request.data)
         execution, fixed = self.accepted(executionId, data)
+        candidate = None
         if "uploadId" in data:
-            if (fixed.get("candidateUploadId") != data["uploadId"]
-                    or not execution.dispatches.filter(kind=DispatchKind.MANAGED,
-                                                       payload__name="global_visual_asset").exists()):
+            candidate = execution.dispatches.filter(
+                kind=DispatchKind.MANAGED, payload__name__in=IMAGE_REVIEW_WORKFLOWS,
+                payload__checkpoint__candidateUploadId=data["uploadId"],
+            )
+            if not candidate.exists():
                 raise NotFound()
             upload = get_object_or_404(ExecutionUpload, pk=data["uploadId"], execution=execution)
             identity = {"uploadId": upload.pk}
@@ -92,7 +98,7 @@ class AgentInputReads(AgentExecutionView):
         if not self.active(execution):
             raise WorkflowConflict("Execution can no longer read fixed inputs.")
         url, expires_at = sign_preview(upload, deadline_at=execution.deadline_at)
-        if not self.active(execution):
+        if not self.active(execution) or (candidate is not None and not candidate.exists()):
             raise WorkflowConflict("Execution can no longer read fixed inputs.")
         return Response(schema.AgentInputReadGrant({
             **identity, "method": "GET", "url": url, "expiresAt": expires_at,

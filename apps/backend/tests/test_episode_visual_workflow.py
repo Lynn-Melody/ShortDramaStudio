@@ -43,7 +43,7 @@ def configure(settings):
     return settings.GLOBAL_IMAGE_REVIEWER
 
 
-def drive(runtime, pipeline, until):
+def drive(runtime, pipeline, until, *, include_continuation=False):
     def advance(request, inputs, checkpoint):
         if request.name == "series_story":
             return Completed(STORY)
@@ -58,13 +58,16 @@ def drive(runtime, pipeline, until):
             result = None
             if request.task_type == "episode_breakdown":
                 first = inputs["episodeNumber"] == 1
+                shots = [{
+                    "sceneId": "station", "description": "Mei checks the station", "estimatedDurationMs": 800,
+                    "assetKeys": ["mei-uniform"] if first else ["mei-uniform", "mei-raincoat"],
+                    "dialogue": [], "sound": [], "transition": "cut",
+                }]
+                if first and include_continuation:
+                    shots.append({**shots[0], "transition": "continue"})
                 result = Completed({"data": {
                     "assets": [STATION if first else RAINCOAT],
-                    "shots": [{
-                        "sceneId": "station", "description": "Mei checks the station", "estimatedDurationMs": 800,
-                        "assetKeys": ["mei-uniform"] if first else ["mei-uniform", "mei-raincoat"],
-                        "dialogue": [], "sound": [], "transition": "cut",
-                    }],
+                    "shots": shots,
                 }, "outputs": []})
             pipeline.complete(request, inputs, result=result)
         Dispatch.objects.filter(kind=DispatchKind.MANAGED, delivered_at__isnull=True).update(

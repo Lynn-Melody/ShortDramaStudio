@@ -90,8 +90,14 @@ class PropAsset(VisualAsset):
 VISUAL_ASSETS = {"character": CharacterAsset, "scene": SceneAsset, "prop": PropAsset}
 
 
-class ShotImage(WorkflowLeaf):
+class ShotImage(ManagedEpisodeLeaf):
     task_type = "shot_image"
+    binding_field = "shotImageAgents"
+
+    def on_processing(self):
+        if self.binding_field in self.input and self.input["shot"].get("transition") == "continue":
+            return self.finish({"image": None}, reason="续拍首帧取自上一镜实际视频")
+        return super().on_processing()
 
 
 class ShotDialogue(WorkflowLeaf):
