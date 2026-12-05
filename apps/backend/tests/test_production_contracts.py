@@ -5,7 +5,9 @@ from pathlib import Path
 import pytest
 from rest_framework.exceptions import ValidationError
 
-from contracts.production_v1 import AssetRef, LEAVES, VERSION, validate_leaf_input, validate_leaf_success, validated
+from contracts.production_v1 import (
+    AssetRef, LEAVES, NativeVideoInput, VERSION, validate_leaf_input, validate_leaf_success, validated,
+)
 from contracts.workflow_v1 import ContinuationReadGrant, ExecutionIdentity, WorkflowCompleted, WorkflowUploadRequest
 
 
@@ -49,6 +51,21 @@ def test_published_continuation_example():
     grant = workflow["continuationSource"]
     assert validated(ExecutionIdentity, grant["body"]) == grant["body"]
     assert validated(ContinuationReadGrant, grant["response"])["versionId"] == inputs["continuation"]["source"]["versionId"]
+
+
+def test_published_native_video_example():
+    example = SAMPLES["nativeShotVideo"]
+    inputs = validated(NativeVideoInput, example["input"])
+    assert inputs == example["input"]
+    assert validate_leaf_success("shot_video", inputs, example["result"]) == example["result"]
+    edit_input = example["episodeEditInput"]
+    assert validate_leaf_input("episode_edit", edit_input) == edit_input
+    with pytest.raises(ValidationError, match="speaking roles in first dialogue order"):
+        validated(NativeVideoInput, {**inputs, "voices": []})
+    shot, = edit_input["shots"]
+    mixed = {**shot, "sound": SAMPLES["tasks"]["episode_edit"]["input"]["shots"][0]["sound"]}
+    with pytest.raises(ValidationError, match="cannot also have independent audio takes"):
+        validate_leaf_input("episode_edit", {**edit_input, "shots": [mixed]})
 
 
 def test_continuation_rejects_the_wrong_previous_video_and_cut_point():

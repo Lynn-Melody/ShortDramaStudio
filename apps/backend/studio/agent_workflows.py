@@ -1,5 +1,7 @@
 """Advance one durable step per scheduler tick using the Agent runtime API."""
 
+import json
+
 import httpx
 from django.conf import settings
 from django.utils import timezone
@@ -13,6 +15,7 @@ from production.episode_script_workflow import episode_script_step
 from production.global_visual_workflow import advance_global_visual_asset
 from production.series_plan_workflow import AgentStep, story_step, visual_step
 from production.shot_image_workflow import advance_shot_image
+from production.shot_video_workflow import advance_native_shot_video
 from scheduler.tasks import Failed
 from scheduler.worker import DeliveryError
 
@@ -56,6 +59,8 @@ def advance_workflow(request, inputs, checkpoint):
         return advance_global_visual_asset(request, inputs, checkpoint, _request)
     if request.name == "shot_image":
         return advance_shot_image(request, inputs, checkpoint, _request)
+    if request.name == "native_shot_video":
+        return advance_native_shot_video(request, inputs, checkpoint)
     workflow = WORKFLOWS.get(request.name)
     if workflow is None:
         return Failed("agent_workflow_unknown")
@@ -75,6 +80,10 @@ def advance_workflow(request, inputs, checkpoint):
         if request.name == "series_visual_plan" and inputs.get("imageReviewer"):
             prompt += (" 为场景描述入口、通道、关键陈设的相对位置及必须可见的剧情区域。"
                        "若关键区域确实需要补拍反向视角，在场景中额外填写 reverseViewPrompt，描述必须看见的区域。")
+        if request.name == "episode_breakdown" and "nativeSpeakers" in inputs:
+            prompt += (" 每句 dialogue.speaker 必须逐字使用下列固定人物名字。"
+                       "旁白或画外音也要按实际说话人物标注。上一镜有对白时续拍应省略 sourceOutMs。"
+                       "固定人物名单：" + json.dumps(inputs["nativeSpeakers"], ensure_ascii=False))
         data = {
             **scope, "executionId": str(request.execution_id), "deadlineAt": request.deadline_at.isoformat(),
             "stepKey": f"{prefix}.{step.key}", "stepVersion": step.version, "role": step.role,

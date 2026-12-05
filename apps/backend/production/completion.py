@@ -76,6 +76,8 @@ def _apply_v1(execution, data, refs):
                 result["handoff"] = {
                     **data["handoff"], "source": scope["continuation"]["source"], "frame": refs["handoff"],
                 }
+            if "nativeVideoModel" in scope:
+                result["nativeAudio"] = {"hasDialogue": bool(scope["dialogue"])}
             _set_fields(shot, video=result)
         case "shot_dialogue":
             result = {"dialogue": [

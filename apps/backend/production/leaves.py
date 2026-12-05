@@ -34,8 +34,12 @@ class SeriesPlan(WorkflowLeaf):
 
 
 class ManagedEpisodeLeaf(WorkflowLeaf):
+    @property
+    def workflow_metadata(self):
+        return (self.binding_field,)
+
     def workflow_input(self):
-        inputs = {key: value for key, value in self.input.items() if key != self.binding_field}
+        inputs = {key: value for key, value in self.input.items() if key not in self.workflow_metadata}
         return v1.validate_leaf_input(self.task_type, inputs)
 
     def on_processing(self):
@@ -52,6 +56,10 @@ class EpisodeScript(ManagedEpisodeLeaf):
 class EpisodeBreakdown(ManagedEpisodeLeaf):
     task_type = "episode_breakdown"
     binding_field = "episodeBreakdownAgents"
+
+    @property
+    def workflow_metadata(self):
+        return (*super().workflow_metadata, "nativeSpeakers")
 
     def on_workflow_result(self, result):
         outcome = super().on_workflow_result(result)
@@ -123,6 +131,16 @@ class ShotDialogue(WorkflowLeaf):
 
 class ShotVideo(WorkflowLeaf):
     task_type = "shot_video"
+
+    def workflow_input(self):
+        if "nativeVideoModel" in self.input:
+            return v1.validated(v1.NativeVideoInput, self.input)
+        return super().workflow_input()
+
+    def on_processing(self):
+        if "nativeVideoModel" in self.input:
+            return self.invoke_workflow("native_shot_video", self.workflow_input(), managed=True)
+        return super().on_processing()
 
 
 class ShotSound(WorkflowLeaf):

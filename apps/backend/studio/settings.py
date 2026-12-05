@@ -173,3 +173,8 @@ IMAGE_MEDIA_URL = os.getenv("STUDIO_IMAGE_MEDIA_URL", "")
 IMAGE_MEDIA_TOKEN = os.getenv("STUDIO_IMAGE_MEDIA_TOKEN", "")
 CHARACTER_VOICES = os.getenv("STUDIO_CHARACTER_VOICES") == "1"
 VOICE_DESIGN_API_KEY = os.getenv("STUDIO_VOICE_DESIGN_API_KEY", "")
+NATIVE_VIDEO_MODEL = os.getenv("STUDIO_NATIVE_VIDEO_MODEL", "").strip()
+SEEDANCE_API_KEY = os.getenv("STUDIO_SEEDANCE_API_KEY", "")
+SEEDANCE_RESULT_HOSTS = tuple(
+    host.strip().lower() for host in os.getenv("STUDIO_SEEDANCE_RESULT_HOSTS", "volces.com").split(",") if host.strip()
+)

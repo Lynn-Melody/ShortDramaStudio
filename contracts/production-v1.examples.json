@@ -509,5 +509,86 @@
         ]
       }
     }
+  },
+  "nativeShotVideo": {
+    "workflow": "native_shot_video",
+    "input": {
+      "episodeNumber": 1,
+      "shotNumber": 1,
+      "sceneId": "station",
+      "description": "Mei reaches the platform as the doors close.",
+      "firstFrame": {
+        "assetKey": "production:e1:s1:image",
+        "kind": "image",
+        "versionId": "00000000-0000-4000-8000-000000000008"
+      },
+      "lastFrame": {
+        "assetKey": "production:e1:s2:image",
+        "kind": "image",
+        "versionId": "00000000-0000-4000-8000-000000000009"
+      },
+      "targetDurationMs": 4000,
+      "nativeVideoModel": "doubao-seedance-2-5-260628",
+      "visualGuide": "Cool fluorescent light",
+      "dialogue": [
+        {
+          "lineId": "line-1",
+          "speaker": "Mei",
+          "text": "Wait for me!",
+          "delivery": "lip_sync"
+        }
+      ],
+      "sound": [
+        {
+          "cueId": "cue-1",
+          "description": "Train door closes"
+        }
+      ],
+      "voices": [
+        {
+          "speaker": "Mei",
+          "asset": {
+            "assetKey": "production:voice:51a82f2e-fcb1-50b9-a72e-c0fdae1d7889",
+            "kind": "audio",
+            "versionId": "00000000-0000-4000-8000-000000000020"
+          }
+        }
+      ]
+    },
+    "result": {
+      "data": {
+        "selectedSlot": "main",
+        "durationMs": 4000
+      },
+      "outputs": [
+        {
+          "slot": "main",
+          "assetKey": "production:e1:s1:video",
+          "kind": "video",
+          "title": "e1.s1.video",
+          "uploadId": "00000000-0000-4000-8000-000000000013"
+        }
+      ]
+    },
+    "episodeEditInput": {
+      "episodeNumber": 1,
+      "title": "Last Train",
+      "shots": [
+        {
+          "shotNumber": 1,
+          "video": {
+            "assetKey": "production:e1:s1:video",
+            "kind": "video",
+            "versionId": "00000000-0000-4000-8000-000000000014"
+          },
+          "durationMs": 4000,
+          "dialogue": [],
+          "sound": [],
+          "nativeAudio": {
+            "hasDialogue": true
+          }
+        }
+      ]
+    }
   }
 }

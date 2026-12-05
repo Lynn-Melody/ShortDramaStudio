@@ -10,6 +10,8 @@ VERSION = "1"
 RETRYABLE_ERROR_CODES = frozenset({"provider_busy"})
 PRODUCTION_ASSET_PREFIX = "production:"
 MAX_DURATION_MS = 86_400_000
+MAX_NATIVE_SPEAKERS = 10
+NATIVE_VIDEO_MODEL = "doubao-seedance-2-5-260628"
 KINDS = ("character", "scene", "prop")
 DELIVERY_KINDS = {"video": "video", "subtitles": "subtitles", "timeline": "timeline"}
 DATA_ONLY_LEAVES = ("series_plan", "episode_script", "episode_breakdown")
@@ -318,6 +320,35 @@ class VideoInput(ShotInput):
         return data
 
 
+class SpeakerVoice(Object):
+    speaker = Text(max_length=200)
+    asset = AssetRef()
+
+    def validate_asset(self, ref):
+        if ref["kind"] != "audio":
+            raise ValidationError("A speaker voice requires an audio version.")
+        return ref
+
+
+class NativeVideoInput(VideoInput):
+    lipSync = None
+    nativeVideoModel = s.ChoiceField(choices=(NATIVE_VIDEO_MODEL,))
+    visualGuide = Text()
+    voices = SpeakerVoice(many=True, max_length=MAX_NATIVE_SPEAKERS)
+    dialogue = Line(many=True)
+    sound = Sound(many=True)
+
+    def validate(self, data):
+        data = super().validate(data)
+        speakers = list(dict.fromkeys(line["speaker"] for line in data["dialogue"]))
+        voices = data["voices"]
+        if speakers != [voice["speaker"] for voice in voices]:
+            raise ValidationError("Voice references must cover the speaking roles in first dialogue order.")
+        if len({voice["asset"]["versionId"] for voice in voices}) != len(voices):
+            raise ValidationError("Each speaking role requires its own voice reference.")
+        return data
+
+
 class ContinuationTiming(Object):
     frameMs = millis()
     outMs = millis(minimum=1)
@@ -363,6 +394,16 @@ class AdoptedHandoff(ContinuationTiming):
         return data
 
 
+class NativeAudio(Object):
+    hasDialogue = s.BooleanField()
+
+
+def minimum_handoff_out(shot):
+    if shot.get("nativeAudio", {}).get("hasDialogue"):
+        return shot["durationMs"]
+    return max((line["endMs"] for line in shot["dialogue"]), default=0)
+
+
 class EditShot(Object):
     shotNumber = positive()
     video = AssetRef()
@@ -370,6 +411,12 @@ class EditShot(Object):
     dialogue = AdoptedDialogue(many=True)
     sound = AdoptedSound(many=True)
     handoff = AdoptedHandoff(required=False)
+    nativeAudio = NativeAudio(required=False)
+
+    def validate(self, data):
+        if "nativeAudio" in data and (data["dialogue"] or data["sound"]):
+            raise ValidationError("A native soundtrack cannot also have independent audio takes.")
+        return data
 
 
 class EditInput(EpisodeInput):
@@ -382,7 +429,7 @@ class EditInput(EpisodeInput):
                 if not index:
                     raise ValidationError("A first shot cannot continue a previous video.")
                 previous = shots[index - 1]
-                minimum_out = max((line["endMs"] for line in previous["dialogue"]), default=0)
+                minimum_out = minimum_handoff_out(previous)
                 if (previous["shotNumber"] + 1 != shot["shotNumber"] or handoff["source"] != previous["video"]
                         or not minimum_out <= handoff["outMs"] <= previous["durationMs"]):
                     raise ValidationError("A handoff must use the preceding adopted video and preserve its dialogue.")

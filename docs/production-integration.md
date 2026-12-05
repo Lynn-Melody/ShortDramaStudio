@@ -23,7 +23,7 @@ HTTP 调用和本地 n8n 样例见[工作流接入](workflow-integration.md)。
 
 分集剧本的采用结果将 `nextEpisodeHandoff` 和 `script` 一起保存在任务产出中。分集交付后，批次将该要点作为下一集剧本输入的 `previousEpisodeHandoff`，编剧与审核读取同一份固定输入。这两个字段最长 2000 字符。首集无此输入。上一集的旧版采用稿缺少要点，或明确没有待承接事项时，也省略此字段。
 
-无对白时，分镜对话任务在本地直接完成。有对白时，配音按顺序提供逐句时长与时间戳。视频目标时长取分镜预计值与最后一句对白结束时间加 250 毫秒中的较大值，上限为 v1 支持的 24 小时。视频 `lipSync` 只含口型驱动配音，合成 `shots[].dialogue` 包含全部配音版本和时间戳。音效即使没有提示也会走 `shot_audio`，返回空的 `data.takes` 和 `outputs`。
+分轨流程中，无对白时分镜对话任务在本地直接完成。有对白时，配音按顺序提供逐句时长与时间戳。视频目标时长取分镜预计值与最后一句对白结束时间加 250 毫秒中的较大值，上限为 v1 支持的 24 小时。视频 `lipSync` 只含口型驱动配音，合成 `shots[].dialogue` 包含全部配音版本和时间戳。音效即使没有提示也会走 `shot_audio`，返回空的 `data.takes` 和 `outputs`。
 
 回调使用 `scheduler.submit_workflow_result(execution_id, Completed(output), record_outputs=...)` 或 `Failed(...)`。`provider_busy` 表示供应商或服务暂时繁忙。生产叶子最多尝试三次，失败后分别退避 5 秒和 10 秒。需要核查供应商活动时，沿用 `confirm_provider_jobs_inactive`，由调度器在确认后安排重试。其他工作流错误码按原规则阻塞。
 
@@ -40,6 +40,18 @@ Worker 使用 `STUDIO_AGENT_SERVICE_URL` 和 `STUDIO_AGENT_RUN_TOKEN` 连接 Age
 配置原生全剧规划后，可在 API 进程启用 `STUDIO_CHARACTER_VOICES=1`，并在平台 Worker 配置 `STUDIO_VOICE_DESIGN_API_KEY`。Compose 支持分别注入开关和凭据。项目创建时固定开关，改动配置后新建项目即可试用。
 
 全剧编剧为有台词的角色填写 `voiceDescription`。角色的 `name` 是采用记录中的标识，在同一全剧规划内保持唯一。制作任务使用 ElevenLabs Voice Design 生成试音 MP3，候选由平台存入私有对象存储。制片在任务的产出面板试听后采用一条，或退回本轮并用现有重试操作生成下一批。全局素材任务的 `voices` 记录角色名和确切的音频素材版本。 [Voice Design 接口](https://elevenlabs.io/docs/api-reference/text-to-voice/design)
+
+## 平台原生分镜带声直出
+
+为新项目启用时，API 设置 `STUDIO_NATIVE_VIDEO_MODEL=doubao-seedance-2-5-260628`，并启用原生全剧规划和 `STUDIO_CHARACTER_VOICES=1`。Worker 设置 `STUDIO_SEEDANCE_API_KEY` 和试音服务凭据，并能运行 FFmpeg 和 FFprobe。Compose Worker 镜像内置两者。省略模型配置时，新项目走分轨流程。已创建项目及在途执行按各自快照运行。同一项目 UUID 的重放从原快照读取开关及模型。
+
+Worker 使用火山方舟北京地域的 Seedance 2.5 标准版，以 `generate_audio=true` 提交任务。模型收到原分镜画面要求与全剧视觉规范、结构化对白与音效。Worker 从项目私有存储内读取精确版本，把 PNG、JPEG 或 WebP 图片及 WAV 音色片段内联传入。图片需符合模型尺寸约束，宽和高为 300–6000 像素，宽高比为 0.4–2.5。续拍沿用同集上一镜的采用版视频与排他出点，由 FFmpeg 抽出并登记出点前的最后一帧，将该帧作为下一镜参考。请求的目标时长按预计时长向上取整，范围为 4–30 秒。含说话人的请求使用方舟全模态参考模式，在提示中指定首帧参考。无对白时使用专用首帧模式。 [创建视频生成任务](https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh) · [Seedance 2.5 提示词指南](https://docs.volcengine.com/docs/ark/seedance-2-5-prompt-guide?lang=zh)
+
+首轮只接收用全剧规划中固定角色名标注的说话人，含旁白和画外音。启用原生分集结构化时，Worker 在导演提示中列出固定名字。平台按对白中角色首次出现的顺序编号，每个角色只给一段参考。声线必须是该角色已经采用的确切试音版本。缺少映射将阻塞该镜。Worker 将选择版解码为单声道 WAV，去除开头静音后截取最多 3 秒，每段至少 2 秒，最多 10 段、总计不超过 30 秒。声音由模型按提示中的角色与音频编号匹配。音色一致性、对白完整度与全模态模式的首帧衔接效果需以真实样片验收。方舟限制直接提交含真人脸的参考图和视频。 [Seedance 2.5 能力与规格](https://docs.volcengine.com/docs/ark/seedance-2-5?lang=zh)
+
+管理执行在发起请求前登记供应商请求意图，接单后立即登记 `seedance-video` 作业。Worker 重启后通过这一作业 ID 查询，状态为 queued 或 running 时继续同一执行，输出上传成功后可从原私有槽位恢复。接单结果不明确时进入供应商核查，禁止自动重复提交。查询失败、作业终态和文件校验失败通过既有工作台执行信息呈现。核查人需在方舟查询作业，确认前一执行的请求及作业均已停止，再以既有供应商核查接口确认和重试。Worker 只从 `STUDIO_SEEDANCE_RESULT_HOSTS` 所列域名及其子域下载 HTTPS 结果，默认 volces.com。下载不附 API 凭据。 [查询视频生成任务](https://docs.volcengine.com/docs/ark/get-video-generation-task-api?lang=zh)
+
+完成时登记验证过视频轨、音轨和实测时长的原始 MP4。合成固定输入沿用 video 素材引用，使用 `nativeAudio.hasDialogue` 标记视频已含原声及是否有未定时对白，`dialogue` 和 `sound` 数组为空。剪辑工具应直接保留这一视频的音轨。上一镜 `nativeAudio.hasDialogue` 为 true 时，续拍必须使用整镜尾部。现有本地 T08 媒体联调工具只生成合成交付占位件。
 
 ## 平台原生分集剧本
 
