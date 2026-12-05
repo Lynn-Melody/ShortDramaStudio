@@ -146,7 +146,8 @@ test('PR CI selects documentation checks or the cached test jobs', () => {
   assert.match(quick, /image: postgres:18/);
   assert.match(quick, /git diff --check HEAD\^1 HEAD/);
   assert.match(quick, /docker\/bake-action@v6[\s\S]*?targets: api[\s\S]*?api\.cache-from=type=gha,scope=python/);
-  assert.match(quick, /docker run --rm --network host.*STUDIO_DB_HOST=127\.0\.0\.1 short-drama-studio-python:dev/);
+  assert.match(quick, /docker run --rm --network host[\s\S]*STUDIO_DB_HOST=127\.0\.0\.1 short-drama-studio-python:dev/);
+  assert.match(quick, /source=\$GITHUB_WORKSPACE\/workflows\/n8n\/t08,target=\/workspace\/workflows\/n8n\/t08,readonly/);
   assert.match(quick, /^ {12}pytest\s*$/m);
   assert.match(quick, /key: pnpm-.*hashFiles\('apps\/web\/pnpm-lock.yaml'\)/);
   assert.doesNotMatch(quick, /docker compose|test:e2e/);
