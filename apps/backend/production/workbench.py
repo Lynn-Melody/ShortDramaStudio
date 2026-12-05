@@ -29,6 +29,7 @@ TASK_NAMES = {
     "episode_breakdown": "分集剧本结构化",
     "episode_assets": "分集关键素材制作",
     "character_asset": "人物素材 · {asset}",
+    "character_voice": "制作人物声线 · {asset}",
     "scene_asset": "场景素材 · {asset}",
     "prop_asset": "道具素材 · {asset}",
     "all_shot_images": "制作分集全部分镜图",

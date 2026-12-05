@@ -60,6 +60,7 @@ def test_readiness_and_worker_use_postgresql_18(client):
         "/api/v1/projects/{projectId}/tasks/{taskId}",
         "/api/v1/projects/{projectId}/tasks/{taskId}/retry",
         "/api/v1/projects/{projectId}/tasks/{taskId}/outputs",
+        "/api/v1/projects/{projectId}/tasks/{taskId}/character-voice",
         "/api/v1/projects/{projectId}/assets",
         "/api/v1/projects/{projectId}/assets/{assetId}/versions",
         "/api/v1/projects/{projectId}/asset-versions/{versionId}/preview",

@@ -90,6 +90,15 @@ class PropAsset(VisualAsset):
 VISUAL_ASSETS = {"character": CharacterAsset, "scene": SceneAsset, "prop": PropAsset}
 
 
+class CharacterVoice(BaseTask):
+    task_type = "character_voice"
+    timeout = timedelta(days=3)
+    retry_policy = RetryPolicy(max_delay=timedelta(seconds=15))
+
+    def on_processing(self):
+        return self.invoke_workflow(self.task_type, self.input, managed=True)
+
+
 class ShotImage(ManagedEpisodeLeaf):
     task_type = "shot_image"
     binding_field = "shotImageAgents"

@@ -35,6 +35,12 @@ HTTP 调用和本地 n8n 样例见[工作流接入](workflow-integration.md)。
 
 Worker 使用 `STUDIO_AGENT_SERVICE_URL` 和 `STUDIO_AGENT_RUN_TOKEN` 连接 Agent 服务。服务继续使用 [T08 注册的岗位契约](../workflows/n8n/README.md#t08-全剧规划)。故事定稿和视觉规划的 Agent 调用由平台 Worker 驱动。每轮提交或查询后，工作检查点记录 Agent 轮次编号和结果。同执行、同步骤键的传输重试沿用 Agent 服务的幂等接单。失败或超时使用既有供应商核查流程，核查平台执行和 Agent 服务的请求与作业证据。
 
+## 平台原生人物声线
+
+配置原生全剧规划后，可在 API 进程启用 `STUDIO_CHARACTER_VOICES=1`，并在平台 Worker 配置 `STUDIO_VOICE_DESIGN_API_KEY`。Compose 支持分别注入开关和凭据。项目创建时固定开关，改动配置后新建项目即可试用。
+
+全剧编剧为有台词的角色填写 `voiceDescription`。角色的 `name` 是采用记录中的标识，在同一全剧规划内保持唯一。制作任务使用 ElevenLabs Voice Design 生成试音 MP3，候选由平台存入私有对象存储。制片在任务的产出面板试听后采用一条，或退回本轮并用现有重试操作生成下一批。全局素材任务的 `voices` 记录角色名和确切的音频素材版本。 [Voice Design 接口](https://elevenlabs.io/docs/api-reference/text-to-voice/design)
+
 ## 平台原生分集剧本
 
 部署 API 时设置 `STUDIO_EPISODE_SCRIPT_AGENTS`，用 JSON 对象的 `writer` 和 `reviewer` 键绑定两个已启用 Agent 的 UUID。此配置可独立于原生全剧规划启用。平台在创建项目时固定分集编审绑定。同一项目 UUID 的重放沿用原绑定，未绑定的项目继续使用 `episode_script` n8n 工作流。

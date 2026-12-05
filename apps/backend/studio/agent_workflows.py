@@ -7,6 +7,7 @@ from rest_framework.exceptions import ValidationError
 
 from contracts.agent_run_v1 import AgentRun
 from contracts.production_v1 import validated
+from production.character_voice import advance_character_voice
 from production.episode_breakdown_workflow import episode_breakdown_step
 from production.episode_script_workflow import episode_script_step
 from production.global_visual_workflow import advance_global_visual_asset
@@ -49,6 +50,8 @@ def _request(method, path, request, *, params=None, data=None):
 
 
 def advance_workflow(request, inputs, checkpoint):
+    if request.name == "character_voice":
+        return advance_character_voice(request, inputs, checkpoint)
     if request.name == "global_visual_asset":
         return advance_global_visual_asset(request, inputs, checkpoint, _request)
     if request.name == "shot_image":
@@ -66,6 +69,9 @@ def advance_workflow(request, inputs, checkpoint):
              "schemaVersion": request.definition_version}
     if "runId" not in checkpoint:
         prompt = step.prompt
+        if request.name == "series_story" and inputs.get("characterVoices") and step.key in ("draft", "revise"):
+            prompt += (" 给有台词的角色填写 voiceDescription，用至少二十个字符描述常态声线、口音、音高和说话节奏。"
+                       "无台词人物省略 voiceDescription，各人物 name 保持唯一。")
         if request.name == "series_visual_plan" and inputs.get("imageReviewer"):
             prompt += (" 为场景描述入口、通道、关键陈设的相对位置及必须可见的剧情区域。"
                        "若关键区域确实需要补拍反向视角，在场景中额外填写 reverseViewPrompt，描述必须看见的区域。")

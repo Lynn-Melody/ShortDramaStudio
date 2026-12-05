@@ -1296,6 +1296,66 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: ''
+  /api/v1/projects/{projectId}/tasks/{taskId}/character-voice:
+    post:
+      operationId: character_voice_choose
+      summary: Adopt a character voice audition or reject the current batch
+      parameters:
+      - in: header
+        name: X-CSRFToken
+        schema:
+          type: string
+        description: csrfToken from GET /api/v1/session.
+        required: true
+      - in: path
+        name: projectId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      - in: path
+        name: taskId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - projects
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CharacterVoiceChoice'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
   /api/v1/projects/{projectId}/tasks/{taskId}/outputs:
     get:
       operationId: task_outputs_list
@@ -2208,18 +2268,35 @@ components:
       required:
       - name
       - profile
+    CharacterVoiceChoice:
+      type: object
+      properties:
+        executionId:
+          type: string
+          format: uuid
+        versionId:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: Choose an audition, or null to reject this batch.
+      required:
+      - executionId
+      - versionId
     CodeEnum:
       enum:
       - project_conflict
       - project_completed
       - retry_unavailable
       - provider_check_pending
+      - character_voice_choice_conflict
       type: string
       description: |-
         * `project_conflict` - project_conflict
         * `project_completed` - project_completed
         * `retry_unavailable` - retry_unavailable
         * `provider_check_pending` - provider_check_pending
+        * `character_voice_choice_conflict` - character_voice_choice_conflict
     Delivery:
       type: object
       properties:
@@ -2426,6 +2503,7 @@ components:
             * `project_completed` - project_completed
             * `retry_unavailable` - retry_unavailable
             * `provider_check_pending` - provider_check_pending
+            * `character_voice_choice_conflict` - character_voice_choice_conflict
       required:
       - detail
     ExecutionProviderJob:

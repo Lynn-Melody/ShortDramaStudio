@@ -163,6 +163,7 @@ class SeriesPlanInput(Object):
 class CharacterProfile(Object):
     name = Text(max_length=200)
     profile = Text()
+    voiceDescription = Text(min_length=20, max_length=1000, required=False)
 
 
 class SeriesStoryData(Object):
@@ -170,6 +171,9 @@ class SeriesStoryData(Object):
     world = Text()
     characters = CharacterProfile(many=True, required=False)
     episodes = EpisodeOutline(many=True, allow_empty=False)
+
+    def validate_characters(self, characters):
+        return ordered_unique(characters, "name") if any("voiceDescription" in role for role in characters) else characters
 
 
 class SeriesVisualPlanData(Object):

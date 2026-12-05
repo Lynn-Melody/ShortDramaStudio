@@ -118,6 +118,8 @@ export const api = {
   task: (id: string, taskId: string) => request<TaskDetail>('GET', `${project(id)}/tasks/${taskId}`),
   retry: (id: string, taskId: string) => request<TaskDetail>('POST', `${project(id)}/tasks/${taskId}/retry`),
   taskOutputs: (id: string, taskId: string) => request<TaskOutputs>('GET', `${project(id)}/tasks/${taskId}/outputs`),
+  chooseVoice: (id: string, taskId: string, choice: Schemas['CharacterVoiceChoice']) =>
+    request<void>('POST', `${project(id)}/tasks/${taskId}/character-voice`, choice),
   assets: (id: string, query: Query) => request<AssetList>('GET', withQuery(`${project(id)}/assets`, query)),
   assetVersions: (id: string, assetId: string) =>
     request<AssetVersionList>('GET', `${project(id)}/assets/${assetId}/versions`),

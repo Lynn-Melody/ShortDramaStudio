@@ -37,6 +37,9 @@ def create_project(idea, *, project_id=None, definition_version=None, scheduler=
             else:
                 raise ImproperlyConfigured("Native series planning requires STUDIO_SERIES_PLAN_AGENTS")
         inputs["agentBindings"] = bindings
+        voice_enabled = existing.input.get("characterVoices") if existing is not None else settings.CHARACTER_VOICES
+        if voice_enabled:
+            inputs["characterVoices"] = True
         reviewer = existing.input.get("imageReviewer") if existing is not None else settings.GLOBAL_IMAGE_REVIEWER
         if reviewer:
             inputs["imageReviewer"] = reviewer

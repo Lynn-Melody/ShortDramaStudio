@@ -125,6 +125,7 @@ SCHEDULER_TASK_CLASSES = (
     "production.leaves.EpisodeScript",
     "production.leaves.EpisodeBreakdown",
     "production.leaves.CharacterAsset",
+    "production.leaves.CharacterVoice",
     "production.leaves.SceneAsset",
     "production.leaves.PropAsset",
     "production.leaves.ShotImage",
@@ -170,3 +171,5 @@ except ValueError as exc:
     raise ImproperlyConfigured("STUDIO_GLOBAL_IMAGE_REVIEWER must be an Agent UUID") from exc
 IMAGE_MEDIA_URL = os.getenv("STUDIO_IMAGE_MEDIA_URL", "")
 IMAGE_MEDIA_TOKEN = os.getenv("STUDIO_IMAGE_MEDIA_TOKEN", "")
+CHARACTER_VOICES = os.getenv("STUDIO_CHARACTER_VOICES") == "1"
+VOICE_DESIGN_API_KEY = os.getenv("STUDIO_VOICE_DESIGN_API_KEY", "")

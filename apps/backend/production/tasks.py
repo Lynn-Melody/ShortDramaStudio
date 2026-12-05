@@ -36,6 +36,11 @@ class ShortDrama(ProductionTask):
             inputs = {"assets": plan["assets"], "visualGuide": plan["visualGuide"]}
             if reviewer := self.input.get("imageReviewer"):
                 inputs["imageReviewer"] = reviewer
+            if self.input.get("characterVoices"):
+                inputs["voices"] = [
+                    {"title": role["name"], "description": role["voiceDescription"]}
+                    for role in plan.get("characters", ()) if "voiceDescription" in role
+                ]
             return self.wait_for_stage("global_assets", GlobalAssets, inputs)
         if self.cur_step == 2:
             inputs = {
@@ -47,27 +52,44 @@ class ShortDrama(ProductionTask):
 
 
 class AssetBatch(ProductionTask):
+    def voice_keys(self):
+        return ()
+
     def on_init(self):
-        self.child_keys = tuple(asset["assetKey"] for asset in self.input["assets"])
+        self.child_keys = (*[asset["assetKey"] for asset in self.input["assets"]], *self.voice_keys())
         self.child_total = len(self.child_keys)
 
     def on_processing(self):
         if not self.child_keys:
             return self.finish({"versions": {}}, reason="No missing visual assets")
         if self.cur_step == 0:
-            context = {key: value for key, value in self.input.items() if key != "assets"}
+            context = {key: value for key, value in self.input.items() if key not in ("assets", "voices")}
             children = [
                 self.child(asset["assetKey"], leaves.VISUAL_ASSETS[asset["kind"]], {
                     **context, "asset": asset,
                 })
                 for asset in self.input["assets"]
             ]
+            children.extend(
+                self.child(key, leaves.CharacterVoice, {"asset": voice})
+                for key, voice in zip(self.voice_keys(), self.input.get("voices", ()), strict=True)
+            )
             return self.wait_for_children(children, self.child_keys, next_step=1)
-        return self.finish({"versions": {key: self.child_output(key)["asset"] for key in self.child_keys}})
+        versions = {asset["assetKey"]: self.child_output(asset["assetKey"])["asset"] for asset in self.input["assets"]}
+        output = {"versions": versions}
+        if voice_keys := self.voice_keys():
+            output["voices"] = {
+                voice["title"]: self.child_output(key)["asset"]
+                for key, voice in zip(voice_keys, self.input["voices"], strict=True)
+            }
+        return self.finish(output)
 
 
 class GlobalAssets(AssetBatch):
     task_type = "global_assets"
+
+    def voice_keys(self):
+        return tuple(f"production:voice:{n}" for n in range(len(self.input.get("voices", ()))))
 
 
 class EpisodeAssets(AssetBatch):

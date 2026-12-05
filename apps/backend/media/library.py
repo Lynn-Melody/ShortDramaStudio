@@ -69,10 +69,10 @@ def adopted_version_ids(project, items, version_ids):
                           *(cue.get("audio") for cue in sound)])
     for deliveries in Episode.objects.filter(pk__in=episodes, project=project).values_list("deliveries", flat=True):
         adopted |= _refs(deliveries.values())
-    if any(item.kind in VISUAL_KINDS for item in items):
+    if any(item.kind in (*VISUAL_KINDS, "audio") for item in items):
         adopted.update(
             Task.objects.filter(
-                schedule_id=project.pk, task_type__in=[f"{kind}_asset" for kind in VISUAL_KINDS],
+                schedule_id=project.pk, task_type__in=[*(f"{kind}_asset" for kind in VISUAL_KINDS), "character_voice"],
                 state=TaskState.COMPLETED,
             ).annotate(version=KT("output__asset__versionId"))
             .filter(version__in=[str(version) for version in version_ids]).values_list("version", flat=True)
