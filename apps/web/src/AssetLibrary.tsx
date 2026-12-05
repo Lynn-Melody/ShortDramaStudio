@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   api, type AssetCard, type AssetVersion, type DeliveryList, type ProjectDetail, type TaskOutputs,
@@ -305,10 +305,34 @@ function OutputList({ project, output, onBack, onPreview, listRef }: ListProps &
   output: OutputView
   onBack: () => void
 }) {
+  const client = useQueryClient()
+  const poll = usePollInterval()
   const outputs = useQuery<TaskOutputs>({
     queryKey: ['task-outputs', project.id, output.id],
     queryFn: () => api.taskOutputs(project.id, output.id),
+    refetchInterval: query => query.state.data?.task.taskType === 'character_voice' &&
+      query.state.data.task.state !== 'completed' ? poll : false,
   })
+  const isVoice = outputs.data?.task.taskType === 'character_voice'
+  const task = useQuery({
+    queryKey: ['task', project.id, output.id],
+    queryFn: () => api.task(project.id, output.id),
+    enabled: isVoice,
+    refetchInterval: task => task.state.data?.state === 'running' ? poll : false,
+  }).data
+  const execution = task?.state === 'running' && task.currentExecution?.state === 'accepted'
+    ? task.currentExecution.id : undefined
+  const choice = useMutation({
+    mutationFn: ({ executionId, versionId }: { executionId: string; versionId: string | null }) =>
+      api.chooseVoice(project.id, output.id, { executionId, versionId }),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['task-outputs', project.id, output.id] }),
+        client.invalidateQueries({ queryKey: ['task', project.id, output.id] }),
+      ])
+    },
+  })
+  const submitted = choice.isSuccess && choice.variables?.executionId === execution
   const back = useRef<HTMLButtonElement>(null)
   useEffect(() => back.current?.focus({ preventScroll: true }), [output.id])
   const versions = outputs.data?.versions ?? []
@@ -318,6 +342,12 @@ function OutputList({ project, output, onBack, onPreview, listRef }: ListProps &
         <button ref={back} type="button" onClick={onBack}>← 返回素材库</button>
         <strong>{output.name}</strong>
         <span className="asset-count">{versions.length} 个产出</span>
+        {execution && versions.some(version => version.executionId === execution) && (
+          <button type="button" disabled={choice.isPending || submitted}
+            onClick={() => choice.mutate({ executionId: execution, versionId: null })}>退回本轮候选</button>
+        )}
+        {choice.isError && <p role="alert" className="error">{choice.error.message}</p>}
+        {submitted && <p role="status">已提交，等待任务更新</p>}
       </div>
       <div ref={listRef} className="asset-list">
         {outputs.isError && <p role="alert" className="error">产出加载失败：{(outputs.error as Error).message}</p>}
@@ -331,14 +361,18 @@ function OutputList({ project, output, onBack, onPreview, listRef }: ListProps &
           <article key={version.id} className="asset-card" aria-label={version.asset.title}>
             <button type="button" className="asset-main" onClick={() => onPreview({ version, title: version.asset.title })}>
               <span className={`asset-cover ${version.asset.kind}`}><span>{KIND_LABELS[version.asset.kind]}</span></span>
-              <span className="asset-title">{version.asset.title}</span>
+              <span className="asset-title">{isVoice ? version.title : version.asset.title}</span>
               <span className="asset-meta">
-                <span>{version.slot}</span>
+                {!isVoice && <span>{version.slot}</span>}
                 {version.asset.episode && <span>第 {version.asset.episode.number} 集</span>}
                 {version.asset.shot && <span>镜头 {version.asset.shot.number}</span>}
                 {version.adopted && <span className="adopted">已采用</span>}
               </span>
             </button>
+            {execution && version.executionId === execution && (
+              <button type="button" className="version" disabled={choice.isPending || submitted}
+                onClick={() => choice.mutate({ executionId: execution, versionId: version.id })}>采用该声线</button>
+            )}
           </article>
         ))}
         {outputs.isSuccess && !versions.length && !outputs.data.documents.length && <p className="empty">该任务没有媒体产出</p>}

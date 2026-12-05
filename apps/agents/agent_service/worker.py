@@ -103,6 +103,8 @@ class Worker:
                     return
                 if summary is not None:
                     payload = context.with_summary(run, payload, summary, summary_attempt)
+            if run.snapshot["role"] == "image_reviewer":
+                payload = {**payload, "inputImages": self.platform.review_images(run)}
             answer = self._call(run, generation, adapter, "answer", payload=payload)
         if answer is not None:
             self._finish_answer(run, generation, answer)

@@ -1,0 +1,343 @@
+import json
+import shutil
+import subprocess
+import wave
+from base64 import b64decode, b64encode
+from contextlib import nullcontext
+from io import BytesIO
+
+import httpx
+import pytest
+from botocore.exceptions import ClientError
+from django.utils import timezone
+from PIL import Image
+from rest_framework.test import APIClient
+
+from media.models import AssetVersion, ExecutionUpload
+from media.workflow_outputs import prepare_workflow_outputs
+from production.models import CharacterVoiceDecision, Shot
+from production.services import create_project
+from production.shot_video_workflow import TASKS_URL
+from scheduler.models import Dispatch, DispatchKind, Task, TaskState
+from scheduler.service import PROVIDER_CHECK
+from scheduler.tasks import Completed
+from scheduler.worker import Worker
+from studio.agent_workflows import advance_workflow
+from test_production import CUE, LINE, SCENE, VOICEOVER, Pipeline, fake_result
+from test_series_plan_refactor import IDEA, STORY, VISUAL, AgentRuntime
+
+
+MODEL = "doubao-seedance-2-5-260628"
+DIRECTOR = "The conductor watches the carriage doors close."
+SECOND = {**LINE, "lineId": "attendant", "speaker": "Attendant", "text": "Your pass."}
+RESULT_URL = "https://example.tos-cn-beijing.volces.com/shot.mp4?token=secret"
+DESCRIPTION = "成年人的普通话声线，中音区，节奏平稳，吐字清楚。"
+
+
+class PrivateObjects:
+    def __init__(self):
+        self.objects = {}
+
+    def close(self):
+        pass
+
+    def put_object(self, Bucket, Key, Body, ContentType, ContentLength, Metadata=None, **_):
+        assert Bucket == "test-media" and Key not in self.objects
+        data = Body.read() if hasattr(Body, "read") else Body
+        assert len(data) == ContentLength
+        self.objects[Key] = (data, ContentType, Metadata or {})
+
+    def head_object(self, Bucket, Key):
+        if Key not in self.objects:
+            raise ClientError({"ResponseMetadata": {"HTTPStatusCode": 404}}, "HeadObject")
+        data, mime, metadata = self.objects[Key]
+        return {"ContentLength": len(data), "ContentType": mime, "Metadata": metadata, "ETag": '"test"'}
+
+    def get_object(self, Bucket, Key):
+        return {**self.head_object(Bucket, Key), "Body": BytesIO(self.objects[Key][0])}
+
+
+class NativePipeline(Pipeline):
+    def __init__(self, settings, monkeypatch, *, dialogue=(), auditions=(), response="pending", cut=None):
+        super().__init__()
+        self.agent = AgentRuntime(settings, monkeypatch)
+        self.agent.art_fails = self.agent.drop_response = False
+        characters = [{**role, "voiceDescription": f"{role['name']}：{DESCRIPTION}"} for role in (
+            *STORY["characters"], {"name": "Attendant", "profile": "Station staff"},
+        )] if auditions else []
+        self.agent.revision["draft"] = {**STORY, "characters": characters}
+        settings.CHARACTER_VOICES = True
+        settings.NATIVE_VIDEO_MODEL = MODEL
+        settings.SEEDANCE_API_KEY = "seedance-fixture"
+        settings.STUDIO_MEDIA_BUCKET = "test-media"
+        settings.VOICE_DESIGN_API_KEY = "voice-fixture"
+        self.storage = PrivateObjects()
+        self.dialogue, self.auditions, self.response, self.cut = dialogue, auditions, response, cut
+        self.posts, self.polls, self.downloads, self.edit_inputs = [], [], [], []
+        self.generated = b""
+        image = BytesIO()
+        Image.new("RGB", (320, 320), (0, 0, 255)).save(image, format="PNG")
+        self.first_frame = image.getvalue()
+        monkeypatch.setattr(httpx, "request", self.request)
+        monkeypatch.setattr(httpx, "post", self.audition)
+        monkeypatch.setattr(httpx, "put", self.voice_upload)
+        monkeypatch.setattr(httpx, "stream", self.download)
+        for path in ("media.workflow_outputs", "production.global_visual_workflow", "production.shot_video_workflow"):
+            monkeypatch.setattr(f"{path}.storage_client", lambda: self.storage)
+        monkeypatch.setattr("media.uploads.sign_upload", lambda upload, deadline: (
+            f"http://objects/{upload.object_key}", {"Content-Type": upload.content_type}, deadline,
+        ))
+
+    def request(self, method, url, **kwargs):
+        if not url.startswith(TASKS_URL):
+            response = self.agent.request(method, url, **kwargs)
+            if method == "POST" and kwargs["json"]["stepVersion"] == "series-plan-art-v1":
+                run = response.json()
+                run["result"]["data"] = {**VISUAL, "assets": [SCENE]}
+                self.agent.runs[run["id"]] = run
+                return httpx.Response(200, json=run)
+            return response
+        assert kwargs["headers"]["Authorization"] == "Bearer seedance-fixture"
+        assert not kwargs["trust_env"]
+        if method == "POST":
+            self.posts.append(json.loads(kwargs["content"]))
+            if self.response == "unknown":
+                raise httpx.ReadTimeout("Connection lost after submission")
+            return httpx.Response(200, json={"id": f"seedance-{len(self.posts)}"})
+        job_id = url.rsplit("/", 1)[-1]
+        self.polls.append(job_id)
+        if self.response == "failed":
+            return httpx.Response(200, json={"id": job_id, "model": MODEL, "status": "failed",
+                                             "error": {"code": "InternalError", "message": "Job failed"}})
+        if self.response == "pending":
+            if self.polls.count(job_id) == 1:
+                raise httpx.ReadTimeout("Status endpoint temporarily unavailable")
+            if self.polls.count(job_id) == 2:
+                return httpx.Response(200, json={"id": job_id, "status": "running"})
+        return httpx.Response(200, json={
+            "id": job_id, "status": "succeeded", "model": MODEL, "content": {"video_url": RESULT_URL},
+        })
+
+    def download(self, method, url, **kwargs):
+        assert url == RESULT_URL and "headers" not in kwargs
+        self.downloads.append(url)
+        return nullcontext(httpx.Response(200, content=self.generated, request=httpx.Request(method, url)))
+
+    def audition(self, url, *, json, headers, **_):
+        assert url.endswith("/text-to-voice/design") and headers["xi-api-key"] == "voice-fixture"
+        name = json["voice_description"].split("：")[0]
+        return httpx.Response(200, json={"previews": [
+            {"audio_base_64": b64encode(data).decode()} for data in self.auditions[name]
+        ]})
+
+    def voice_upload(self, url, *, content, headers, **_):
+        self.storage.put_object(
+            "test-media", url.removeprefix("http://objects/"), content, headers["Content-Type"], len(content),
+        )
+        return httpx.Response(200, request=httpx.Request("PUT", url))
+
+    def complete_external(self, request, inputs):
+        task_type = request.task_type
+        assert task_type not in ("shot_dialogue", "shot_sound", "shot_video")
+        outcome = fake_result(task_type, inputs)
+        if task_type == "episode_breakdown":
+            shot = {
+                "sceneId": "station", "description": DIRECTOR, "estimatedDurationMs": 4000,
+                "assetKeys": [], "dialogue": list(self.dialogue), "sound": [CUE], "transition": "cut",
+            }
+            shots = [shot]
+            if self.dialogue:
+                following = {**shot, "transition": "continue", "description": "The same carriage moves.", "dialogue": []}
+                if self.cut is not None:
+                    following["sourceOutMs"] = self.cut
+                shots.append(following)
+            outcome = Completed({"data": {"shots": shots, "assets": []}, "outputs": []})
+        elif task_type == "episode_edit":
+            self.edit_inputs.append(inputs)
+        execution = Task.objects.get(pk=request.task_id).current_execution
+        for descriptor in outcome.output["outputs"]:
+            if task_type in ("scene_asset", "shot_image"):
+                data, mime = self.first_frame, "image/png"
+            else:
+                data, mime = b"fixture delivery", {
+                    "video": "video/mp4", "subtitles": "text/vtt", "timeline": "application/json",
+                }[descriptor["kind"]]
+            upload = ExecutionUpload.objects.create(
+                id=descriptor["uploadId"], execution=execution, slot=descriptor["slot"], bucket="test-media",
+                object_key=descriptor["uploadId"], size_bytes=len(data), content_type=mime,
+            )
+            self.storage.put_object(upload.bucket, upload.object_key, data, mime, len(data))
+        assert self.scheduler.submit_workflow_result(
+            execution.pk, outcome, prepare_outputs=prepare_workflow_outputs,
+        ) == "applied"
+        self.pending.pop(execution.pk)
+
+    def tick_until(self, predicate):
+        for _ in range(240):
+            if predicate():
+                return
+            for request, inputs in list(self.pending.values()):
+                self.complete_external(request, inputs)
+            Dispatch.objects.filter(kind=DispatchKind.MANAGED, delivered_at__isnull=True).exclude(
+                payload__name="character_voice", payload__checkpoint__auditionsReady=True,
+                execution__charactervoicedecision__isnull=True,
+            ).update(available_at=timezone.now())
+            Worker(self.scheduler, dispatch_workflow=self.accept, advance_workflow=advance_workflow,
+                   managed_prepare_outputs=prepare_workflow_outputs).tick()
+        pytest.fail(f"Native video pipeline stalled: {list(Task.objects.exclude(state=TaskState.COMPLETED).values_list(
+            'task_type', 'state', 'blocked_reason', 'current_execution__result',
+        ))}")
+
+
+def generated_media(tmp_path, *, with_audio=True):
+    tmp_path.mkdir(exist_ok=True)
+    output = tmp_path / "seedance-result.mp4"
+    sources = ["-f", "lavfi", "-i", "color=c=red:s=320x320:r=25"]
+    if with_audio:
+        sources += ["-f", "lavfi", "-i", "sine=frequency=800:sample_rate=24000"]
+    subprocess.run(["ffmpeg", "-v", "error", *sources, "-t", "4", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", str(output)], check=True, timeout=15)
+    return output.read_bytes()
+
+
+def audition_clip(frequency):
+    return subprocess.check_output([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"sine=frequency={frequency}:sample_rate=24000",
+        "-t", "5", "-c:a", "libmp3lame", "-f", "mp3", "pipe:1",
+    ], timeout=10)
+
+
+def reference_frequency(content):
+    raw = b64decode(content["audio_url"]["url"].removeprefix("data:audio/wav;base64,"))
+    with wave.open(BytesIO(raw)) as wav:
+        assert wav.getnframes() == 72_000 and wav.getframerate() == 24_000
+        samples = memoryview(wav.readframes(wav.getnframes())).cast("h")
+    upward = sum(left < 0 <= right for left, right in zip(samples, samples[1:]))
+    return upward / 3
+
+
+requires_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+                                     reason="This media integration requires FFmpeg and FFprobe.")
+pytestmark = pytest.mark.django_db(transaction=True)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("cut", [None, 3200])
+def test_fixed_voices_and_continuation_at_project_entry(cut, settings, monkeypatch, tmp_path, django_user_model):
+    auditions = {
+        "Mei": [audition_clip(200), audition_clip(450)],
+        "Attendant": [audition_clip(300), audition_clip(600)],
+    }
+    pipeline = NativePipeline(settings, monkeypatch, dialogue=[SECOND, LINE, VOICEOVER], auditions=auditions, cut=cut)
+    pipeline.generated = generated_media(tmp_path)
+    settings.NATIVE_VIDEO_MODEL = ""
+    legacy, original = create_project("Prior project")
+    settings.NATIVE_VIDEO_MODEL = MODEL
+    project, root = create_project(IDEA)
+    assert "nativeVideoModel" not in create_project("Prior project", project_id=legacy.pk)[1].input
+    assert "nativeVideoModel" not in original.input
+    settings.NATIVE_VIDEO_MODEL = ""
+    assert create_project(IDEA, project_id=project.pk)[1].input["nativeVideoModel"] == MODEL
+    pipeline.scheduler.set_enabled(project.pk, True)
+    pipeline.tick_until(lambda: AssetVersion.objects.filter(asset__kind="audio").count() == 4)
+    assert pipeline.posts == []
+    api = APIClient()
+    api.force_login(django_user_model.objects.create_user(username="producer"))
+    adopted = {}
+    for voice in Task.objects.filter(task_type="character_voice").select_related("current_execution"):
+        candidate = AssetVersion.objects.get(upload__execution=voice.current_execution, upload__slot__startswith="audition-2-")
+        endpoint = f"/api/v1/projects/{project.pk}/tasks/{voice.pk}/character-voice"
+        assert api.post(endpoint, {"executionId": str(voice.current_execution_id), "versionId": str(candidate.pk)},
+                        format="json").status_code == 204
+        adopted[voice.input["asset"]["title"]] = str(candidate.pk)
+    assert CharacterVoiceDecision.objects.count() == 2
+    pipeline.tick_until(lambda: bool(pipeline.posts))
+    assert len(pipeline.posts) == 1
+    [first] = Task.objects.filter(task_type="shot_video")
+    assert [voice["asset"]["versionId"] for voice in first.input["voices"]] == [adopted["Attendant"], adopted["Mei"]]
+    data = pipeline.posts[0]
+    assert data["model"] == MODEL and data["generate_audio"] and data["output_format"] == "mp4"
+    assert [row["role"] for row in data["content"][1:]] == ["reference_image", "reference_audio", "reference_audio"]
+    text = data["content"][0]["text"]
+    assert DIRECTOR in text and CUE["description"] in text
+    assert '人物 "Attendant" 的所有台词只使用 @音频1' in text
+    assert '人物 "Mei" 的所有台词只使用 @音频2' in text
+    assert text.index("Your pass.") < text.index("Wait!") < text.index("Nobody heard.")
+    assert reference_frequency(data["content"][2]) == pytest.approx(600, abs=2)
+    assert reference_frequency(data["content"][3]) == pytest.approx(450, abs=2)
+
+    if cut:
+        pipeline.tick_until(lambda: Task.objects.filter(blocked_reason="invalid_continuation_out").exists())
+        assert len(pipeline.posts) == 1
+        return
+    pending_handoff = Dispatch.objects.filter(kind=DispatchKind.MANAGED, payload__checkpoint__has_key="handoff")
+    pipeline.tick_until(pending_handoff.exists)
+    dispatch = pending_handoff.get()
+    handoff_upload = dispatch.payload["checkpoint"]["handoff"]["uploadId"]
+    # Model a lease lost after uploading the frame and before persisting the checkpoint.
+    dispatch.payload["checkpoint"] = {}
+    dispatch.save(update_fields=["payload"])
+    pipeline.tick_until(lambda: Task.objects.filter(pk=root.pk, state=TaskState.COMPLETED).exists())
+    assert pipeline.polls == ["seedance-1"] * 3 + ["seedance-2"] * 3
+    assert len(pipeline.posts) == len(pipeline.downloads) == 2
+    shots = list(Shot.objects.order_by("number"))
+    assert shots[1].video["handoff"]["source"] == shots[0].video["video"]
+    assert shots[1].video["handoff"]["frameMs"] == 3960
+    assert [shot.video["nativeAudio"] for shot in shots] == [{"hasDialogue": True}, {"hasDialogue": False}]
+    assert all(shot.dialogue == shot.sound == [] for shot in shots)
+    for shot in shots:
+        version = AssetVersion.objects.get(pk=shot.video["video"]["versionId"])
+        assert pipeline.storage.objects[version.upload.object_key][0] == pipeline.generated
+    next_image = pipeline.posts[1]["content"][1]
+    assert next_image["role"] == "first_frame" and len(pipeline.posts[1]["content"]) == 2
+    raw = b64decode(next_image["image_url"]["url"].removeprefix("data:image/png;base64,"))
+    handoff = AssetVersion.objects.get(pk=shots[1].video["handoff"]["frame"]["versionId"])
+    assert str(handoff.upload_id) == handoff_upload
+    assert pipeline.storage.objects[handoff.upload.object_key][0] == raw
+    with Image.open(BytesIO(raw)) as image:
+        red, green, blue = image.getpixel((10, 10))
+        assert red > 200 and green < 20 and blue < 20
+    [edit] = pipeline.edit_inputs
+    assert edit["shots"][1]["handoff"]["outMs"] == 4000
+    assert all(not shot["sound"] and not shot["dialogue"] and "nativeAudio" in shot for shot in edit["shots"])
+    versions = api.get(f"/api/v1/projects/{project.pk}/tasks/{first.pk}/outputs").json()["versions"]
+    assert versions[0]["adopted"] and versions[0]["contentType"] == "video/mp4"
+
+
+@pytest.mark.parametrize("problem", ["unknown", "missing_voice", "silent", "failed"])
+def test_provider_safety_and_recovery(problem, settings, monkeypatch, tmp_path):
+    if problem == "silent" and (not shutil.which("ffmpeg") or not shutil.which("ffprobe")):
+        pytest.skip("This media integration requires FFmpeg and FFprobe.")
+    if problem in ("unknown", "failed"):
+        monkeypatch.setattr("production.shot_video_workflow.which", lambda executable: executable)
+    pipeline = NativePipeline(settings, monkeypatch, response=problem,
+                              dialogue=[LINE] if problem == "missing_voice" else [])
+    if problem == "silent":
+        pipeline.generated = generated_media(tmp_path, with_audio=False)
+    project, root = create_project(IDEA)
+    pipeline.scheduler.set_enabled(project.pk, True)
+    pipeline.tick_until(lambda: Task.objects.exclude(blocked_reason="").exists())
+    [failed] = Task.objects.exclude(blocked_reason="").select_related("current_execution")
+    if problem == "missing_voice":
+        assert failed.blocked_reason == "native_voice_missing" and pipeline.posts == []
+        return
+    assert failed.blocked_reason == PROVIDER_CHECK and len(pipeline.posts) == 1
+    execution = failed.current_execution
+    assert execution.result["error_code"] == {
+        "unknown": "seedance_submit_unknown", "silent": "seedance_video_missing_audio", "failed": "seedance_failed",
+    }[problem]
+    assert execution.provider_requests_reserved
+    assert not AssetVersion.objects.filter(asset__kind="video").exists()
+    for _ in range(5):
+        pipeline.worker.tick()
+    assert len(pipeline.posts) == 1
+    if problem in ("silent", "failed"):
+        assert execution.provider_jobs == {"seedance-video": {"provider": "seedance", "job_id": "seedance-1"}}
+    if problem == "failed":
+        assert pipeline.downloads == []
+    if problem == "silent":
+        pipeline.scheduler.confirm_provider_jobs_inactive(execution.pk, jobs=execution.provider_jobs)
+        pipeline.scheduler.retry(project.pk, failed.pk)
+        pipeline.generated = generated_media(tmp_path / "retry")
+        pipeline.tick_until(lambda: Task.objects.filter(pk=root.pk, state=TaskState.COMPLETED).exists())
+        assert len(pipeline.posts) == 2

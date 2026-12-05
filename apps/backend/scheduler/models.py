@@ -23,6 +23,7 @@ class ExecutionState(models.TextChoices):
 class DispatchKind(models.TextChoices):
     LOCAL = "local"
     WORKFLOW = "workflow"
+    MANAGED = "managed"
 
 
 class Schedule(models.Model):

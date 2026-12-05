@@ -109,6 +109,10 @@ def accept(data, caller, platform=None):
         role_schema = registry.role(data["role"], data["stepVersion"]) if data["role"] in registry.ROLES else None
         if role_schema is None:
             raise ValidationError({"role": ["No output contract is registered for this role and step version."]})
+        if data["role"] == "image_reviewer" and (
+            "image" not in model["capabilities"] or not permitted["fixedInput"].get("candidateUploadId")
+        ):
+            raise ValidationError({"role": ["Image review requires a visual model and an authorized candidate upload."]})
         skills = current_skills(config.skill_ids, lock=True)
         prompt = redact(data["prompt"])
         if "sessionName" in data:

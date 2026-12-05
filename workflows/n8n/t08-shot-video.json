@@ -445,7 +445,7 @@
     },
     {
       "parameters": {
-        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"videoProducer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for videoProducer.\");\n}\nconst prompt = \"结合表演说明、平台固定的首尾帧、对口型音频和目标时长提供图生视频指令。\" + '\\n' + JSON.stringify({ direction: $(\"\\u5206\\u955c\\u5bfc\\u6f14 \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/videoProducer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"shot_video.plan\", role: \"video_producer\", stepVersion: \"shot-video-v1\", preserveTurns: [], inputRefs: (() => {\n      const input = $('Accept').first().json.input;\n      const refs = [input.firstFrame, input.lastFrame, ...input.lipSync.map(line => line.audio)].filter(Boolean);\n      return [...new Map(refs.map(ref => [ref.versionId, ref])).values()];\n    })() } }];"
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"videoProducer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for videoProducer.\");\n}\nconst prompt = \"结合表演说明、平台固定的首尾帧、对口型音频和目标时长提供图生视频指令。有 continuation 时从上一镜实际交接帧接拍，延续接缝处动作和道具位置。\" + '\\n' + JSON.stringify({ direction: $(\"\\u5206\\u955c\\u5bfc\\u6f14 \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/videoProducer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"shot_video.plan\", role: \"video_producer\", stepVersion: \"shot-video-v1\", preserveTurns: [], inputRefs: (() => {\n      const input = $('Accept').first().json.input;\n      const refs = [input.firstFrame, input.lastFrame, ...input.lipSync.map(line => line.audio)].filter(Boolean);\n      return [...new Map(refs.map(ref => [ref.versionId, ref])).values()];\n    })() } }];"
       },
       "id": "c82c9964-3af8-50e2-9fea-09b1292cb38c",
       "name": "分镜视频方案 · prepare",
@@ -715,7 +715,20 @@
     },
     {
       "parameters": {
-        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, taskType: $(\"Dispatch\").first().json.body.taskType, deadlineAt: $('Dispatch').first().json.body.deadlineAt, input: $(\"Accept\").first().json.input, plan: $(\"\\u5206\\u955c\\u89c6\\u9891\\u65b9\\u6848 \\u00b7 output\").first().json.result.data } }];"
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nreturn $input.all();"
+      },
+      "id": "18a93480-d201-5b18-b963-7e48481c1c1c",
+      "name": "Check media eligibility",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, taskType: $(\"Dispatch\").first().json.body.taskType, deadlineAt: $('Dispatch').first().json.body.deadlineAt, input: $(\"Accept\").first().json.input, plan: $(\"\\u5206\\u955c\\u89c6\\u9891\\u65b9\\u6848 \\u00b7 output\").first().json.result.data, ...($(\"Accept\").first().json.input.continuation ? { sourceRead: $input.first().json } : {}) } }];"
       },
       "id": "53381dde-e7c9-5c7c-bafd-ac0a219ecf46",
       "name": "Prepare media request",
@@ -822,7 +835,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const input = $('Accept').first().json.input;\nconst { taskType } = $('Dispatch').first().json.body;\nconst { files } = $('Generate media').first().json;\nconst episodeKey = 'production:e' + input.episodeNumber;\nconst shotKey = episodeKey + ':s' + input.shotNumber;\nconst maximumDuration = 86400000;\nlet data = {};\nlet outputs = [];\nfunction output(slot, assetKey, kind) {\n  return { slot, assetKey, kind, title: assetKey };\n}\nswitch (taskType) {\n  case 'character_asset':\n  case 'scene_asset':\n  case 'prop_asset':\n    outputs = [output('main', input.asset.assetKey, input.asset.kind)];\n    data = { selectedSlot: 'main' };\n    break;\n  case 'shot_image':\n    outputs = [output('main', shotKey + ':image', 'image')];\n    data = { selectedSlot: 'main' };\n    break;\n  case 'shot_video': {\n    const durationMs = files[0]?.durationMs;\n    if (!Number.isInteger(durationMs) || durationMs < input.targetDurationMs || durationMs > maximumDuration) {\n      throw new Error('Video duration does not cover the shot target.');\n    }\n    outputs = [output('main', shotKey + ':video', 'video')];\n    data = { selectedSlot: 'main', durationMs };\n    break;\n  }\n  case 'shot_sound':\n    outputs = input.sound.map((cue, index) => output('sound-' + (index + 1), shotKey + ':sound:' + (index + 1), 'audio'));\n    data = { takes: input.sound.map((cue, index) => ({ cueId: cue.cueId, slot: outputs[index].slot })) };\n    break;\n  case 'shot_dialogue': {\n    let nextStart = 0;\n    outputs = input.dialogue.map((line, index) => output('line-' + (index + 1), shotKey + ':dialogue:' + (index + 1), 'audio'));\n    data = { takes: input.dialogue.map((line, index) => {\n      const slot = outputs[index].slot;\n      const durationMs = files.find(file => file.slot === slot)?.durationMs;\n      if (!Number.isInteger(durationMs) || durationMs < 1 || nextStart + durationMs + 250 > maximumDuration) {\n        throw new Error('Invalid measured dialogue duration.');\n      }\n      const startMs = nextStart;\n      const endMs = startMs + durationMs;\n      nextStart = endMs + 100;\n      return { lineId: line.lineId, slot, startMs, durationMs, endMs };\n    }) };\n    break;\n  }\n  case 'episode_edit':\n    outputs = ['video', 'subtitles', 'timeline'].map(slot => output(slot, episodeKey + ':' + slot, slot));\n    break;\n  default:\n    throw new Error('Unexpected media task type.');\n}\nif (outputs.length !== files.length) throw new Error('Media output count mismatch.');\nconst contentPatterns = {\n  character: /^image\\//, scene: /^image\\//, prop: /^image\\//, image: /^image\\//,\n  audio: /^audio\\//, video: /^video\\//, subtitles: /^text\\/vtt$/, timeline: /^application\\/json$/,\n};\nconst uploads = outputs.map(({ slot, kind }) => {\n  const file = files.find(candidate => candidate.slot === slot);\n  if (!file || !Number.isSafeInteger(file.sizeBytes) || file.sizeBytes < 1 || file.sizeBytes > 5 * 1024 ** 3\n      || typeof file.contentType !== 'string' || !contentPatterns[kind].test(file.contentType)) {\n    throw new Error('Invalid file manifest for slot ' + slot);\n  }\n  return { slot, sizeBytes: file.sizeBytes, contentType: file.contentType };\n});\nreturn [{ json: { data, outputs, uploads } }];"
+        "jsCode": "const input = $('Accept').first().json.input;\nconst { taskType } = $('Dispatch').first().json.body;\nconst { files } = $('Generate media').first().json;\nconst episodeKey = 'production:e' + input.episodeNumber;\nconst shotKey = episodeKey + ':s' + input.shotNumber;\nconst maximumDuration = 86400000;\nlet data = {};\nlet outputs = [];\nfunction output(slot, assetKey, kind) {\n  return { slot, assetKey, kind, title: assetKey };\n}\nswitch (taskType) {\n  case 'character_asset':\n  case 'scene_asset':\n  case 'prop_asset':\n    outputs = [output('main', input.asset.assetKey, input.asset.kind)];\n    data = { selectedSlot: 'main' };\n    break;\n  case 'shot_image':\n    outputs = [output('main', shotKey + ':image', 'image')];\n    data = { selectedSlot: 'main' };\n    break;\n  case 'shot_video': {\n    const durationMs = files.find(file => file.slot === 'main')?.durationMs;\n    if (!Number.isInteger(durationMs) || durationMs < input.targetDurationMs || durationMs > maximumDuration) {\n      throw new Error('Video duration does not cover the shot target.');\n    }\n    outputs = [output('main', shotKey + ':video', 'video')];\n    data = { selectedSlot: 'main', durationMs };\n    if (input.continuation) {\n      const { handoff } = $('Generate media').first().json;\n      if (!handoff || handoff.outMs !== input.continuation.outMs || !Number.isInteger(handoff.frameMs)\n          || handoff.frameMs < 0 || handoff.frameMs >= handoff.outMs) {\n        throw new Error('Media tool did not report the fixed continuation out point.');\n      }\n      outputs.push(output('handoff', shotKey + ':handoff', 'image'));\n      data.handoff = { frameMs: handoff.frameMs, outMs: handoff.outMs };\n    }\n    break;\n  }\n  case 'shot_sound':\n    outputs = input.sound.map((cue, index) => output('sound-' + (index + 1), shotKey + ':sound:' + (index + 1), 'audio'));\n    data = { takes: input.sound.map((cue, index) => ({ cueId: cue.cueId, slot: outputs[index].slot })) };\n    break;\n  case 'shot_dialogue': {\n    let nextStart = 0;\n    outputs = input.dialogue.map((line, index) => output('line-' + (index + 1), shotKey + ':dialogue:' + (index + 1), 'audio'));\n    data = { takes: input.dialogue.map((line, index) => {\n      const slot = outputs[index].slot;\n      const durationMs = files.find(file => file.slot === slot)?.durationMs;\n      if (!Number.isInteger(durationMs) || durationMs < 1 || nextStart + durationMs + 250 > maximumDuration) {\n        throw new Error('Invalid measured dialogue duration.');\n      }\n      const startMs = nextStart;\n      const endMs = startMs + durationMs;\n      nextStart = endMs + 100;\n      return { lineId: line.lineId, slot, startMs, durationMs, endMs };\n    }) };\n    break;\n  }\n  case 'episode_edit':\n    outputs = ['video', 'subtitles', 'timeline'].map(slot => output(slot, episodeKey + ':' + slot, slot));\n    break;\n  default:\n    throw new Error('Unexpected media task type.');\n}\nif (outputs.length !== files.length) throw new Error('Media output count mismatch.');\nconst contentPatterns = {\n  character: /^image\\//, scene: /^image\\//, prop: /^image\\//, image: /^image\\//,\n  audio: /^audio\\//, video: /^video\\//, subtitles: /^text\\/vtt$/, timeline: /^application\\/json$/,\n};\nconst uploads = outputs.map(({ slot, kind }) => {\n  const file = files.find(candidate => candidate.slot === slot);\n  if (!file || !Number.isSafeInteger(file.sizeBytes) || file.sizeBytes < 1 || file.sizeBytes > 5 * 1024 ** 3\n      || typeof file.contentType !== 'string' || !contentPatterns[kind].test(file.contentType)) {\n    throw new Error('Invalid file manifest for slot ' + slot);\n  }\n  return { slot, sizeBytes: file.sizeBytes, contentType: file.contentType };\n});\nreturn [{ json: { data, outputs, uploads } }];"
       },
       "id": "1687a54e-4e31-5584-8210-d330af0895e2",
       "name": "Validate media manifest",
@@ -943,6 +956,75 @@
         6380,
         0
       ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0ff61f03-8308-50d3-ba2b-c797585b9b7d",
+              "leftValue": "={{ !!$(\"Accept\").first().json.input.continuation }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "fab96504-2ba7-58d7-a442-b870da6700a4",
+      "name": "Read source for continuation",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4400,
+        -220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/continuation-source",
+        "options": {
+          "timeout": 3000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (({ projectId, taskId, executionId, schemaVersion }) => ({ projectId, taskId, executionId, schemaVersion }))($(\"Dispatch\").first().json.body) }}"
+      },
+      "id": "0708c6ec-da14-5f4c-b5dd-2bfaeb75d32e",
+      "name": "Authorize continuation source",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4620,
+        -220
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "t08PlatformHeader",
+          "name": "T08 platform workflow"
+        }
+      }
     }
   ],
   "connections": {
@@ -1239,6 +1321,46 @@
       ]
     },
     "Check before media generation": {
+      "main": [
+        [
+          {
+            "node": "Check media eligibility",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check media eligibility": {
+      "main": [
+        [
+          {
+            "node": "Read source for continuation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read source for continuation": {
+      "main": [
+        [
+          {
+            "node": "Authorize continuation source",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare media request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authorize continuation source": {
       "main": [
         [
           {

@@ -1,7 +1,7 @@
 """Media workflow graphs and Agent output schemas for tool instructions."""
 
 from graph import DEADLINE, EXECUTION, IDENTITY, PLATFORM_URL, Graph, first, item
-from series_plan import TEXT, data, prompt, record
+from series_plan import TEXT, data, items, prompt, record
 
 PRODUCTION_NAME = {
     "visual_asset": ("关键视觉素材", "imageProducer", "image_producer", "asset-image-v1"),
@@ -15,20 +15,57 @@ DIRECTED = {
     "shot_video": ("shot-performance-v1", "沿用首尾帧，描述目标时长内的动作、表演和镜头节奏。"),
 }
 BRIEF = record(instructions=TEXT)
+SHOT_COMPOSITION = record(
+    prompt={**TEXT, "maxLength": 10000},
+    references={**items(record(assetKey=TEXT, versionId={"type": "string", "format": "uuid"},
+                               view={"enum": ["whole", "front", "side", "back"]})), "maxItems": 100},
+)
+
+
+def image_review(views):
+    issue = record(
+        view={"enum": views}, location={**TEXT, "maxLength": 250}, evidence={**TEXT, "maxLength": 600},
+        acceptance={**TEXT, "maxLength": 600},
+    )
+    return {"type": "object", "oneOf": [
+        record(decision={"const": "pass"}, issues={"const": []}),
+        record(decision={"const": "revise"}, issues={**items(issue, 1), "maxItems": 8}),
+        record(decision={"const": "manual"}, issues={**items(issue, 1), "maxItems": 8}),
+    ]}
+
+
 ROLE_VERSIONS = {
     **{role: {version: BRIEF for _, _, candidate, version in PRODUCTION_NAME.values() if candidate == role}
        for role in sorted({item[2] for item in PRODUCTION_NAME.values()})},
-    "storyboard_director": {version: BRIEF for version, _ in DIRECTED.values()},
+    "storyboard_director": {
+        **{version: BRIEF for version, _ in DIRECTED.values()},
+        "shot-composition-v2": SHOT_COMPOSITION,
+    },
+    "image_reviewer": {
+        "global-image-review-v1": image_review(["front", "side", "back", "overview", "reverse", "prop", "all"]),
+        "shot-image-review-v1": image_review(["frame", "all"]),
+    },
 }
 INSTRUCTIONS = {
     "visual_asset": "按固定素材及全剧视觉规范提供一张关键参考图的生图指令。",
     "shot_image": "根据构图与平台固定的参考图版本提供一张分镜首帧的生图指令。",
-    "shot_video": "结合表演说明、平台固定的首尾帧、对口型音频和目标时长提供图生视频指令。",
+    "shot_video": "结合表演说明、平台固定的首尾帧、对口型音频和目标时长提供图生视频指令。"
+                  "有 continuation 时从上一镜实际交接帧接拍，延续接缝处动作和道具位置。",
     "shot_audio": "为平台固定输入中每条对白或音效给出可执行的声音制作指令，保留原 ID 与次序。",
     "episode_edit": "以平台固定的镜头顺序和声音版本提出剪辑和混音说明，供合成交付联调。",
 }
 
 # Keep asset identity and slot choices in the workflow. The media tool reports actual file sizes and timings.
+CONTINUATION_OUTPUT = r"""
+    if (input.continuation) {
+      const { handoff } = $('Generate media').first().json;
+      if (!handoff || handoff.outMs !== input.continuation.outMs || !Number.isInteger(handoff.frameMs)
+          || handoff.frameMs < 0 || handoff.frameMs >= handoff.outMs) {
+        throw new Error('Media tool did not report the fixed continuation out point.');
+      }
+      outputs.push(output('handoff', shotKey + ':handoff', 'image'));
+      data.handoff = { frameMs: handoff.frameMs, outMs: handoff.outMs };
+    }"""
 COMPOSE_OUTPUT = r"""
 const input = $('Accept').first().json.input;
 const { taskType } = $('Dispatch').first().json.body;
@@ -58,7 +95,7 @@ switch (taskType) {
       throw new Error('Video duration does not cover the shot target.');
     }
     outputs = [output('main', shotKey + ':video', 'video')];
-    data = { selectedSlot: 'main', durationMs };
+    data = { selectedSlot: 'main', durationMs };/* handoff */
     break;
   }
   case 'shot_sound':
@@ -145,11 +182,18 @@ def build(workflow, agent_ids=None):
 
 def media_tool(graph, planned, x):
     status = graph.status("Check before media generation", (x, 0))
-    prepare = graph.code("Prepare media request", "\n".join([
+    eligibility = graph.code("Check media eligibility", "\n".join([
         f"if ($input.first().json.active !== true || !(Date.now() < Date.parse({DEADLINE}))) return [];",
+        "return $input.all();",
+    ]), (x + 220, 0)) if graph.workflow == "shot_video" else None
+    fixed = f"{first('Accept')}.input"
+    source_read = f", ...({fixed}.continuation ? {{ sourceRead: $input.first().json }} : {{}})" if eligibility else ""
+    guard = [f"if ($input.first().json.active !== true || !(Date.now() < Date.parse({DEADLINE}))) return [];"]
+    prepare = graph.code("Prepare media request", "\n".join([
+        *(guard if eligibility is None else []),
         IDENTITY,
         item(f"{{ ...{EXECUTION}, taskType: {first('Dispatch')}.body.taskType, deadlineAt: {DEADLINE}, "
-             f"input: {first('Accept')}.input, plan: {data(planned)} }}"),
+             f"input: {first('Accept')}.input, plan: {data(planned)}{source_read} }}"),
     ]), (x + 220, 0))
     base = "http://t08-media:8021"
     generate = graph.http("Generate media", "media", "POST", base + "/generate", (x + 440, 0),
@@ -162,7 +206,10 @@ def media_tool(graph, planned, x):
     ]), (x + 660, 0))
     register = graph.http("Register media job", "platform", "PUT", f"={PLATFORM_URL}/provider-jobs/media",
                           (x + 880, 0), body="$json")
-    manifest = graph.code("Validate media manifest", COMPOSE_OUTPUT.strip(), (x + 1100, 0))
+    manifest_code = COMPOSE_OUTPUT.replace("/* handoff */", CONTINUATION_OUTPUT if eligibility else "")
+    if eligibility:
+        manifest_code = manifest_code.replace("files[0]", "files.find(file => file.slot === 'main')")
+    manifest = graph.code("Validate media manifest", manifest_code.strip(), (x + 1100, 0))
     requests = graph.code("Prepare upload grants", "\n".join([
         IDENTITY,
         "return $input.first().json.uploads.map(upload => ({ json: { ..."+EXECUTION+", ...upload } }));",
@@ -185,6 +232,15 @@ def media_tool(graph, planned, x):
         item(f"{{ ...{EXECUTION}, outcome: 'completed', data, "
              "outputs: outputs.map(output => ({ ...output, uploadId: uploadIds.get(output.slot) })) }"),
     ]), (x + 2200, 0))
-    graph.chain(planned, status, prepare, generate, register_input, register, manifest, requests, authorize,
+    graph.connect(planned, status)
+    if eligibility:
+        continuation = graph.check("Read source for continuation", f"!!{first('Accept')}.input.continuation", (x + 220, -220))
+        sign = graph.http("Authorize continuation source", "platform", "POST", f"={PLATFORM_URL}/continuation-source",
+                          (x + 440, -220), body=f"(({EXECUTION}) => ({EXECUTION}))({first('Dispatch')}.body)")
+        graph.chain(status, eligibility, continuation, sign, prepare)
+        graph.connect(continuation, prepare, 1)
+    else:
+        graph.connect(status, prepare)
+    graph.chain(prepare, generate, register_input, register, manifest, requests, authorize,
                 grants, transfer, complete, graph.result)
     next(node for node in graph.nodes if node["name"] == graph.result)["position"] = [x + 2420, 220]

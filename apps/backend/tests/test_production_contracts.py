@@ -5,8 +5,10 @@ from pathlib import Path
 import pytest
 from rest_framework.exceptions import ValidationError
 
-from contracts.production_v1 import AssetRef, LEAVES, VERSION, validate_leaf_input, validate_leaf_success, validated
-from contracts.workflow_v1 import WorkflowCompleted, WorkflowUploadRequest
+from contracts.production_v1 import (
+    AssetRef, LEAVES, NativeVideoInput, VERSION, validate_leaf_input, validate_leaf_success, validated,
+)
+from contracts.workflow_v1 import ContinuationReadGrant, ExecutionIdentity, WorkflowCompleted, WorkflowUploadRequest
 
 
 CONTRACTS_DIR = Path(__file__).resolve().parents[3] / "contracts"
@@ -40,9 +42,50 @@ def test_published_media_delivery_example():
         assert (ref["assetKey"], ref["kind"]) == (output["assetKey"], output["kind"])
 
 
+def test_published_continuation_example():
+    example = SAMPLES["continuationVideo"]
+    inputs = validate_leaf_input("shot_video", example["input"])
+    assert inputs == example["input"]
+    assert validate_leaf_success("shot_video", inputs, example["result"]) == example["result"]
+    workflow = json.loads((CONTRACTS_DIR / "workflow-v1.examples.json").read_text(encoding="utf-8"))
+    grant = workflow["continuationSource"]
+    assert validated(ExecutionIdentity, grant["body"]) == grant["body"]
+    assert validated(ContinuationReadGrant, grant["response"])["versionId"] == inputs["continuation"]["source"]["versionId"]
+
+
+def test_published_native_video_example():
+    example = SAMPLES["nativeShotVideo"]
+    inputs = validated(NativeVideoInput, example["input"])
+    assert inputs == example["input"]
+    assert validate_leaf_success("shot_video", inputs, example["result"]) == example["result"]
+    edit_input = example["episodeEditInput"]
+    assert validate_leaf_input("episode_edit", edit_input) == edit_input
+    with pytest.raises(ValidationError, match="speaking roles in first dialogue order"):
+        validated(NativeVideoInput, {**inputs, "voices": []})
+    shot, = edit_input["shots"]
+    mixed = {**shot, "sound": SAMPLES["tasks"]["episode_edit"]["input"]["shots"][0]["sound"]}
+    with pytest.raises(ValidationError, match="cannot also have independent audio takes"):
+        validate_leaf_input("episode_edit", {**edit_input, "shots": [mixed]})
+
+
+def test_continuation_rejects_the_wrong_previous_video_and_cut_point():
+    example = deepcopy(SAMPLES["continuationVideo"])
+    inputs, result = example["input"], example["result"]
+    with pytest.raises(ValidationError, match="previous shot's video"):
+        validate_leaf_input("shot_video", {**inputs, "shotNumber": 3})
+    result["data"]["handoff"]["outMs"] += 1
+    with pytest.raises(ValidationError, match="fixed handoff image and out point"):
+        validate_leaf_success("shot_video", inputs, result)
+    breakdown = deepcopy(SAMPLES["tasks"]["episode_breakdown"])
+    breakdown["result"]["data"]["shots"][0]["transition"] = "continue"
+    with pytest.raises(ValidationError, match="first shot cannot continue"):
+        validate_leaf_success("episode_breakdown", breakdown["input"], breakdown["result"])
+
+
 @pytest.mark.parametrize(("task_type", "field", "value"), [
     ("episode_breakdown", "assets", [{"assetKey": "station", "kind": "scene", "title": "Station", "description": "New"}]),
     ("episode_breakdown", "shots", []),
+    ("episode_script", "nextEpisodeHandoff", "x" * 2001),
     ("shot_image", "selectedSlot", "missing"),
     ("shot_dialogue", "takes", [{"lineId": "line-1", "startMs": 1, "endMs": 20, "durationMs": 1, "slot": "line-1"}]),
     ("shot_video", "durationMs", 1),

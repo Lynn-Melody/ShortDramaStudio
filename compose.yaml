@@ -87,6 +87,14 @@ services:
       STUDIO_AGENT_SERVICE_URL: http://agents:8010
       STUDIO_AGENT_MANAGEMENT_TOKEN: ${STUDIO_AGENT_MANAGEMENT_TOKEN:-local-agent-management}
       STUDIO_AGENT_PLATFORM_TOKEN: ${STUDIO_AGENT_PLATFORM_TOKEN:-local-agent-platform}
+      STUDIO_SERIES_PLAN_AGENTS: ${STUDIO_SERIES_PLAN_AGENTS:-}
+      STUDIO_EPISODE_SCRIPT_AGENTS: ${STUDIO_EPISODE_SCRIPT_AGENTS:-}
+      STUDIO_EPISODE_BREAKDOWN_AGENTS: ${STUDIO_EPISODE_BREAKDOWN_AGENTS:-}
+      STUDIO_SHOT_IMAGE_AGENTS: ${STUDIO_SHOT_IMAGE_AGENTS:-}
+      STUDIO_EPISODE_MAX_SHOT_DURATION_MS: ${STUDIO_EPISODE_MAX_SHOT_DURATION_MS:-}
+      STUDIO_GLOBAL_IMAGE_REVIEWER: ${STUDIO_GLOBAL_IMAGE_REVIEWER:-}
+      STUDIO_CHARACTER_VOICES: ${STUDIO_CHARACTER_VOICES:-}
+      STUDIO_NATIVE_VIDEO_MODEL: ${STUDIO_NATIVE_VIDEO_MODEL:-}
       STUDIO_WORKFLOW_SERVICE_TOKEN: ${STUDIO_WORKFLOW_SERVICE_TOKEN:-}
       STUDIO_WORKFLOW_VERIFIER_TOKEN: ${STUDIO_WORKFLOW_VERIFIER_TOKEN:-}
       # Signed preview reads are fetched by the browser through the loopback MinIO port.
@@ -105,11 +113,23 @@ services:
 
   worker:
     <<: *backend
+    image: short-drama-studio-render:dev
+    build:
+      context: .
+      dockerfile: infra/python.Dockerfile
+      target: render
     command: ["python", "apps/backend/manage.py", "run_scheduler"]
     environment:
       <<: [*studio-env, *s3-env]
       STUDIO_N8N_WEBHOOKS: ${STUDIO_N8N_WEBHOOKS:-}
       STUDIO_N8N_DISPATCH_TOKEN: ${STUDIO_N8N_DISPATCH_TOKEN:-}
+      STUDIO_AGENT_SERVICE_URL: http://agents:8010
+      STUDIO_AGENT_RUN_TOKEN: ${STUDIO_AGENT_RUN_TOKEN:-}
+      STUDIO_IMAGE_MEDIA_URL: ${STUDIO_IMAGE_MEDIA_URL:-}
+      STUDIO_IMAGE_MEDIA_TOKEN: ${STUDIO_IMAGE_MEDIA_TOKEN:-}
+      STUDIO_VOICE_DESIGN_API_KEY: ${STUDIO_VOICE_DESIGN_API_KEY:-}
+      STUDIO_SEEDANCE_API_KEY: ${STUDIO_SEEDANCE_API_KEY:-}
+      STUDIO_SEEDANCE_RESULT_HOSTS: ${STUDIO_SEEDANCE_RESULT_HOSTS:-volces.com}
     volumes:
       - ./apps/backend:/workspace/apps/backend
     depends_on:

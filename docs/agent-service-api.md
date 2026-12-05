@@ -28,6 +28,10 @@
 
 ## 模型和岗位配置
 
+关键素材审核使用 `image_reviewer/global-image-review-v1`，分镜图审核使用 `image_reviewer/shot-image-review-v1`。Agent 在接单时固定当前候选的上传 ID，通过 `agent-input-reads` 申请限时只读 URL 并读取该候选字节。该接口分别用 `uploadId` 读取当前原生图片执行的候选，用 `versionId` 读取执行已固定的参考版本，请求提供其中一个。
+
+视觉模型注册的 `capabilities` 为 `["text", "image"]`。支持视觉的 HTTP 网关接收 `input.inputImages`，数组按候选图、已有参考图的顺序传递 `{uploadId 或 versionId, contentType, base64}`。数据仅用于模型请求，签名 URL 和图像字节不进入会话快照。
+
 部署注册 `STUDIO_AGENT_MODELS` 和 `STUDIO_AGENT_ROLES` 两个 JSON 对象。默认两者均为空。无默认 Agent。模型按 ID 配置 `name`、`adapter`、`provider` 和 `pool`，可设 `model`、`parallelism`（默认 1）、`contextLimit`、`outputLimit`、`timeoutSeconds`。同供应商账号和模型池的模型须使用同一 `provider/pool` 和并发数。Agent Worker 按数据库中的池和项目轮转，未知调用保留并发名额，待查清后释放。
 
 `fixed` 适配器使用对象类型的 `response` 回放固定结果，用于开发验收。上下文装配按序使用接单时的配置、技能正文、平台固定输入和历史。模型上下文以序列化 UTF-8 字节数保守计算，预留模型输出额度。摘要保存分类及来源轮次，保留最近轮次和显式固定的历史原文。完整历史仍可分页读取。

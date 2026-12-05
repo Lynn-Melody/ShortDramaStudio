@@ -1,7 +1,9 @@
 from datetime import timedelta
 
+from rest_framework.exceptions import ValidationError
+
 from contracts import production_v1 as v1
-from scheduler.tasks import BaseTask, Failed, RetryPolicy
+from scheduler.tasks import BaseTask, Completed, Failed, RetryPolicy
 
 from .completion import record_workflow_completion
 
@@ -12,49 +14,107 @@ class WorkflowLeaf(BaseTask):
     retry_policy = RetryPolicy(retryable_error_codes=v1.RETRYABLE_ERROR_CODES)
     workflow_completion_handler = staticmethod(record_workflow_completion)
 
+    def workflow_input(self):
+        return v1.validate_leaf_input(self.task_type, self.input)
+
     def on_init(self):
-        v1.validate_leaf_input(self.task_type, self.input)
+        self.workflow_input()
 
     def on_processing(self):
-        inputs = v1.validate_leaf_input(self.task_type, self.input)
-        return self.invoke_workflow(v1.LEAVES[self.task_type][0], inputs)
+        return self.invoke_workflow(v1.LEAVES[self.task_type][0], self.workflow_input())
 
     def on_workflow_result(self, result):
         if isinstance(result, Failed):
             return result
-        inputs = v1.validate_leaf_input(self.task_type, self.input)
-        return self.finish(v1.validate_leaf_success(self.task_type, inputs, result.output))
+        return self.finish(v1.validate_leaf_success(self.task_type, self.workflow_input(), result.output))
 
 
 class SeriesPlan(WorkflowLeaf):
     task_type = "series_plan"
 
 
-class EpisodeScript(WorkflowLeaf):
+class ManagedEpisodeLeaf(WorkflowLeaf):
+    @property
+    def workflow_metadata(self):
+        return (self.binding_field,)
+
+    def workflow_input(self):
+        inputs = {key: value for key, value in self.input.items() if key not in self.workflow_metadata}
+        return v1.validate_leaf_input(self.task_type, inputs)
+
+    def on_processing(self):
+        if self.binding_field in self.input:
+            return self.invoke_workflow(self.task_type, self.workflow_input(), managed=True)
+        return super().on_processing()
+
+
+class EpisodeScript(ManagedEpisodeLeaf):
     task_type = "episode_script"
+    binding_field = "episodeScriptAgents"
 
 
-class EpisodeBreakdown(WorkflowLeaf):
+class EpisodeBreakdown(ManagedEpisodeLeaf):
     task_type = "episode_breakdown"
+    binding_field = "episodeBreakdownAgents"
+
+    @property
+    def workflow_metadata(self):
+        return (*super().workflow_metadata, "nativeSpeakers")
+
+    def on_workflow_result(self, result):
+        outcome = super().on_workflow_result(result)
+        if self.binding_field in self.input and isinstance(outcome, Completed):
+            if any("transition" not in shot for shot in outcome.output["data"]["shots"]):
+                raise ValidationError({"shots": "Each shot in a v2 episode breakdown must specify its transition."})
+        return outcome
 
 
-class CharacterAsset(WorkflowLeaf):
+class VisualAsset(WorkflowLeaf):
+    def workflow_input(self):
+        if "imageReviewer" not in self.input:
+            return super().workflow_input()
+        inputs = v1.validated(v1.GlobalVisualAssetInput, self.input)
+        inputs.pop("imageReviewer")
+        return v1.validate_leaf_input(self.task_type, inputs)
+
+    def on_processing(self):
+        if "imageReviewer" in self.input:
+            return self.invoke_workflow("global_visual_asset", self.workflow_input(), managed=True)
+        return super().on_processing()
+
+
+class CharacterAsset(VisualAsset):
     task_type = "character_asset"
 
 
-class SceneAsset(WorkflowLeaf):
+class SceneAsset(VisualAsset):
     task_type = "scene_asset"
 
 
-class PropAsset(WorkflowLeaf):
+class PropAsset(VisualAsset):
     task_type = "prop_asset"
 
 
 VISUAL_ASSETS = {"character": CharacterAsset, "scene": SceneAsset, "prop": PropAsset}
 
 
-class ShotImage(WorkflowLeaf):
+class CharacterVoice(BaseTask):
+    task_type = "character_voice"
+    timeout = timedelta(days=3)
+    retry_policy = RetryPolicy(max_delay=timedelta(seconds=15))
+
+    def on_processing(self):
+        return self.invoke_workflow(self.task_type, self.input, managed=True)
+
+
+class ShotImage(ManagedEpisodeLeaf):
     task_type = "shot_image"
+    binding_field = "shotImageAgents"
+
+    def on_processing(self):
+        if self.binding_field in self.input and self.input["shot"].get("transition") == "continue":
+            return self.finish({"image": None}, reason="续拍首帧取自上一镜实际视频")
+        return super().on_processing()
 
 
 class ShotDialogue(WorkflowLeaf):
@@ -71,6 +131,16 @@ class ShotDialogue(WorkflowLeaf):
 
 class ShotVideo(WorkflowLeaf):
     task_type = "shot_video"
+
+    def workflow_input(self):
+        if "nativeVideoModel" in self.input:
+            return v1.validated(v1.NativeVideoInput, self.input)
+        return super().workflow_input()
+
+    def on_processing(self):
+        if "nativeVideoModel" in self.input:
+            return self.invoke_workflow("native_shot_video", self.workflow_input(), managed=True)
+        return super().on_processing()
 
 
 class ShotSound(WorkflowLeaf):

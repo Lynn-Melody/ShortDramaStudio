@@ -12,7 +12,7 @@ from .storage import storage_client, verify_uploaded_object
 
 def prepare_workflow_outputs(execution, output):
     """Validate declared objects before completion and return the transactional recorder."""
-    descriptors = output["outputs"]
+    descriptors = output.get("outputs", [])
     if not descriptors:
         return None
     uploads = {

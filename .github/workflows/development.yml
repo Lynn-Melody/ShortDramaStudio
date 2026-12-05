@@ -82,7 +82,9 @@ jobs:
             api.cache-to=type=gha,scope=python,mode=max
       - name: Check Django without the full stack
         run: |
-          docker run --rm --network host -e STUDIO_DB_HOST=127.0.0.1 short-drama-studio-python:dev sh -ec '
+          docker run --rm --network host \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/workflows/n8n/t08,target=/workspace/workflows/n8n/t08,readonly" \
+            -e STUDIO_DB_HOST=127.0.0.1 short-drama-studio-python:dev sh -ec '
             python apps/backend/manage.py check
             python apps/backend/manage.py makemigrations --check --dry-run
             pytest

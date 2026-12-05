@@ -1,0 +1,232 @@
+from base64 import b64decode
+from importlib.util import module_from_spec, spec_from_file_location
+from io import BytesIO
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import pytest
+from botocore.exceptions import ClientError
+from django.utils import timezone
+from PIL import Image
+from rest_framework.test import APIClient
+
+from media.models import AssetVersion, ExecutionUpload
+from media.workflow_outputs import prepare_workflow_outputs
+from production.models import Project
+from production.services import create_project
+from production.tasks import GlobalAssets
+from scheduler.models import Dispatch, DispatchKind, ExecutionState, Task, TaskState
+from scheduler.worker import Worker, configured_scheduler
+from studio.agent_workflows import advance_workflow
+
+
+class Objects:
+    def __init__(self):
+        self.objects = {}
+
+    def close(self):
+        pass
+
+    def put_object(self, Bucket, Key, Body, ContentType, **options):
+        if Key in self.objects:
+            raise ClientError({"ResponseMetadata": {"HTTPStatusCode": 412}}, "PutObject")
+        self.objects[Key] = (Body, ContentType)
+
+    def head_object(self, Bucket, Key):
+        value, mime = self.objects[Key]
+        return {"ContentLength": len(value), "ContentType": mime, "ETag": f'"{len(value)}"'}
+
+    def get_object(self, Bucket, Key):
+        value, mime = self.objects[Key]
+        return {"ContentType": mime, "Body": BytesIO(value)}
+
+
+class Runtime:
+    def __init__(self, settings, monkeypatch, tmp_path):
+        monkeypatch.setenv("T08_MEDIA_TOKEN", "test")
+        monkeypatch.setenv("T08_MEDIA_DIR", str(tmp_path))
+        root = Path(__file__).resolve().parents[3]
+        fixture_spec = spec_from_file_location("media_fixture", root / "workflows/n8n/t08/media_fixture.py")
+        self.fixture = module_from_spec(fixture_spec)
+        fixture_spec.loader.exec_module(self.fixture)
+        self.storage = Objects()
+        settings.STUDIO_MEDIA_BUCKET = "test-media"
+        settings.AGENT_SERVICE_URL = "http://agents:8010"
+        settings.AGENT_RUN_TOKEN = "test-agent-runtime"
+        settings.AGENT_PLATFORM_TOKEN = "test-agent-platform"
+        settings.IMAGE_MEDIA_URL = "http://media:8021"
+        settings.IMAGE_MEDIA_TOKEN = "test-image-media"
+        self.api = APIClient()
+        self.api.credentials(HTTP_AUTHORIZATION="Bearer test-agent-platform")
+        self.generation_calls = []
+        self.generation_inputs = []
+        self.fail_first_generation = True
+        self.pending_first_generation = False
+        self.programmed_reviews = []
+        self.audits = []
+        self.review_inputs = []
+        self.runs = {}
+        self.scheduler = configured_scheduler()
+        monkeypatch.setattr("production.global_visual_workflow.storage_client", lambda: self.storage)
+        monkeypatch.setattr("media.workflow_outputs.storage_client", lambda: self.storage)
+        monkeypatch.setattr("media.uploads.sign_upload", self.sign_upload)
+        monkeypatch.setattr("studio.agent_platform_views.sign_preview", self.sign_preview)
+        monkeypatch.setattr(httpx, "request", self.agent_request)
+        monkeypatch.setattr(httpx, "post", self.media_request)
+
+    @staticmethod
+    def sign_upload(upload, deadline):
+        return f"http://objects:9000/{upload.object_key}", {"Content-Type": upload.content_type}, deadline
+
+    @staticmethod
+    def sign_preview(upload, *, deadline_at):
+        return f"http://objects:9000/{upload.object_key}", deadline_at
+
+    def media_request(self, url, *, json, headers, **options):
+        assert headers["Authorization"] == "Bearer test-image-media" and not options["trust_env"]
+        if url.endswith("/generate"):
+            plan = json["plan"]
+            self.generation_calls.append((plan["viewStep"], headers["Idempotency-Key"]))
+            self.generation_inputs.append(json["input"])
+            for reference in plan["references"]:
+                with Image.open(BytesIO(b64decode(reference["base64"]))) as image:
+                    assert image.size == (24, 32)
+                    assert reference["view"] in ("front", "overview")
+            result = self.fixture.generate(json, headers["Idempotency-Key"])
+            if self.fail_first_generation:
+                self.fail_first_generation = False
+                raise httpx.ReadTimeout("The media fixture accepted the request before losing its response")
+            if self.pending_first_generation:
+                self.pending_first_generation = False
+                return httpx.Response(202, json={"status": "pending", "jobId": result["jobId"]})
+            return httpx.Response(200, json=result)
+        [grant] = json["grants"]
+        key = grant["url"].split("/", 3)[-1]
+        artifact = (self.fixture.job_path(json["jobId"]) / grant["slot"]).read_bytes()
+        self.storage.objects.setdefault(key, (artifact, grant["headers"]["Content-Type"]))
+        return httpx.Response(200, json={"uploaded": True})
+
+    def agent_request(self, method, url, *, params, json, headers, **options):
+        assert headers["Authorization"] == "Bearer test-agent-runtime"
+        if method == "GET":
+            return httpx.Response(200, json=self.runs[url.rsplit("/", 1)[-1]])
+        identity = {key: json[key] for key in ("projectId", "taskId", "schemaVersion", "executionId")}
+        path = f"/internal/v1/executions/{identity['executionId']}"
+        scope = {key: value for key, value in identity.items() if key != "executionId"}
+        response = self.api.get(path + "/agent-context", scope)
+        assert response.status_code == 200 and response.json()["active"]
+        fixed_input = response.json()["fixedInput"]
+        assert fixed_input["visualGuide"] == "warm interiors"
+        self.review_inputs.append((json["agentId"], fixed_input))
+        candidate = fixed_input["candidateUploadId"]
+        grant = self.api.post(path + "/agent-input-reads", {**identity, "uploadId": candidate}, format="json")
+        assert grant.status_code == 200
+        upload = ExecutionUpload.objects.get(pk=candidate)
+        stray = ExecutionUpload.objects.filter(execution=upload.execution).exclude(pk=upload.pk).first()
+        if stray:
+            denied = self.api.post(path + "/agent-input-reads", {**identity, "uploadId": str(stray.pk)}, format="json")
+            assert denied.status_code == 404
+        raw, mime = self.storage.objects[grant.json()["url"].split("/", 3)[-1]]
+        assert mime == "image/png"
+        with Image.open(BytesIO(raw)) as image:
+            self.audits.append((candidate, image.size, [image.getpixel((x, 0)) for x in range(0, image.width, 24)]))
+        run = {
+            "id": str(uuid4()), "agentId": json["agentId"], "sessionId": str(uuid4()), "turnId": str(uuid4()),
+            "turnNo": 1, "status": "succeeded", "deadlineAt": json["deadlineAt"], "error": None,
+            "result": {"schemaVersion": json["stepVersion"], "data": self.programmed_reviews.pop(0)},
+        }
+        self.runs[run["id"]] = run
+        return httpx.Response(202, json=run)
+
+    def schedule(self, kind, *, review=True, extra=None):
+        asset = {"assetKey": f"fixture-{kind}", "kind": kind, "title": f"Test {kind}",
+                 "description": "A fixed design requirement", **(extra or {})}
+        inputs = {"assets": [asset], "visualGuide": "warm interiors"}
+        if review:
+            inputs["imageReviewer"] = str(uuid4())
+        schedule, _ = self.scheduler.create_schedule(GlobalAssets, inputs)
+        Project.objects.create(schedule=schedule, idea="Image review test")
+        self.scheduler.set_enabled(schedule.pk, True)
+        return schedule
+
+    def drive(self, final_state, *, task_type):
+        for _ in range(60):
+            task = Task.objects.filter(task_type=task_type).first()
+            if task and task.current_execution and task.current_execution.state == final_state:
+                return task
+            Dispatch.objects.filter(kind=DispatchKind.MANAGED, delivered_at__isnull=True).update(
+                available_at=timezone.now(),
+            )
+            worker = Worker(configured_scheduler(), advance_workflow=advance_workflow,
+                            managed_prepare_outputs=prepare_workflow_outputs)
+            worker.tick()
+        pytest.fail("Global asset did not reach its expected state")
+
+
+PASS = {"decision": "pass", "issues": []}
+SIDE_ISSUE = {"view": "side", "location": "Bag", "evidence": "Wrong side", "acceptance": "Same side as the front"}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_character_review_checks_actual_ordered_sheet_and_adopts_only_revision(settings, monkeypatch, tmp_path):
+    runtime = Runtime(settings, monkeypatch, tmp_path)
+    runtime.schedule("character")
+    runtime.programmed_reviews[:] = [{"decision": "revise", "issues": [SIDE_ISSUE]}, PASS]
+    task = runtime.drive(ExecutionState.SUCCEEDED, task_type="character_asset")
+    assert task.state == TaskState.COMPLETED
+    assert [key for key, _ in runtime.generation_calls] == ["r0-front", "r0-front", "r0-side", "r0-back", "r1-side"]
+    assert runtime.generation_calls[0] == runtime.generation_calls[1]
+    first, second = runtime.audits
+    expected_panels = [(192, 0, 0), (0, 192, 0), (0, 0, 192)]
+    assert first[1:] == second[1:] == ((72, 32), expected_panels)
+    version = AssetVersion.objects.get()
+    assert str(version.upload_id) == second[0] != first[0]
+    assert task.output["asset"]["versionId"] == str(version.pk)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_scene_review_needs_confirmation_without_adopting_either_view(settings, monkeypatch, tmp_path):
+    runtime = Runtime(settings, monkeypatch, tmp_path)
+    runtime.schedule("scene", extra={"reverseViewPrompt": "See the back of the station."})
+    runtime.programmed_reviews[:] = [{"decision": "manual", "issues": [{**SIDE_ISSUE, "view": "reverse"}]}]
+    task = runtime.drive(ExecutionState.FAILED, task_type="scene_asset")
+    assert [key for key, _ in runtime.generation_calls] == ["r0-overview", "r0-overview", "r0-reverse"]
+    assert runtime.audits[0][1] == (48, 32)
+    assert task.current_execution.result["error_code"] == "image_review_needs_confirmation"
+    assert not AssetVersion.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_global_assets_without_review_binding_still_use_the_existing_leaf(settings, monkeypatch, tmp_path):
+    runtime = Runtime(settings, monkeypatch, tmp_path)
+    runtime.schedule("prop", review=False)
+    task = runtime.drive(ExecutionState.ACCEPTED, task_type="prop_asset")
+    assert task.state == TaskState.RUNNING
+    assert not Dispatch.objects.filter(kind=DispatchKind.MANAGED).exists()
+    assert not runtime.generation_calls
+
+
+@pytest.mark.django_db(transaction=True)
+def test_prop_reuses_the_pending_generation_and_adopts_actual_candidate(settings, monkeypatch, tmp_path):
+    runtime = Runtime(settings, monkeypatch, tmp_path)
+    runtime.fail_first_generation = False
+    runtime.pending_first_generation = True
+    runtime.schedule("prop")
+    runtime.programmed_reviews[:] = [PASS]
+    task = runtime.drive(ExecutionState.SUCCEEDED, task_type="prop_asset")
+    assert task.state == TaskState.COMPLETED
+    first, second = runtime.generation_calls
+    assert first == second and first[0] == "r0-prop"
+    assert str(AssetVersion.objects.get().upload_id) == runtime.audits[0][0]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_opt_in_review_binding_is_frozen_for_new_projects(settings):
+    settings.SERIES_PLAN_AGENTS = {key: str(uuid4()) for key in ("writer", "reviewer", "artDirector")}
+    reviewer = settings.GLOBAL_IMAGE_REVIEWER = str(uuid4())
+    project, root = create_project("A new short drama")
+    settings.GLOBAL_IMAGE_REVIEWER = str(uuid4())
+    assert create_project("A new short drama", project_id=project.pk)[1] == root
+    assert root.definition_version == "2" and root.input["imageReviewer"] == reviewer
+    assert root.input["episodeAssetReviewer"] == reviewer

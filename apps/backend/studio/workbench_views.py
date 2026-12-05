@@ -19,6 +19,7 @@ from contracts.production_v1 import validated
 from media import library
 from media.models import AssetItem, AssetVersion
 from production import workbench
+from production.character_voice import VoiceDecisionConflict, decide_character_voice
 from production.models import Episode, Project
 from scheduler.models import Task
 
@@ -234,6 +235,20 @@ class RetryTask(WorkbenchView):
         project = self.project(projectId)
         detail = workbench.retry(project, taskId, output_count=lambda pk: library.output_count(project, pk))
         return Response(v1.output(v1.TaskDetail, detail))
+
+
+class CharacterVoiceChoiceView(WorkbenchView):
+    @extend_schema(operation_id="character_voice_choose", parameters=CSRF, request=v1.CharacterVoiceChoice,
+                   responses={204: None, 400: v1.FieldErrors, 409: v1.Error, **ERRORS},
+                   summary="Adopt a character voice audition or reject the current batch")
+    @scoped
+    def post(self, request, projectId, taskId):
+        data = validated(v1.CharacterVoiceChoice, request.data)
+        try:
+            decide_character_voice(self.project(projectId), taskId, data["executionId"], data["versionId"])
+        except VoiceDecisionConflict as exc:
+            raise Conflict("character_voice_choice_conflict", str(exc)) from exc
+        return Response(status=204)
 
 
 class TaskOutputsView(WorkbenchView):
