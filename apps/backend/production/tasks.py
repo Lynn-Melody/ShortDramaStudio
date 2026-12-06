@@ -7,6 +7,7 @@ from . import leaves
 DIALOGUE_TAIL_MS = 250
 EPISODE_CONFIGURATION = (
     "episodeScriptAgents", "episodeBreakdown", "episodeAssetReviewer", "shotImageAgents", "nativeVideoModel",
+    "assetPromptAgents",
 )
 
 
@@ -38,6 +39,8 @@ class ShortDrama(ProductionTask):
             inputs = {"assets": plan["assets"], "visualGuide": plan["visualGuide"]}
             if reviewer := self.input.get("imageReviewer"):
                 inputs["imageReviewer"] = reviewer
+                if prompt_agents := self.input.get("assetPromptAgents"):
+                    inputs["assetPromptAgents"] = prompt_agents
             if self.input.get("characterVoices"):
                 inputs["voices"] = [
                     {"title": role["name"], "description": role["voiceDescription"]}
@@ -177,6 +180,8 @@ class MakeEpisode(ProductionTask):
             }
             if reviewer := self.input.get("episodeAssetReviewer"):
                 asset_input["imageReviewer"] = reviewer
+                if prompt_agents := self.input.get("assetPromptAgents"):
+                    asset_input["assetPromptAgents"] = prompt_agents
             return self.wait_for_stage("assets", EpisodeAssets, asset_input)
         versions = {**self.input["versions"], **self.child_output("assets")["versions"]}
         if self.cur_step == 3:

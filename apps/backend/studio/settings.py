@@ -155,6 +155,9 @@ SERIES_PLAN_AGENTS = _agent_bindings("STUDIO_SERIES_PLAN_AGENTS", ("writer", "re
 EPISODE_SCRIPT_AGENTS = _agent_bindings("STUDIO_EPISODE_SCRIPT_AGENTS", ("writer", "reviewer"))
 EPISODE_BREAKDOWN_AGENTS = _agent_bindings("STUDIO_EPISODE_BREAKDOWN_AGENTS", ("director",))
 SHOT_IMAGE_AGENTS = _agent_bindings("STUDIO_SHOT_IMAGE_AGENTS", ("director",))
+ASSET_PROMPT_AGENTS = _agent_bindings("STUDIO_ASSET_PROMPT_AGENTS", ("writer", "reviewer"))
+if ASSET_PROMPT_AGENTS and ASSET_PROMPT_AGENTS["writer"] == ASSET_PROMPT_AGENTS["reviewer"]:
+    raise ImproperlyConfigured("STUDIO_ASSET_PROMPT_AGENTS requires two different Agent UUIDs")
 
 try:
     EPISODE_MAX_SHOT_DURATION_MS = int(os.getenv("STUDIO_EPISODE_MAX_SHOT_DURATION_MS") or DEFAULT_SHOT_DURATION_LIMIT_MS)

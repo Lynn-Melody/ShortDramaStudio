@@ -15,6 +15,16 @@ DIRECTED = {
     "shot_video": ("shot-performance-v1", "沿用首尾帧，描述目标时长内的动作、表演和镜头节奏。"),
 }
 BRIEF = record(instructions=TEXT)
+ASSET_PROMPT_ISSUES = {**items({**TEXT, "maxLength": 240}, 1), "maxItems": 6}
+ASSET_PROMPT = record(views={**items(record(
+    view={"enum": ["front", "side", "back", "overview", "reverse", "prop"]},
+    prompt={**TEXT, "maxLength": 2000},
+    checks=ASSET_PROMPT_ISSUES,
+), 1), "maxItems": 3})
+ASSET_PROMPT_REVIEW = {"type": "object", "oneOf": [
+    record(decision={"const": "pass"}, issues={"const": []}),
+    record(decision={"enum": ["revise", "upstream_conflict"]}, issues=ASSET_PROMPT_ISSUES),
+]}
 SHOT_COMPOSITION = record(
     prompt={**TEXT, "maxLength": 10000},
     references={**items(record(assetKey=TEXT, versionId={"type": "string", "format": "uuid"},
@@ -41,11 +51,13 @@ ROLE_VERSIONS = {
         **{version: BRIEF for version, _ in DIRECTED.values()},
         "shot-composition-v2": SHOT_COMPOSITION,
     },
+    "image_prompt_reviewer": {"asset-prompt-review-v1": ASSET_PROMPT_REVIEW},
     "image_reviewer": {
         "global-image-review-v1": image_review(["front", "side", "back", "overview", "reverse", "prop", "all"]),
         "shot-image-review-v1": image_review(["frame", "all"]),
     },
 }
+ROLE_VERSIONS["image_producer"]["asset-prompt-v1"] = ASSET_PROMPT
 INSTRUCTIONS = {
     "visual_asset": "按固定素材及全剧视觉规范提供一张关键参考图的生图指令。",
     "shot_image": "根据构图与平台固定的参考图版本提供一张分镜首帧的生图指令。",

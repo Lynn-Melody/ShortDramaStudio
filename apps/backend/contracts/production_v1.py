@@ -226,8 +226,46 @@ class VisualAssetInput(Object):
     visualGuide = Text()
 
 
+class AssetPromptAgents(Object):
+    writer = UUID()
+    reviewer = UUID()
+
+    def validate(self, attrs):
+        if attrs["writer"] == attrs["reviewer"]:
+            raise ValidationError("The prompt writer and reviewer must be different Agents.")
+        return attrs
+
+
 class GlobalVisualAssetInput(VisualAssetInput):
     imageReviewer = UUID()
+    assetPromptAgents = AssetPromptAgents(required=False)
+
+
+ASSET_IMAGE_VIEWS = ("front", "side", "back", "overview", "reverse", "prop")
+
+
+class AssetPromptView(Object):
+    view = s.ChoiceField(choices=ASSET_IMAGE_VIEWS)
+    prompt = Text(max_length=2000)
+    checks = s.ListField(child=Text(max_length=240), min_length=1, max_length=6)
+
+
+class AssetPromptDraft(Object):
+    views = AssetPromptView(many=True, allow_empty=False, max_length=3)
+
+    def validate_views(self, views):
+        return ordered_unique(views, "view")
+
+
+class AssetPromptReview(Object):
+    decision = s.ChoiceField(choices=("pass", "revise", "upstream_conflict"))
+    issues = s.ListField(child=Text(max_length=240), max_length=6)
+
+    def validate(self, attrs):
+        failed = attrs["decision"] != "pass"
+        if failed != bool(attrs["issues"]):
+            raise ValidationError("Only failed reviews must include issues.")
+        return attrs
 
 
 class SelectedSlot(Object):

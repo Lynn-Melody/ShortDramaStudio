@@ -9,7 +9,8 @@ from jsonschema import Draft202012Validator
 
 ROLES = (
     "screenwriter", "script_reviewer", "art_director", "director", "storyboard_director",
-    "image_producer", "image_reviewer", "video_producer", "sound_director", "postproduction_editor",
+    "image_producer", "image_prompt_reviewer", "image_reviewer", "video_producer", "sound_director",
+    "postproduction_editor",
 )
 IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,99}\Z")
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,99}\Z")

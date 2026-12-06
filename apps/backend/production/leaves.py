@@ -75,6 +75,7 @@ class VisualAsset(WorkflowLeaf):
             return super().workflow_input()
         inputs = v1.validated(v1.GlobalVisualAssetInput, self.input)
         inputs.pop("imageReviewer")
+        inputs.pop("assetPromptAgents", None)
         return v1.validate_leaf_input(self.task_type, inputs)
 
     def on_processing(self):

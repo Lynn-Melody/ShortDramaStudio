@@ -120,7 +120,8 @@ class Runtime:
         response = self.api.get(path + "/agent-context", scope)
         assert response.status_code == 200 and response.json()["active"]
         fixed_input = response.json()["fixedInput"]
-        assert fixed_input["visualGuide"] == "warm interiors"
+        if "imageReviewChecks" not in fixed_input:
+            assert fixed_input["visualGuide"] == "warm interiors"
         self.review_inputs.append((json["agentId"], fixed_input))
         candidate = fixed_input["candidateUploadId"]
         grant = self.api.post(path + "/agent-input-reads", {**identity, "uploadId": candidate}, format="json")
@@ -142,12 +143,14 @@ class Runtime:
         self.runs[run["id"]] = run
         return httpx.Response(202, json=run)
 
-    def schedule(self, kind, *, review=True, extra=None):
+    def schedule(self, kind, *, review=True, extra=None, prompt_agents=None):
         asset = {"assetKey": f"fixture-{kind}", "kind": kind, "title": f"Test {kind}",
                  "description": "A fixed design requirement", **(extra or {})}
         inputs = {"assets": [asset], "visualGuide": "warm interiors"}
         if review:
             inputs["imageReviewer"] = str(uuid4())
+        if prompt_agents:
+            inputs["assetPromptAgents"] = prompt_agents
         schedule, _ = self.scheduler.create_schedule(GlobalAssets, inputs)
         Project.objects.create(schedule=schedule, idea="Image review test")
         self.scheduler.set_enabled(schedule.pk, True)
@@ -303,3 +306,135 @@ def test_opt_in_review_binding_is_frozen_for_new_projects(settings):
     assert create_project("A new short drama", project_id=project.pk)[1] == root
     assert root.definition_version == "2" and root.input["imageReviewer"] == reviewer
     assert root.input["episodeAssetReviewer"] == reviewer
+
+
+class PromptReviewRuntime(Runtime):
+    def __init__(self, settings, monkeypatch, tmp_path):
+        super().__init__(settings, monkeypatch, tmp_path)
+        settings.SEEDREAM_IMAGES = True
+        settings.SEEDREAM_API_KEY = "fixture"
+        self.prompt_agents = {key: str(uuid4()) for key in ("writer", "reviewer")}
+        self.prompt_results = []
+        self.events = []
+        self.prompt_requests = []
+        buffer = BytesIO()
+        Image.new("RGB", (24, 32), "red").save(buffer, format="JPEG")
+        sample = b64encode(buffer.getvalue()).decode()
+
+        def ark(method, url, *, json, **options):
+            assert method == "POST" and url == SEEDREAM_URL
+            self.events.append(("seedream", json["prompt"], "image" in json))
+            return nullcontext(httpx.Response(200, json={"data": [{"b64_json": sample}]}))
+
+        monkeypatch.setattr(httpx, "stream", ark)
+
+    def agent_request(self, method, url, *, params, json, headers, **options):
+        if method == "GET" or json["role"] == "image_reviewer":
+            return super().agent_request(method, url, params=params, json=json, headers=headers, **options)
+        role = "writer" if json["role"] == "image_producer" else "reviewer"
+        assert json["agentId"] == self.prompt_agents[role]
+        expected = "asset-prompt-v1" if role == "writer" else "asset-prompt-review-v1"
+        assert json["stepVersion"] == expected
+        identity = {key: json[key] for key in ("projectId", "taskId", "schemaVersion")}
+        path = f"/internal/v1/executions/{json['executionId']}/agent-context"
+        context = self.api.get(path, identity).json()["fixedInput"]
+        assert context["idea"] == "Image review test" and "candidateUploadId" not in context
+        self.events.append((role, json["stepKey"]))
+        self.prompt_requests.append(json["prompt"])
+        run = {
+            "id": str(uuid4()), "agentId": json["agentId"], "sessionId": str(uuid4()), "turnId": str(uuid4()),
+            "turnNo": 1, "status": "succeeded", "deadlineAt": json["deadlineAt"], "error": None,
+            "result": {"schemaVersion": expected, "data": self.prompt_results.pop(0)},
+        }
+        self.runs[run["id"]] = run
+        return httpx.Response(202, json=run)
+
+
+def draft(prompt, check="A matte switch is visible.", *, view="overview"):
+    return {"views": [{"view": view, "prompt": prompt, "checks": [check]}]}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_seedream_waits_for_prompt_approval_and_rechecks_the_image_revision(settings, monkeypatch, tmp_path):
+    runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
+    runtime.schedule("scene", prompt_agents=runtime.prompt_agents)
+    runtime.prompt_results[:] = [
+        draft("Unapproved first proposal."), {"decision": "revise", "issues": ["Keep the shelter empty."]},
+        draft("Approved empty shelter."), PASS,
+        draft("Approved repair of the shelter.", "Switch is visible and unlit."), PASS,
+    ]
+    issue = {**SIDE_ISSUE, "view": "overview", "acceptance": "Keep the switch unlit."}
+    runtime.programmed_reviews[:] = [{"decision": "revise", "issues": [issue]}, PASS]
+    task = runtime.drive(ExecutionState.SUCCEEDED, task_type="scene_asset")
+
+    assert task.state == TaskState.COMPLETED
+    assert [event[0] for event in runtime.events] == [
+        "writer", "reviewer", "writer", "reviewer", "seedream", "writer", "reviewer", "seedream",
+    ]
+    assert [event[1:] for event in runtime.events if event[0] == "seedream"] == [
+        ("Approved empty shelter.", False), ("Approved repair of the shelter.", True),
+    ]
+    assert "Keep the shelter empty." in runtime.prompt_requests[2]
+    assert "Keep the switch unlit." in runtime.prompt_requests[4]
+    assert "Approved repair of the shelter." in runtime.prompt_requests[5]
+    for (_, context), check in zip(
+        runtime.review_inputs, ("A matte switch is visible.", "Switch is visible and unlit."), strict=True,
+    ):
+        assert "visualGuide" not in context and "description" not in context["asset"]
+        assert context["imageReviewChecks"] == {"overview": [check]}
+    assert AssetVersion.objects.get().upload.slot == "r1-overview"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("kind", "views", "has_reference"), [
+    ("character", ["front", "side", "back"], [False, True, True]),
+    ("prop", ["prop"], [False]),
+])
+def test_prompt_review_groups_all_views_of_an_asset(kind, views, has_reference, settings, monkeypatch, tmp_path):
+    runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
+    runtime.schedule(kind, prompt_agents=runtime.prompt_agents)
+    prompts = [f"Approved {view}." for view in views]
+    runtime.prompt_results[:] = [{"views": [
+        {"view": view, "prompt": prompt, "checks": [f"Usable {view} view."]}
+        for view, prompt in zip(views, prompts, strict=True)
+    ]}, PASS]
+    runtime.programmed_reviews[:] = [PASS]
+    runtime.drive(ExecutionState.SUCCEEDED, task_type=f"{kind}_asset")
+
+    assert [event[0] for event in runtime.events[:2]] == ["writer", "reviewer"]
+    assert runtime.events[2:] == [
+        ("seedream", prompt, reference) for prompt, reference in zip(prompts, has_reference, strict=True)
+    ]
+    [(_, fixed)] = runtime.review_inputs
+    assert set(fixed["imageReviewChecks"]) == set(views)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("results", "code"), [
+    ([draft("Wrong view.", view="front")], "invalid_asset_prompt"),
+    ([draft("Input conflict."), {"decision": "upstream_conflict", "issues": ["Edit the visual plan."]}],
+     "asset_prompt_upstream_conflict"),
+    ([draft("Draft."), {"decision": "revise", "issues": ["Fix it."]},
+      draft("Edited."), {"decision": "revise", "issues": ["Still needs work."]}], "asset_prompt_review_blocked"),
+])
+def test_declined_asset_prompt_does_not_submit_an_image(results, code, settings, monkeypatch, tmp_path):
+    runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
+    runtime.schedule("scene", prompt_agents=runtime.prompt_agents)
+    runtime.prompt_results[:] = results
+    task = runtime.drive(ExecutionState.FAILED, task_type="scene_asset")
+    assert task.current_execution.result["error_code"] == code
+    assert all(event[0] != "seedream" for event in runtime.events)
+    assert not task.current_execution.uploads.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_asset_prompt_agents_are_frozen_for_new_projects(settings):
+    settings.SERIES_PLAN_AGENTS = {key: str(uuid4()) for key in ("writer", "reviewer", "artDirector")}
+    settings.GLOBAL_IMAGE_REVIEWER = str(uuid4())
+    old, _ = create_project("Existing project")
+    agents = settings.ASSET_PROMPT_AGENTS = {key: str(uuid4()) for key in ("writer", "reviewer")}
+    project, root = create_project("New project with prompt review")
+    assert root.input["assetPromptAgents"] == agents
+    assert "assetPromptAgents" not in create_project(old.idea, project_id=old.pk)[1].input
+    settings.ASSET_PROMPT_AGENTS = {}
+    assert create_project(project.idea, project_id=project.pk)[1].input["assetPromptAgents"] == agents

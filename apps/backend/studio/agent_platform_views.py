@@ -10,6 +10,7 @@ from contracts import workflow_v1 as v1
 from contracts.production_v1 import validated
 from media.models import AssetVersion, ExecutionUpload
 from media.storage import sign_preview
+from production.models import Project
 from scheduler.models import DispatchKind
 from scheduler.worker import configured_scheduler
 
@@ -46,6 +47,14 @@ class AgentExecutionView(WorkflowView):
         fixed = dispatch.payload["input"]
         if dispatch.kind == DispatchKind.MANAGED and dispatch.payload["name"] in IMAGE_REVIEW_WORKFLOWS:
             checkpoint = dispatch.payload.get("checkpoint", {})
+            if execution.snapshot["input"].get("assetPromptAgents"):
+                fixed = dict(fixed)
+                if approved := checkpoint.get("approvedPrompts"):
+                    fixed.pop("visualGuide")
+                    fixed["asset"] = {key: fixed["asset"][key] for key in ("assetKey", "kind", "title")}
+                    fixed["imageReviewChecks"] = {view: value["checks"] for view, value in approved.items()}
+                else:
+                    fixed["idea"] = Project.objects.values_list("idea", flat=True).get(pk=execution.task.schedule_id)
             if candidate := checkpoint.get("candidateUploadId"):
                 views = ["frame"] if dispatch.payload["name"] == "shot_image" else sorted(checkpoint.get("views", {}))
                 fixed = {**fixed, "candidateUploadId": candidate, "imageReviewViews": [*views, "all"]}

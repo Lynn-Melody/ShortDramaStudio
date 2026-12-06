@@ -51,6 +51,11 @@ def create_project(idea, *, project_id=None, definition_version=None, scheduler=
             )
             if shot_image:
                 inputs["shotImageAgents"] = shot_image
+    asset_prompt_agents = existing.input.get("assetPromptAgents") if existing is not None else settings.ASSET_PROMPT_AGENTS
+    if asset_prompt_agents:
+        if not inputs.get("imageReviewer"):
+            raise ImproperlyConfigured("Asset prompt review requires native planning and image review")
+        inputs["assetPromptAgents"] = v1.validated(v1.AssetPromptAgents, asset_prompt_agents)
     model = existing.input.get("nativeVideoModel") if existing is not None else settings.NATIVE_VIDEO_MODEL
     if model:
         if existing is None:

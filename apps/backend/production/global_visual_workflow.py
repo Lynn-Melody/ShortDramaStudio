@@ -11,8 +11,10 @@ from botocore.exceptions import BotoCoreError, ClientError
 from django.conf import settings
 from django.utils import timezone
 from PIL import Image, ImageOps
+from rest_framework.exceptions import ValidationError
 
 from contracts.agent_platform_v1 import MAX_REVIEW_IMAGE_BYTES as MAX_IMAGE_BYTES
+from contracts.production_v1 import AssetPromptDraft, AssetPromptReview, validated
 from media.models import ExecutionUpload
 from media.storage import StorageUnavailable, UploadConflict, storage_client
 from media.uploads import authorize_upload
@@ -130,6 +132,9 @@ def _generate(request, execution, inputs, checkpoint, view, instruction):
     if not reference_id and (prior := checkpoint.get("repairViews", {}).get(view)):
         source, raw, _ = read_execution_image(execution, prior)
         refs.append({"view": view, "contentType": source.content_type, "base64": b64encode(raw).decode()})
+    if approved := checkpoint.get("approvedPrompts"):
+        plan = {"viewStep": step, "view": view, "instructions": approved[view]["prompt"], "references": refs}
+        return _generate_seedream(request, execution, {}, plan)
     if issues := [issue for issue in checkpoint.get("repairIssues", []) if issue["view"] in (view, "all")]:
         instruction += "\n仅修正本轮审核指出的问题。\n" + json.dumps(issues, ensure_ascii=False)
     fixed = {key: inputs[key] for key in ("episodeNumber", "asset", "visualGuide") if key in inputs}
@@ -321,10 +326,65 @@ def review_repair_issues(checkpoint, views):
     return issues
 
 
+def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_request):
+    work = checkpoint.get("promptWork", {})
+    round_no, attempt = checkpoint.get("round", 0), work.get("attempt", 0)
+    step = f"asset-prompt.{round_no}.{attempt}"
+    agents = inputs["assetPromptAgents"]
+    if "draft" not in work:
+        brief = {
+            "views": views, "previousApprovedViews": checkpoint.get("previousPrompts", {}),
+            "imageReviewIssues": checkpoint.get("repairIssues", []),
+            "previousDraft": work.get("previousDraft"), "promptReviewIssues": work.get("issues", []),
+        }
+        progress = advance_image_agent(
+            request, work, agent_request, result_key="draft", step_key=f"{step}.write", version="asset-prompt-v1",
+            role="image_producer", agent_id=agents["writer"],
+            prompt="为指定视图编写将原样发送给 Seedream 的完整提示词和静态图验收项。"
+                   "依据固定输入的原始 Idea 和美术规划，只处理 views 中的视图。"
+                   "侧面和背面沿用正面参考，反向沿用主视角。"
+                   "若有返工意见，将适用的改动写入完整提示词。\n" + json.dumps(brief, ensure_ascii=False),
+        )
+        return progress if isinstance(progress, Failed) else {**checkpoint, "promptWork": progress}
+    try:
+        draft = validated(AssetPromptDraft, work["draft"])
+    except ValidationError:
+        return Failed("invalid_asset_prompt", "生图提示词格式无效。")
+    if {item["view"] for item in draft["views"]} != views.keys():
+        return Failed("invalid_asset_prompt", "生图提示词没有覆盖本轮指定的全部视图。")
+    if "review" not in work:
+        progress = advance_image_agent(
+            request, work, agent_request, result_key="review", step_key=f"{step}.review",
+            version="asset-prompt-review-v1", role="image_prompt_reviewer", agent_id=agents["reviewer"],
+            prompt="独立检查这组将原样发送给 Seedream 的提示词及验收项。"
+                   "以固定 Idea、素材用途及本轮视图为准。若要求必须先修改美术规划，返回 upstream_conflict。\n"
+                   + json.dumps({"draft": draft, "views": list(views),
+                                 "imageReviewIssues": checkpoint.get("repairIssues", [])}, ensure_ascii=False),
+        )
+        return progress if isinstance(progress, Failed) else {**checkpoint, "promptWork": progress}
+    try:
+        review = validated(AssetPromptReview, work["review"])
+    except ValidationError:
+        return Failed("invalid_asset_prompt_review", "出图提示词审核结果格式无效。")
+    if review["decision"] == "pass":
+        approved = {**checkpoint.get("previousPrompts", {}), **{item["view"]: item for item in draft["views"]}}
+        return {**checkpoint, "approvedPrompts": approved}
+    if review["decision"] == "revise" and not attempt:
+        return {**checkpoint, "promptWork": {"attempt": 1, "previousDraft": draft, "issues": review["issues"]}}
+    reason = "asset_prompt_upstream_conflict" if review["decision"] == "upstream_conflict" else "asset_prompt_review_blocked"
+    detail = "需要修改美术规划。" if review["decision"] == "upstream_conflict" else "生图提示词复审未通过。"
+    return Failed(reason, detail + " ".join(review["issues"]))
+
+
 def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
     execution = Execution.objects.select_related("task").get(pk=request.execution_id)
     asset = inputs["asset"]
     views = _views(asset)
+    if "assetPromptAgents" in inputs and "approvedPrompts" not in checkpoint:
+        if not settings.SEEDREAM_IMAGES or not settings.SEEDREAM_API_KEY:
+            return Failed("asset_prompt_seedream_unavailable", "关键素材提示词审核需要配置 Seedream。")
+        remaining = {view: description for view, description in views.items() if view not in checkpoint.get("views", {})}
+        return _advance_asset_prompt_review(request, inputs, checkpoint, remaining, agent_request)
     if "candidateUploadId" not in checkpoint:
         generated = checkpoint.get("views", {})
         for view, instruction in views.items():
@@ -335,9 +395,11 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
                 return {**checkpoint, "views": {**generated, view: upload}}
         return {**checkpoint, "candidateUploadId": _candidate(execution, checkpoint, views)}
     if "review" not in checkpoint:
+        criteria = ("依据固定输入的 imageReviewChecks 审核候选。只采用其中经审核的可见验收项。"
+                    if "approvedPrompts" in checkpoint else REVIEW_CRITERIA[asset["kind"]])
         return review_image(
             request, checkpoint, agent_request, reviewer=inputs["imageReviewer"], version="global-image-review-v1",
-            prompt="请检查随请求提供的候选图片，按固定素材要求给出结论。" + REVIEW_CRITERIA[asset["kind"]]
+            prompt="请检查随请求提供的候选图片，按固定素材要求给出结论。" + criteria
                    + "允许返工的视图：" + ", ".join(views) + "，全部返工用 all。",
         )
     issues = review_repair_issues(checkpoint, views.keys())
@@ -354,6 +416,7 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
     if "overview" in replacements and "reverse" in views:
         replacements.add("reverse")
     return {
+        **({"previousPrompts": checkpoint["approvedPrompts"]} if "approvedPrompts" in checkpoint else {}),
         "round": 1, "repairIssues": issues,
         "repairViews": {view: upload for view, upload in checkpoint["views"].items() if view in replacements},
         "views": {view: upload for view, upload in checkpoint["views"].items() if view not in replacements},
