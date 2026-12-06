@@ -37,9 +37,9 @@ Worker 使用 `STUDIO_AGENT_SERVICE_URL` 和 `STUDIO_AGENT_RUN_TOKEN` 连接 Age
 
 ## 平台原生人物声线
 
-配置原生全剧规划后，可在 API 进程启用 `STUDIO_CHARACTER_VOICES=1`，并在平台 Worker 配置 `STUDIO_VOICE_DESIGN_API_KEY`。Compose 支持分别注入开关和凭据。项目创建时固定开关，改动配置后新建项目即可试用。
+配置原生全剧规划后，可在 API 进程启用 `STUDIO_CHARACTER_VOICES=1`，并在平台 Worker 配置国内版 `STUDIO_MINIMAX_API_KEY`。Compose 支持分别注入开关和凭据。项目创建时固定开关，改动开关后新建项目即可试用。 [MiniMax 接口密钥](https://platform.minimax.cn/console/keys)
 
-全剧编剧为有台词的角色填写 `voiceDescription`。角色的 `name` 是采用记录中的标识，在同一全剧规划内保持唯一。制作任务使用 ElevenLabs Voice Design 生成试音 MP3，候选由平台存入私有对象存储。制片在任务的产出面板试听后采用一条，或退回本轮并用现有重试操作生成下一批。全局素材任务的 `voices` 记录角色名和确切的音频素材版本。 [Voice Design 接口](https://elevenlabs.io/docs/api-reference/text-to-voice/design)
+全剧编剧为有台词的角色填写 `voiceDescription`。角色的 `name` 是采用记录中的标识，在同一全剧规划内保持唯一。Worker 调用国内版 MiniMax 音色设计接口，每轮以同一段台词生成两条 MP3，逐条存入私有对象存储，再一起发布候选。制片在任务的产出面板试听后采用一条，或退回本轮并用现有重试操作生成下一批。全局素材任务的 `voices` 记录角色名和确切的音频素材版本，历史音频版本可继续用作分镜带声直出的参考。 [MiniMax 音色设计接口](https://platform.minimax.cn/docs/api-reference/voice-design-design)
 
 ## 平台原生分镜带声直出
 

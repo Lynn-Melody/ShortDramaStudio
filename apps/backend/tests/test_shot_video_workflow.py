@@ -2,7 +2,8 @@ import json
 import shutil
 import subprocess
 import wave
-from base64 import b64decode, b64encode
+from base64 import b64decode
+from collections import Counter
 from contextlib import nullcontext
 from io import BytesIO
 
@@ -70,9 +71,10 @@ class NativePipeline(Pipeline):
         settings.NATIVE_VIDEO_MODEL = MODEL
         settings.SEEDANCE_API_KEY = "seedance-fixture"
         settings.STUDIO_MEDIA_BUCKET = "test-media"
-        settings.VOICE_DESIGN_API_KEY = "voice-fixture"
+        settings.MINIMAX_API_KEY = "voice-fixture"
         self.storage = PrivateObjects()
         self.dialogue, self.auditions, self.response, self.cut = dialogue, auditions, response, cut
+        self.audition_requests = Counter()
         self.posts, self.polls, self.downloads, self.edit_inputs = [], [], [], []
         self.generated = b""
         image = BytesIO()
@@ -124,11 +126,14 @@ class NativePipeline(Pipeline):
         return nullcontext(httpx.Response(200, content=self.generated, request=httpx.Request(method, url)))
 
     def audition(self, url, *, json, headers, **_):
-        assert url.endswith("/text-to-voice/design") and headers["xi-api-key"] == "voice-fixture"
-        name = json["voice_description"].split("：")[0]
-        return httpx.Response(200, json={"previews": [
-            {"audio_base_64": b64encode(data).decode()} for data in self.auditions[name]
-        ]})
+        assert url == "https://api.minimax.cn/v1/voice_design"
+        assert headers["Authorization"] == "Bearer voice-fixture"
+        name = json["prompt"].split("：")[0]
+        index = self.audition_requests[name]
+        self.audition_requests[name] += 1
+        return httpx.Response(200, json={
+            "base_resp": {"status_code": 0}, "trial_audio": self.auditions[name][index].hex(),
+        })
 
     def voice_upload(self, url, *, content, headers, **_):
         self.storage.put_object(

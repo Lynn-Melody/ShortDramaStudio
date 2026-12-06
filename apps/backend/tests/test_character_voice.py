@@ -1,4 +1,3 @@
-from base64 import b64encode
 from uuid import uuid4
 
 import httpx
@@ -8,11 +7,12 @@ from rest_framework.test import APIClient
 
 from media.models import AssetVersion
 from media.workflow_outputs import prepare_workflow_outputs
+from production.character_voice import _design_voice
 from production.models import Project
 from production.services import create_project
 from production.tasks import GlobalAssets
 from scheduler.models import Dispatch, DispatchKind, Task, TaskState
-from scheduler.worker import Worker, configured_scheduler
+from scheduler.worker import DeliveryError, Worker, configured_scheduler
 from studio.agent_workflows import advance_workflow
 
 
@@ -21,7 +21,7 @@ VOICE = {"title": "林乔", "description": "三十岁的普通话女声，中低
 
 @pytest.mark.django_db(transaction=True)
 def test_voice_candidates_wait_for_selection_and_retry_with_a_fresh_batch(settings, monkeypatch, django_user_model):
-    settings.VOICE_DESIGN_API_KEY = "test-key"
+    settings.MINIMAX_API_KEY = "test-key"
     settings.STUDIO_MEDIA_BUCKET = "test-media"
     stored = {}
     provider_calls = []
@@ -36,15 +36,15 @@ def test_voice_candidates_wait_for_selection_and_retry_with_a_fresh_batch(settin
             pass
 
     def design(url, *, json, headers, **options):
-        assert url.endswith("/text-to-voice/design")
-        assert headers["xi-api-key"] == "test-key"
-        assert len(json["text"]) >= 100
-        assert json["voice_description"] == VOICE["description"]
-        provider_calls.append(json["seed"])
-        return httpx.Response(200, json={"previews": [
-            {"audio_base_64": b64encode(f"ID3 audition {index}".encode()).decode()}
-            for index in (1, 2)
-        ]})
+        assert url == "https://api.minimax.cn/v1/voice_design"
+        assert headers == {"Authorization": "Bearer test-key"} and not options["trust_env"]
+        assert set(json) == {"prompt", "preview_text"}
+        assert 100 <= len(json["preview_text"]) <= 500
+        assert json["prompt"] == VOICE["description"]
+        provider_calls.append(json)
+        return httpx.Response(200, json={
+            "base_resp": {"status_code": 0}, "trial_audio": f"ID3 audition {len(provider_calls)}".encode().hex(),
+        })
 
     def put(url, *, content, headers, **options):
         assert headers["Content-Type"] == "audio/mpeg"
@@ -54,6 +54,7 @@ def test_voice_candidates_wait_for_selection_and_retry_with_a_fresh_batch(settin
     monkeypatch.setattr(httpx, "post", design)
     monkeypatch.setattr(httpx, "put", put)
     monkeypatch.setattr("media.workflow_outputs.storage_client", Storage)
+    monkeypatch.setattr("production.character_voice.storage_client", Storage)
     monkeypatch.setattr("media.uploads.sign_upload", lambda upload, deadline: (
         f"http://objects/{upload.object_key}", {"Content-Type": upload.content_type}, deadline,
     ))
@@ -76,7 +77,15 @@ def test_voice_candidates_wait_for_selection_and_retry_with_a_fresh_batch(settin
                    managed_prepare_outputs=prepare_workflow_outputs).tick()
         pytest.fail("Voice workflow did not reach its expected state")
 
+    tick_until(lambda: len(stored) == 1)
+    assert len(provider_calls) == 1 and AssetVersion.objects.count() == 0
+    dispatch = Dispatch.objects.get(kind=DispatchKind.MANAGED, payload__name="character_voice")
+    assert len(dispatch.payload["checkpoint"]["candidates"]) == 1
+    # Simulate a worker losing its checkpoint after the private upload succeeded.
+    dispatch.payload["checkpoint"] = {}
+    dispatch.save(update_fields=["payload"])
     tick_until(lambda: AssetVersion.objects.count() == 2)
+    assert len(provider_calls) == 2 and len(stored) == 2
     voice = Task.objects.get(parent=root)
     assert voice.task_type == "character_voice"
     assert root.slots.count() == 1
@@ -95,7 +104,7 @@ def test_voice_candidates_wait_for_selection_and_retry_with_a_fresh_batch(settin
     assert api.post(f"{endpoint}/retry").status_code == 200
 
     tick_until(lambda: AssetVersion.objects.count() == 4)
-    assert len(provider_calls) == 2
+    assert len(provider_calls) == 4
     assert api.post(choice, {"executionId": first_execution, "versionId": versions[0]["id"]},
                     format="json").status_code == 409
     updated = api.get(f"{endpoint}/outputs").json()["versions"]
@@ -109,6 +118,20 @@ def test_voice_candidates_wait_for_selection_and_retry_with_a_fresh_batch(settin
     assert root.output["voices"][VOICE["title"]]["versionId"] == selected["id"]
     adopted = [item["id"] for item in api.get(f"{endpoint}/outputs").json()["versions"] if item["adopted"]]
     assert adopted == [selected["id"]]
+
+
+@pytest.mark.parametrize(("result", "code"), [
+    ({"base_resp": {"status_code": 1004}}, "voice_design_minimax_1004"),
+    ({"base_resp": {"status_code": 0}, "trial_audio": "invalid hex"}, "voice_design_invalid_audio"),
+    ({"base_resp": {"status_code": 0}, "trial_audio": "52494646"}, "voice_design_invalid_audio"),
+])
+def test_minimax_response_errors_are_terminal(settings, monkeypatch, result, code):
+    settings.MINIMAX_API_KEY = "test-key"
+    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: httpx.Response(200, json=result))
+
+    with pytest.raises(DeliveryError) as failure:
+        _design_voice(VOICE["description"])
+    assert failure.value.code == code and not failure.value.retryable
 
 
 @pytest.mark.django_db
