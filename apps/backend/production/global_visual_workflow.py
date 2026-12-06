@@ -211,11 +211,12 @@ def _generate_seedream(request, execution, fixed, plan):
             raise DeliveryError("seedream_too_many_references", retryable=False)
         if not scheduler.reserve_provider_request(execution.pk):
             raise DeliveryError("image_execution_inactive", retryable=False)
+        request_id = str(uuid5(execution.pk, step))
         try:
-            scheduler.register_provider_job(execution.pk, step, "seedream", str(uuid5(execution.pk, step)))
+            scheduler.register_provider_job(execution.pk, step, "seedream", request_id)
         except StateConflict as exc:
             raise DeliveryError("image_execution_inactive", retryable=False) from exc
-        raw = seedream_image(request.deadline_at, fixed, plan)
+        raw = seedream_image(request.deadline_at, fixed, plan, request_id=request_id)
         _image_pixels(raw, SEEDREAM_CONTENT_TYPE)
         return _store_image(execution, step, raw, SEEDREAM_CONTENT_TYPE)
 

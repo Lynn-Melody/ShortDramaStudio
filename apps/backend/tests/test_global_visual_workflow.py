@@ -239,10 +239,12 @@ def test_seedream_character_reuses_stored_view_after_lost_upload_response(settin
     def ark(method, url, *, json, headers, **options):
         assert method == "POST" and url == SEEDREAM_URL
         assert headers["Authorization"] == "Bearer test-shared-ark-key" and not options["trust_env"]
+        assert options["timeout"].connect == 5
+        assert options["timeout"].read == 90
         assert json["model"] == SEEDREAM_MODEL and json["response_format"] == "b64_json"
         assert json["output_format"] == "jpeg" and not json["watermark"]
         assert "A fixed design requirement" in json["prompt"] and "warm interiors" in json["prompt"]
-        requests.append(json)
+        requests.append((json, headers["X-Client-Request-Id"]))
         return nullcontext(httpx.Response(200, json={"data": [{"b64_json": encoded}]}))
 
     store = runtime.storage.put_object
@@ -256,12 +258,15 @@ def test_seedream_character_reuses_stored_view_after_lost_upload_response(settin
     monkeypatch.setattr(runtime.storage, "put_object", lose_first_upload_response)
     task = runtime.drive(ExecutionState.SUCCEEDED, task_type="character_asset")
 
-    front, side, back = requests
+    (front, front_id), (side, side_id), (back, back_id) = requests
     assert "image" not in front and "正面" in front["prompt"]
     assert "侧面" in side["prompt"] and "背面" in back["prompt"]
     assert side["image"] == back["image"] == [f"data:image/jpeg;base64,{encoded}"]
     assert not runtime.generation_calls
-    assert set(task.current_execution.provider_jobs) == {"r0-front", "r0-side", "r0-back"}
+    jobs = task.current_execution.provider_jobs
+    assert {step: job["job_id"] for step, job in jobs.items()} == {
+        "r0-front": front_id, "r0-side": side_id, "r0-back": back_id,
+    }
     assert AssetVersion.objects.get().upload_id == task.current_execution.uploads.get(slot="r0-sheet").pk
 
 

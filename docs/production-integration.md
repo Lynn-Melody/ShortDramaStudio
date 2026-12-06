@@ -77,6 +77,8 @@ Agent 服务继续使用 T08 岗位注册文件。运行 ID、步骤和结果存
 
 Worker 配置 `STUDIO_SEEDREAM_IMAGES=1` 后，原生关键素材和分镜首帧直接调用北京方舟的 `doubao-seedream-5-5-261028`。优先使用 `STUDIO_SEEDREAM_API_KEY`，留空时复用 `STUDIO_SEEDANCE_API_KEY`，共享 Key 需要同时授权对应的两个模型。每次传入一个视图的提示词和实际参考图，生成单张 2K JPEG 并写入平台私有对象存储。分镜导演最多选择九张参考图，保留一次返工时传入上一版的能力。每个视图在提交前登记本地请求标识，已入库的结果可恢复；已登记且无入库结果时通过现有外部作业核查流程处理，避免自动重复提交。 [Seedream 5.5 接口](https://docs.volcengine.com/docs/ark/seedream-5-5?lang=zh)
 
+Seedream 读取响应最多等待 90 秒，连接最多等待 5 秒，两者均受当前执行的剩余时间限制。等待期间持有当前执行锁，后续领取可从私有存储恢复已写入的视图。请求的 `X-Client-Request-Id` 使用本地登记的请求标识，可与已开启投递的方舟调用日志关联。
+
 也可通过 `STUDIO_IMAGE_MEDIA_URL` 与 `STUDIO_IMAGE_MEDIA_TOKEN` 使用外部图片工具，复用 `POST /generate` 和 `POST /upload` 的媒体清单及签名上传接口。未启用 Seedream 时使用该工具，已登记作业的执行沿用其登记的提供方。外部工具按 `Idempotency-Key` 复用作业，键由执行 UUID 与 `viewStep` 生成。两种方式都由 Worker 校验实际文件、组装多视图并把同一候选交给审核和采用事务。
 
 本地测试覆盖固定媒体工具与模拟 Seedream 响应。真实生成和画面质量由部署时配置的生图提供方和视觉网关验证。图片审核结果由 Agent 运行记录保留，Worker 在审核没有通过时不登记采用版本。
