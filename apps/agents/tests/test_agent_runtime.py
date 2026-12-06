@@ -137,6 +137,45 @@ def test_image_reviewer_reads_the_authorized_upload_and_passes_actual_bytes(harn
     assert "base64" not in str(saved.snapshot) and read_url not in str(saved.snapshot)
 
 
+@pytest.mark.parametrize(("views", "returned_view", "status"), [
+    (["overview", "all"], "overview", "succeeded"),
+    (["overview", "all"], "all", "succeeded"),
+    (["overview", "all"], "front", "failed"),
+    (None, "front", "succeeded"),
+])
+def test_image_review_views_are_validated_against_the_current_candidate(
+    views, returned_view, status, harness, settings, monkeypatch,
+):
+    platform, manage, runner = harness
+    model = settings.AGENT_MODEL_REGISTRY["fixed"]
+    model["capabilities"] = ["text", "image"]
+    model["response"] = {"decision": "revise", "issues": [{"view": returned_view}]}
+    schema = {"type": "object", "required": ["decision", "issues"], "properties": {
+        "decision": {"const": "revise"},
+        "issues": {"type": "array", "items": {"properties": {
+            "view": {"enum": ["front", "overview", "all"]},
+        }}},
+    }}
+    settings.AGENT_ROLE_REGISTRY["image_reviewer"] = {"1": schema}
+    fixed = {"candidateUploadId": str(uuid4())}
+    if views:
+        fixed["imageReviewViews"] = views
+    monkeypatch.setattr(PlatformClient, "context", lambda self, *args, **kwargs: {
+        **platform.context(*args, **kwargs), "fixedInput": fixed,
+    })
+    monkeypatch.setattr(PlatformClient, "review_images", lambda self, run: [])
+    run = post_run(runner, request(create_agent(manage), platform, role="image_reviewer"))
+    assert Worker().tick()
+    saved = Run.objects.get(pk=run["id"])
+    assert saved.status == status
+    assert "allOf" not in schema
+    if status == "failed":
+        assert saved.error["code"] == "invalid_model_output"
+        assert saved.result is None
+    else:
+        assert saved.result["data"] == model["response"]
+
+
 def test_management_snapshots_history_and_stopped_replay(harness):
     platform, manage, runner = harness
     skill = manage.post(f"{MANAGE}/skills", {"name": "Formatting", "content": "old"}, format="json").json()

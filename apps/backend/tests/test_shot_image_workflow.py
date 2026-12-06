@@ -48,6 +48,7 @@ class ShotImageRuntime(Runtime):
         fixed = response.json()["fixedInput"]
         assert fixed["shotNumber"] == 1 and "shotImageAgents" not in fixed
         if json["stepVersion"] == "shot-image-review-v1":
+            assert fixed["imageReviewViews"] == ["frame", "all"]
             self.shot_reviews.append(json)
             for ref in json["inputRefs"]:
                 grant = self.api.post(path + "/agent-input-reads", {

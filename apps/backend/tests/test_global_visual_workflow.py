@@ -179,6 +179,8 @@ def test_character_review_checks_actual_ordered_sheet_and_adopts_only_revision(s
     task = runtime.drive(ExecutionState.SUCCEEDED, task_type="character_asset")
     assert task.state == TaskState.COMPLETED
     assert [key for key, _ in runtime.generation_calls] == ["r0-front", "r0-front", "r0-side", "r0-back", "r1-side"]
+    for _, review_input in runtime.review_inputs:
+        assert set(review_input["imageReviewViews"]) == {"front", "side", "back", "all"}
     assert runtime.generation_calls[0] == runtime.generation_calls[1]
     first, second = runtime.audits
     expected_panels = [(192, 0, 0), (0, 192, 0), (0, 0, 192)]
@@ -196,6 +198,7 @@ def test_scene_review_needs_confirmation_without_adopting_either_view(settings, 
     task = runtime.drive(ExecutionState.FAILED, task_type="scene_asset")
     assert [key for key, _ in runtime.generation_calls] == ["r0-overview", "r0-overview", "r0-reverse"]
     assert runtime.audits[0][1] == (48, 32)
+    assert runtime.review_inputs[0][1]["imageReviewViews"] == ["overview", "reverse", "all"]
     assert task.current_execution.result["error_code"] == "image_review_needs_confirmation"
     assert not AssetVersion.objects.exists()
 

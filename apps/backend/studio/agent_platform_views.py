@@ -45,9 +45,10 @@ class AgentExecutionView(WorkflowView):
         dispatch = get_object_or_404(execution.dispatches, kind__in=(DispatchKind.WORKFLOW, DispatchKind.MANAGED))
         fixed = dispatch.payload["input"]
         if dispatch.kind == DispatchKind.MANAGED and dispatch.payload["name"] in IMAGE_REVIEW_WORKFLOWS:
-            candidate = dispatch.payload.get("checkpoint", {}).get("candidateUploadId")
-            if candidate:
-                fixed = {**fixed, "candidateUploadId": candidate}
+            checkpoint = dispatch.payload.get("checkpoint", {})
+            if candidate := checkpoint.get("candidateUploadId"):
+                views = ["frame"] if dispatch.payload["name"] == "shot_image" else sorted(checkpoint.get("views", {}))
+                fixed = {**fixed, "candidateUploadId": candidate, "imageReviewViews": [*views, "all"]}
         return execution, fixed
 
     def active(self, execution):

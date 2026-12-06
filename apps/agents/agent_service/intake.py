@@ -109,10 +109,12 @@ def accept(data, caller, platform=None):
         role_schema = registry.role(data["role"], data["stepVersion"]) if data["role"] in registry.ROLES else None
         if role_schema is None:
             raise ValidationError({"role": ["No output contract is registered for this role and step version."]})
-        if data["role"] == "image_reviewer" and (
-            "image" not in model["capabilities"] or not permitted["fixedInput"].get("candidateUploadId")
-        ):
-            raise ValidationError({"role": ["Image review requires a visual model and an authorized candidate upload."]})
+        fixed_input = permitted["fixedInput"]
+        if data["role"] == "image_reviewer":
+            if "image" not in model["capabilities"] or not fixed_input.get("candidateUploadId"):
+                raise ValidationError({"role": ["Image review requires a visual model and an authorized candidate upload."]})
+            if views := fixed_input.get("imageReviewViews"):
+                role_schema = registry.restrict_image_review_views(role_schema, views)
         skills = current_skills(config.skill_ids, lock=True)
         prompt = redact(data["prompt"])
         if "sessionName" in data:
@@ -137,7 +139,7 @@ def accept(data, caller, platform=None):
             receipt=receipt, session=session, pool=pool, turn_no=session.next_turn, deadline=permitted["deadlineAt"],
             snapshot={
                 "scope": scope, "prompt": prompt, "inputRefs": data["inputRefs"],
-                "fixedInput": redact(permitted["fixedInput"]), "preserveTurns": data["preserveTurns"],
+                "fixedInput": redact(fixed_input), "preserveTurns": data["preserveTurns"],
                 "role": data["role"], "stepVersion": data["stepVersion"], "schema": role_schema,
                 "configVersion": config.version, "systemPrompt": redact(config.prompt),
                 "skills": logged_skills, "model": model, "tools": [],

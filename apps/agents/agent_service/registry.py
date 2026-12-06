@@ -103,3 +103,9 @@ def role(name, version):
     check_refs(entry)
     Draft202012Validator.check_schema(entry)
     return entry
+
+
+def restrict_image_review_views(schema, views):
+    issue = {"properties": {"view": {"enum": views}}}
+    restriction = {"properties": {"issues": {"items": issue}}}
+    return {**schema, "allOf": [*schema.get("allOf", []), restriction]}

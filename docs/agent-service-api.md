@@ -30,6 +30,8 @@
 
 关键素材审核使用 `image_reviewer/global-image-review-v1`，分镜图审核使用 `image_reviewer/shot-image-review-v1`。Agent 在接单时固定当前候选的上传 ID，通过 `agent-input-reads` 申请限时只读 URL 并读取该候选字节。该接口分别用 `uploadId` 读取当前原生图片执行的候选，用 `versionId` 读取执行已固定的参考版本，请求提供其中一个。
 
+候选图就绪后，平台在 `agent-context` 的 `fixedInput.imageReviewViews` 中给出本轮候选视图及 `all`。Agent 接单时将该集合纳入输出 Schema，并用同一份快照向模型提供要求和校验结果。审核意见的 `view` 必须在该集合中，后续返工只使用校验通过的结果。缺少此字段的旧平台仍按注册的岗位 Schema 校验。
+
 视觉模型注册的 `capabilities` 为 `["text", "image"]`。支持视觉的 HTTP 网关接收 `input.inputImages`，数组按候选图、已有参考图的顺序传递 `{uploadId 或 versionId, contentType, base64}`。数据仅用于模型请求，签名 URL 和图像字节不进入会话快照。
 
 部署注册 `STUDIO_AGENT_MODELS` 和 `STUDIO_AGENT_ROLES` 两个 JSON 对象。默认两者均为空。无默认 Agent。模型按 ID 配置 `name`、`adapter`、`provider` 和 `pool`，可设 `model`、`parallelism`（默认 1）、`contextLimit`、`outputLimit`、`timeoutSeconds`。同供应商账号和模型池的模型须使用同一 `provider/pool` 和并发数。Agent Worker 按数据库中的池和项目轮转，未知调用保留并发名额，待查清后释放。
