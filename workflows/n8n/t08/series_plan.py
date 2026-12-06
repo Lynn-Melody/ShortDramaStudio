@@ -16,8 +16,11 @@ def items(schema, minimum=0):
     return {"type": "array", "items": schema, "minItems": minimum}
 
 
+CHARACTER_PROFILE = record(name=TITLE, profile=TEXT)
+CHARACTER_PROFILE["properties"]["voiceDescription"] = {**TEXT, "minLength": 20, "maxLength": 1000}
+
 DRAFT = record(
-    title=TITLE, world=TEXT, characters=items(record(name=TITLE, profile=TEXT)),
+    title=TITLE, world=TEXT, characters=items(CHARACTER_PROFILE),
     episodes=items(record(title=TITLE, outline=TEXT), 1),
 )
 ISSUE = record(location=TEXT, evidence=TEXT, impact=TEXT, acceptance=TEXT)

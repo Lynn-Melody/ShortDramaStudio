@@ -1,9 +1,12 @@
 from copy import deepcopy
+from importlib import import_module
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from django.utils import timezone
+from jsonschema import Draft202012Validator
 from rest_framework.test import APIClient
 
 from production.services import create_project
@@ -23,6 +26,20 @@ ISSUE = {"location": "Episode 1", "evidence": "Mei boards the train.", "impact":
          "acceptance": "Show what compels her to board."}
 APPROVED = {"decision": "通过", "suggestions": [], "requiredChanges": []}
 CHANGES = {"decision": "定向返工", "suggestions": [], "requiredChanges": [ISSUE]}
+
+
+@pytest.mark.parametrize("has_voice", [False, True])
+def test_registered_story_contract_accepts_optional_voice_description(monkeypatch, has_voice):
+    workflows = Path(__file__).resolve().parents[3] / "workflows/n8n/t08"
+    monkeypatch.syspath_prepend(str(workflows))
+    writer_contracts = import_module("series_plan").ROLE_VERSIONS["screenwriter"]
+    story = deepcopy(STORY)
+    if has_voice:
+        story["characters"][0]["voiceDescription"] = "成年女声，音色偏低，普通话发音清楚，语速平稳，态度克制。"
+    Draft202012Validator(writer_contracts["series-plan-draft-v1"]).validate(story)
+    Draft202012Validator(writer_contracts["series-plan-revision-v1"]).validate({
+        "action": "revise", "rationale": "Keep the actor profile.", "draft": story,
+    })
 
 
 class AgentRuntime:
