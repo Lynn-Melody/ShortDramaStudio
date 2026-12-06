@@ -315,7 +315,9 @@ function TaskDetailCard({ projectId, taskId, side, maxHeight, onClose, onOpenSub
       {detail.isError && <p role="alert">读取失败：{(detail.error as Error).message}</p>}
       {task && (
         <>
-          <span className={`state ${stateClass(task.state)}`}>{STATE_LABELS[task.state]}</span>
+          <span className={`state ${stateClass(task.state)}`}>
+            {task.blockedReason === 'image_review_needs_confirmation' ? '图片审核未通过' : STATE_LABELS[task.state]}
+          </span>
           <TaskMessage task={task} />
           {task.childTotal > 0 && (
             <p>子任务 {task.childCount}/{task.childTotal} · 进度 {Math.floor(task.progress * 100)}%</p>
@@ -343,13 +345,16 @@ function TaskDetailCard({ projectId, taskId, side, maxHeight, onClose, onOpenSub
 }
 
 function TaskMessage({ task }: { task: import('./api').TaskDetail }) {
-  const blocked = blockedMessage(task.blockedReason)
+  const blocked = blockedMessage(task.blockedReason, task.currentExecution?.message)
   if (task.state === 'timed_out') {
     return <p>{task.providerCheckPending ? blockedMessage(task.blockedReason) : '执行超过时限，自动重试已用尽。'}</p>
   }
   if (task.state === 'running') return <p>正在处理此任务。</p>
   if (task.state === 'completed') return <p>{task.completionReason || '此任务已完成。'}</p>
   if (blocked) {
+    if (task.blockedReason === 'image_review_needs_confirmation') {
+      return <p>{blocked}{task.canRetry && '重试会重新生成图片。'}</p>
+    }
     const failed = task.executions.find(execution => execution.errorCode)
     return <p>{blocked}{failed?.message ? ` ${failed.message}` : ''}</p>
   }
