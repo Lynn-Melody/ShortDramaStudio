@@ -175,6 +175,8 @@ CHARACTER_VOICES = os.getenv("STUDIO_CHARACTER_VOICES") == "1"
 MINIMAX_API_KEY = os.getenv("STUDIO_MINIMAX_API_KEY", "")
 NATIVE_VIDEO_MODEL = os.getenv("STUDIO_NATIVE_VIDEO_MODEL", "").strip()
 SEEDANCE_API_KEY = os.getenv("STUDIO_SEEDANCE_API_KEY", "")
+SEEDREAM_IMAGES = os.getenv("STUDIO_SEEDREAM_IMAGES") == "1"
+SEEDREAM_API_KEY = os.getenv("STUDIO_SEEDREAM_API_KEY", "").strip() or SEEDANCE_API_KEY
 SEEDANCE_RESULT_HOSTS = tuple(
     host.strip().lower() for host in os.getenv("STUDIO_SEEDANCE_RESULT_HOSTS", "volces.com").split(",") if host.strip()
 )

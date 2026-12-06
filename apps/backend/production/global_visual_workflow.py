@@ -16,6 +16,8 @@ from contracts.agent_platform_v1 import MAX_REVIEW_IMAGE_BYTES as MAX_IMAGE_BYTE
 from media.models import ExecutionUpload
 from media.storage import StorageUnavailable, UploadConflict, storage_client
 from media.uploads import authorize_upload
+from production.seedream import SEEDREAM_CONTENT_TYPE, SEEDREAM_MAX_REFERENCES, seedream_image
+from scheduler.locks import decision_lock
 from scheduler.models import Execution
 from scheduler.service import StateConflict
 from scheduler.tasks import Completed, Failed, PlanError
@@ -87,15 +89,18 @@ def read_upload_image(upload):
         raise DeliveryError("image_storage_unavailable") from exc
     if len(data) != upload.size_bytes or obj.get("ContentType") != upload.content_type:
         raise DeliveryError("invalid_reference_image", retryable=False)
+    return data, _image_pixels(data, upload.content_type)
+
+
+def _image_pixels(data, content_type):
     try:
-        with Image.open(BytesIO(data), formats=[FORMATS[upload.content_type]]) as image:
+        with Image.open(BytesIO(data), formats=[FORMATS[content_type]]) as image:
             if (min(image.size) < 2 or image.width * image.height > MAX_IMAGE_PIXELS
                     or getattr(image, "n_frames", 1) != 1):
                 raise ValueError
-            pixels = ImageOps.exif_transpose(image).convert("RGB")
+            return ImageOps.exif_transpose(image).convert("RGB")
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
         raise DeliveryError("invalid_reference_image", retryable=False) from exc
-    return data, pixels
 
 
 def read_execution_image(execution, upload_id):
@@ -133,6 +138,10 @@ def _generate(request, execution, inputs, checkpoint, view, instruction):
 
 
 def generate_image(request, execution, fixed, plan):
+    providers = {job["provider"] for job in execution.provider_jobs.values()}
+    if "seedream" in providers or (settings.SEEDREAM_IMAGES and not providers):
+        return _generate_seedream(request, execution, fixed, plan)
+
     step = plan["viewStep"]
     scheduler = configured_scheduler()
     if not scheduler.reserve_provider_request(request.execution_id):
@@ -169,6 +178,48 @@ def generate_image(request, execution, fixed, plan):
     return grant["uploadId"]
 
 
+def _generate_seedream(request, execution, fixed, plan):
+    step = plan["viewStep"]
+    scheduler = configured_scheduler()
+    with decision_lock(execution.pk) as acquired:
+        if not acquired:
+            raise DeliveryError("seedream_other_worker_active")
+        if not scheduler.workflow_is_current(execution.pk):
+            raise DeliveryError("image_execution_inactive", retryable=False)
+        execution.refresh_from_db(fields=["provider_jobs"])
+        if step in execution.provider_jobs:
+            upload = execution.uploads.filter(slot=step).first()
+            if upload is not None:
+                try:
+                    with closing(storage_client()) as client:
+                        client.head_object(Bucket=upload.bucket, Key=upload.object_key)
+                except ClientError as exc:
+                    if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 404:
+                        raise DeliveryError("image_storage_unavailable") from exc
+                except (StorageUnavailable, BotoCoreError) as exc:
+                    raise DeliveryError("image_storage_unavailable") from exc
+                else:
+                    read_upload_image(upload)
+                    return str(upload.pk)
+            # Seedream returns the image inline. The local submission ID cannot be used to poll Ark.
+            raise DeliveryError("seedream_submit_unknown", retryable=False)
+        if not settings.SEEDREAM_API_KEY:
+            raise DeliveryError("seedream_not_configured", retryable=False)
+        if not settings.STUDIO_MEDIA_BUCKET:
+            raise DeliveryError("image_storage_unavailable", retryable=False)
+        if len(plan["references"]) > SEEDREAM_MAX_REFERENCES:
+            raise DeliveryError("seedream_too_many_references", retryable=False)
+        if not scheduler.reserve_provider_request(execution.pk):
+            raise DeliveryError("image_execution_inactive", retryable=False)
+        try:
+            scheduler.register_provider_job(execution.pk, step, "seedream", str(uuid5(execution.pk, step)))
+        except StateConflict as exc:
+            raise DeliveryError("image_execution_inactive", retryable=False) from exc
+        raw = seedream_image(request.deadline_at, fixed, plan)
+        _image_pixels(raw, SEEDREAM_CONTENT_TYPE)
+        return _store_image(execution, step, raw, SEEDREAM_CONTENT_TYPE)
+
+
 def png_bytes(image):
     buffer = BytesIO()
     image.save(buffer, format="PNG")
@@ -191,7 +242,11 @@ def _candidate(execution, checkpoint, views):
         composite.paste(pane, (index * width, 0))
     raw = png_bytes(composite)
     slot = f"r{checkpoint.get('round', 0)}-sheet"
-    grant = _upload_grant(execution, slot, len(raw), "image/png")
+    return _store_image(execution, slot, raw, "image/png")
+
+
+def _store_image(execution, slot, raw, content_type):
+    grant = _upload_grant(execution, slot, len(raw), content_type)
     upload = ExecutionUpload.objects.get(pk=grant["uploadId"], execution=execution)
     try:
         with closing(storage_client()) as client:

@@ -1,4 +1,5 @@
-from base64 import b64decode
+from base64 import b64decode, b64encode
+from contextlib import nullcontext
 from importlib.util import module_from_spec, spec_from_file_location
 from io import BytesIO
 from pathlib import Path
@@ -14,9 +15,11 @@ from rest_framework.test import APIClient
 from media.models import AssetVersion, ExecutionUpload
 from media.workflow_outputs import prepare_workflow_outputs
 from production.models import Project
+from production.seedream import SEEDREAM_MODEL, SEEDREAM_URL
 from production.services import create_project
 from production.tasks import GlobalAssets
 from scheduler.models import Dispatch, DispatchKind, ExecutionState, Task, TaskState
+from scheduler.service import PROVIDER_CHECK
 from scheduler.worker import Worker, configured_scheduler
 from studio.agent_workflows import advance_workflow
 
@@ -128,7 +131,7 @@ class Runtime:
             denied = self.api.post(path + "/agent-input-reads", {**identity, "uploadId": str(stray.pk)}, format="json")
             assert denied.status_code == 404
         raw, mime = self.storage.objects[grant.json()["url"].split("/", 3)[-1]]
-        assert mime == "image/png"
+        assert mime in ("image/png", "image/jpeg")
         with Image.open(BytesIO(raw)) as image:
             self.audits.append((candidate, image.size, [image.getpixel((x, 0)) for x in range(0, image.width, 24)]))
         run = {
@@ -219,6 +222,68 @@ def test_prop_reuses_the_pending_generation_and_adopts_actual_candidate(settings
     first, second = runtime.generation_calls
     assert first == second and first[0] == "r0-prop"
     assert str(AssetVersion.objects.get().upload_id) == runtime.audits[0][0]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_seedream_character_reuses_stored_view_after_lost_upload_response(settings, monkeypatch, tmp_path):
+    runtime = Runtime(settings, monkeypatch, tmp_path)
+    settings.SEEDREAM_IMAGES = True
+    settings.SEEDREAM_API_KEY = "test-shared-ark-key"
+    runtime.schedule("character")
+    runtime.programmed_reviews[:] = [PASS]
+    image = BytesIO()
+    Image.new("RGB", (24, 32), "red").save(image, format="JPEG")
+    encoded = b64encode(image.getvalue()).decode()
+    requests = []
+
+    def ark(method, url, *, json, headers, **options):
+        assert method == "POST" and url == SEEDREAM_URL
+        assert headers["Authorization"] == "Bearer test-shared-ark-key" and not options["trust_env"]
+        assert json["model"] == SEEDREAM_MODEL and json["response_format"] == "b64_json"
+        assert json["output_format"] == "jpeg" and not json["watermark"]
+        assert "A fixed design requirement" in json["prompt"] and "warm interiors" in json["prompt"]
+        requests.append(json)
+        return nullcontext(httpx.Response(200, json={"data": [{"b64_json": encoded}]}))
+
+    store = runtime.storage.put_object
+
+    def lose_first_upload_response(**kwargs):
+        store(**kwargs)
+        if len(runtime.storage.objects) == 1:
+            raise ClientError({"ResponseMetadata": {"HTTPStatusCode": 500}}, "PutObject")
+
+    monkeypatch.setattr(httpx, "stream", ark)
+    monkeypatch.setattr(runtime.storage, "put_object", lose_first_upload_response)
+    task = runtime.drive(ExecutionState.SUCCEEDED, task_type="character_asset")
+
+    front, side, back = requests
+    assert "image" not in front and "正面" in front["prompt"]
+    assert "侧面" in side["prompt"] and "背面" in back["prompt"]
+    assert side["image"] == back["image"] == [f"data:image/jpeg;base64,{encoded}"]
+    assert not runtime.generation_calls
+    assert set(task.current_execution.provider_jobs) == {"r0-front", "r0-side", "r0-back"}
+    assert AssetVersion.objects.get().upload_id == task.current_execution.uploads.get(slot="r0-sheet").pk
+
+
+@pytest.mark.django_db(transaction=True)
+def test_seedream_lost_response_requires_provider_check_before_retry(settings, monkeypatch, tmp_path):
+    runtime = Runtime(settings, monkeypatch, tmp_path)
+    settings.SEEDREAM_IMAGES = True
+    settings.SEEDREAM_API_KEY = "test-shared-ark-key"
+    runtime.schedule("prop")
+    requests = []
+
+    def lost_response(method, url, **kwargs):
+        requests.append(url)
+        raise httpx.ReadTimeout("Ark did not return the image")
+
+    monkeypatch.setattr(httpx, "stream", lost_response)
+    task = runtime.drive(ExecutionState.FAILED, task_type="prop_asset")
+    assert task.current_execution.result["error_code"] == "seedream_submit_unknown"
+    assert task.blocked_reason == PROVIDER_CHECK
+    assert task.current_execution.provider_jobs["r0-prop"]["provider"] == "seedream"
+    assert requests == [SEEDREAM_URL]
+    assert not AssetVersion.objects.exists()
 
 
 @pytest.mark.django_db(transaction=True)

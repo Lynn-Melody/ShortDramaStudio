@@ -75,9 +75,11 @@ Agent 服务继续使用 T08 岗位注册文件。运行 ID、步骤和结果存
 
 分集生成请求和候选审核输入均携带 `episodeNumber`，采用版本归属本集。导演用 `episode-breakdown-v2` 在新增场景中可选填写 `reverseViewPrompt`。本集只为新增素材键创建制作任务，复用的素材固定到已采用的 `versionId`。新增清单为空时，分集素材批次直接完成。
 
-Worker 的 `STUDIO_IMAGE_MEDIA_URL` 与 `STUDIO_IMAGE_MEDIA_TOKEN` 指向图片工具。复用 `POST /generate` 和 `POST /upload` 的媒体清单及签名上传接口。原生请求在 `plan` 中附带 `viewStep`、`view`、`instructions` 和 `references`。工具按 `Idempotency-Key` 复用同一步的作业和文件。键由执行 UUID 与 `viewStep` 生成，与请求所属的 `executionId` 分开。参考图用 `{view, contentType, base64}` 传入，工具返回一个 `main` 图像槽位。Worker 校验实际文件，组装多视图后将同一候选交给审核和采用事务。
+Worker 配置 `STUDIO_SEEDREAM_IMAGES=1` 后，原生关键素材和分镜首帧直接调用北京方舟的 `doubao-seedream-5-5-261028`。优先使用 `STUDIO_SEEDREAM_API_KEY`，留空时复用 `STUDIO_SEEDANCE_API_KEY`，共享 Key 需要同时授权对应的两个模型。每次传入一个视图的提示词和实际参考图，生成单张 2K JPEG 并写入平台私有对象存储。分镜导演最多选择九张参考图，保留一次返工时传入上一版的能力。每个视图在提交前登记本地请求标识，已入库的结果可恢复；已登记且无入库结果时通过现有外部作业核查流程处理，避免自动重复提交。 [Seedream 5.5 接口](https://docs.volcengine.com/docs/ark/seedream-5-5?lang=zh)
 
-联调使用 T08 媒体工具的确定性彩色面板及固定视觉审核模型。实际生成和画面质量由部署时配置的生图工具和视觉网关验证。图片审核结果由 Agent 运行记录保留，Worker 在审核没有通过时不登记采用版本。
+也可通过 `STUDIO_IMAGE_MEDIA_URL` 与 `STUDIO_IMAGE_MEDIA_TOKEN` 使用外部图片工具，复用 `POST /generate` 和 `POST /upload` 的媒体清单及签名上传接口。未启用 Seedream 时使用该工具，已登记作业的执行沿用其登记的提供方。外部工具按 `Idempotency-Key` 复用作业，键由执行 UUID 与 `viewStep` 生成。两种方式都由 Worker 校验实际文件、组装多视图并把同一候选交给审核和采用事务。
+
+本地测试覆盖固定媒体工具与模拟 Seedream 响应。真实生成和画面质量由部署时配置的生图提供方和视觉网关验证。图片审核结果由 Agent 运行记录保留，Worker 在审核没有通过时不登记采用版本。
 
 异步图片工具可先返回 `202` 和 `{"status":"pending","jobId":"..."}`。Worker 用原幂等键再次提交以查询同一作业，直到收到含原作业 ID 和文件清单的响应。结果返回前生成状态由媒体工具持久化。
 

@@ -1,4 +1,5 @@
-from base64 import b64decode
+from base64 import b64decode, b64encode
+from contextlib import nullcontext
 from io import BytesIO
 from types import SimpleNamespace
 from uuid import uuid4
@@ -10,6 +11,7 @@ from PIL import Image
 from contracts.agent_platform_v1 import MAX_REVIEW_IMAGES_BYTES
 from media.models import AssetVersion
 from production.models import Shot
+from production.seedream import SEEDREAM_URL
 from production.services import create_project
 from production.shot_image_workflow import _allowed_views, _media_references
 from scheduler.models import Dispatch, DispatchKind, ExecutionState, Task, TaskState
@@ -160,3 +162,41 @@ def test_legacy_character_uses_its_single_image_without_cropping(monkeypatch):
     selection = {"assetKey": "legacy-character", "versionId": str(uuid4()), "view": "whole"}
     [reference] = _media_references([(selection, selection, version)], MAX_REVIEW_IMAGES_BYTES)
     assert b64decode(reference["base64"]) == raw
+
+
+@pytest.mark.django_db(transaction=True)
+def test_seedream_shot_uses_directors_prompt_and_fixed_reference_views(settings, monkeypatch, tmp_path):
+    runtime = ShotImageRuntime(settings, monkeypatch, tmp_path, foreign_version=False)
+    runtime.programmed_reviews[:] = [PASS, PASS, PASS]
+    configure(settings)
+    settings.SHOT_IMAGE_AGENTS = {"director": str(uuid4())}
+    settings.SEEDREAM_IMAGES = True
+    settings.SEEDREAM_API_KEY = "test-ark-key"
+    project, _ = create_project(IDEA)
+    pipeline = Pipeline()
+    requests = []
+
+    def ark(method, url, *, json, **kwargs):
+        assert method == "POST" and url == SEEDREAM_URL
+        requests.append(json)
+        picture = BytesIO()
+        color = "green" if "标准侧面" in json["prompt"] else "red"
+        Image.new("RGB", (24, 32), color).save(picture, format="JPEG")
+        return nullcontext(httpx.Response(200, json={"data": [{"b64_json": b64encode(picture.getvalue()).decode()}]}))
+
+    monkeypatch.setattr(httpx, "stream", ark)
+    runtime.scheduler.set_enabled(project.pk, True)
+    drive(runtime, pipeline, lambda: AssetVersion.objects.filter(asset__kind="image").exists(),
+          include_continuation=True)
+
+    [shot] = [body for body in requests if "A side-on view of Mei" in body["prompt"]]
+    assert len(shot["image"]) == 2
+    green_crops = []
+    for ref in shot["image"]:
+        assert ref.startswith("data:image/png;base64,")
+        with Image.open(BytesIO(b64decode(ref.split(",", 1)[1]))) as image:
+            if image.getpixel((0, 0))[1] > 120:
+                green_crops.append(image.size)
+    assert green_crops == [(24, 32)]
+    assert AssetVersion.objects.get(asset__kind="image").upload.content_type == "image/jpeg"
+    assert not runtime.shot_plans and len(runtime.shot_reviews) == 1

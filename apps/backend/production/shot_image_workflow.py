@@ -3,6 +3,7 @@
 import json
 from base64 import b64encode
 
+from django.conf import settings
 from rest_framework.exceptions import ValidationError
 
 from contracts.agent_platform_v1 import MAX_REVIEW_IMAGE_BYTES, MAX_REVIEW_IMAGES_BYTES
@@ -16,6 +17,7 @@ from .global_visual_workflow import (
     adopt_image, advance_image_agent, generate_image, png_bytes, read_execution_image, read_upload_image, review_image,
     review_repair_issues,
 )
+from .seedream import SEEDREAM_MAX_REFERENCES
 
 
 CHARACTER_VIEWS = ("front", "side", "back")
@@ -55,13 +57,14 @@ def _allowed_views(version, candidates):
 
 def _direction(request, checkpoint, agent_request, director, fixed):
     palette = [{**ref, "title": version.title, "views": views} for ref, version, views in fixed.values()]
+    reference_limit = f"本镜最多选 {SEEDREAM_MAX_REFERENCES - 1} 张参考图。" if settings.SEEDREAM_IMAGES else ""
     return advance_image_agent(
         request, checkpoint, agent_request, result_key="direction", step_key="shot-image.compose",
         version="shot-composition-v2", role="storyboard_director", agent_id=director,
         prompt="依据固定镜头和视觉规范，交付可直接用于出图的首帧 prompt。写清机位、人物及道具位置和动作起点。"
                "从以下固定素材中选本镜所需的 assetKey、versionId 和列表内的 view。"
-               "人物三视图选 front、side 或 back，单图选 whole。同一素材最多选一个视角。\n"
-               + json.dumps(palette, ensure_ascii=False),
+               "人物三视图选 front、side 或 back，单图选 whole。同一素材最多选一个视角。"
+               + reference_limit + "\n" + json.dumps(palette, ensure_ascii=False),
     )
 
 
