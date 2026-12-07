@@ -16,10 +16,11 @@ DIRECTED = {
 }
 BRIEF = record(instructions=TEXT)
 ASSET_VIEWS = ["front", "side", "back", "overview", "reverse", "prop"]
+ASSET_PROMPT_TEXT = {**TEXT, "maxLength": 2000}
 ASSET_PROMPT_CHECKS = {**items({**TEXT, "maxLength": 240}, 1), "maxItems": 6}
 ASSET_PROMPT = record(views={**items(record(
     view={"enum": ASSET_VIEWS},
-    prompt={**TEXT, "maxLength": 2000},
+    prompt=ASSET_PROMPT_TEXT,
     checks=ASSET_PROMPT_CHECKS,
 ), 1), "maxItems": 3})
 ASSET_PROMPT_REVIEW = {"type": "object", "oneOf": [
@@ -28,7 +29,7 @@ ASSET_PROMPT_REVIEW = {"type": "object", "oneOf": [
            issues={**items({**TEXT, "maxLength": 600}, 1), "maxItems": 6}),
 ]}
 ASSET_PROMPT_REVIEW_EVIDENCE = record(
-    view={"enum": ASSET_VIEWS}, quote={**TEXT, "maxLength": 240}, change={**TEXT, "maxLength": 600},
+    view={"enum": ASSET_VIEWS}, quote=ASSET_PROMPT_TEXT, change={**TEXT, "maxLength": 600},
 )
 ASSET_PROMPT_REVIEW_V2 = {"type": "object", "oneOf": [
     record(decision={"const": "pass"}, issues={"const": []}),

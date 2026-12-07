@@ -379,13 +379,16 @@ def test_seedream_waits_for_prompt_approval_and_rechecks_the_image_revision(sett
     combined = prompt_issue('"first proposal...matte switch is visible"', "Keep the visible switch.")
     stale = prompt_issue("first proposal…absent centimetres", "Do not carry this stale note into the writer session.")
     reversed_quote = prompt_issue("matte switch is visible…first proposal", "Reject the reversed excerpts.")
-    first_repair_issue = prompt_issue("visible and lit", "Make the switch visible and unlit.")
+    repair_prompt = "The switch is visible and lit. " + "The light is reflected on each nearby window. " * 7
+    repair_prompt = repair_prompt.strip()
+    assert 240 < len(repair_prompt) <= 2000
+    first_repair_issue = prompt_issue(repair_prompt, "Make the switch visible and unlit.")
     second_repair_issue = prompt_issue("switch is hidden", "Show the unlit switch in the frame.")
     runtime.prompt_results[:] = [
         draft("Unapproved first proposal."),
         {"decision": "revise", "issues": [prompt_issue('"first proposal"', detailed_review), combined, stale, reversed_quote]},
         draft("Approved empty shelter."), PASS,
-        draft("The switch is visible and lit."), {"decision": "revise", "issues": [first_repair_issue]},
+        draft(repair_prompt), {"decision": "revise", "issues": [first_repair_issue]},
         draft("The switch is hidden."), {"decision": "revise", "issues": [second_repair_issue]},
         draft("Approved repair of the shelter.", "Switch is visible and unlit."), PASS,
     ]

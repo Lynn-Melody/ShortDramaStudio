@@ -242,13 +242,14 @@ class GlobalVisualAssetInput(VisualAssetInput):
 
 
 ASSET_IMAGE_VIEWS = ("front", "side", "back", "overview", "reverse", "prop")
+ASSET_PROMPT_MAX_LENGTH = 2000
 ASSET_PROMPT_REVIEW_V1 = "asset-prompt-review-v1"
 ASSET_PROMPT_REVIEW_V2 = "asset-prompt-review-v2"
 
 
 class AssetPromptView(Object):
     view = s.ChoiceField(choices=ASSET_IMAGE_VIEWS)
-    prompt = Text(max_length=2000)
+    prompt = Text(max_length=ASSET_PROMPT_MAX_LENGTH)
     checks = s.ListField(child=Text(max_length=240), min_length=1, max_length=6)
 
 
@@ -272,7 +273,7 @@ class AssetPromptReview(Object):
 
 class AssetPromptEvidence(Object):
     view = s.ChoiceField(choices=ASSET_IMAGE_VIEWS)
-    quote = Text(max_length=240)
+    quote = Text(max_length=ASSET_PROMPT_MAX_LENGTH)
     change = Text(max_length=600)
 
 
