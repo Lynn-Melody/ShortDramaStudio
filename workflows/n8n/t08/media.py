@@ -15,9 +15,10 @@ DIRECTED = {
     "shot_video": ("shot-performance-v1", "沿用首尾帧，描述目标时长内的动作、表演和镜头节奏。"),
 }
 BRIEF = record(instructions=TEXT)
+ASSET_VIEWS = ["front", "side", "back", "overview", "reverse", "prop"]
 ASSET_PROMPT_CHECKS = {**items({**TEXT, "maxLength": 240}, 1), "maxItems": 6}
 ASSET_PROMPT = record(views={**items(record(
-    view={"enum": ["front", "side", "back", "overview", "reverse", "prop"]},
+    view={"enum": ASSET_VIEWS},
     prompt={**TEXT, "maxLength": 2000},
     checks=ASSET_PROMPT_CHECKS,
 ), 1), "maxItems": 3})
@@ -25,6 +26,14 @@ ASSET_PROMPT_REVIEW = {"type": "object", "oneOf": [
     record(decision={"const": "pass"}, issues={"const": []}),
     record(decision={"enum": ["revise", "upstream_conflict"]},
            issues={**items({**TEXT, "maxLength": 600}, 1), "maxItems": 6}),
+]}
+ASSET_PROMPT_REVIEW_EVIDENCE = record(
+    view={"enum": ASSET_VIEWS}, quote={**TEXT, "maxLength": 240}, change={**TEXT, "maxLength": 600},
+)
+ASSET_PROMPT_REVIEW_V2 = {"type": "object", "oneOf": [
+    record(decision={"const": "pass"}, issues={"const": []}),
+    record(decision={"enum": ["revise", "upstream_conflict"]},
+           issues={**items(ASSET_PROMPT_REVIEW_EVIDENCE, 1), "maxItems": 6}),
 ]}
 SHOT_COMPOSITION = record(
     prompt={**TEXT, "maxLength": 10000},
@@ -52,7 +61,10 @@ ROLE_VERSIONS = {
         **{version: BRIEF for version, _ in DIRECTED.values()},
         "shot-composition-v2": SHOT_COMPOSITION,
     },
-    "image_prompt_reviewer": {"asset-prompt-review-v1": ASSET_PROMPT_REVIEW},
+    "image_prompt_reviewer": {
+        "asset-prompt-review-v1": ASSET_PROMPT_REVIEW,
+        "asset-prompt-review-v2": ASSET_PROMPT_REVIEW_V2,
+    },
     "image_reviewer": {
         "global-image-review-v1": image_review(["front", "side", "back", "overview", "reverse", "prop", "all"]),
         "shot-image-review-v1": image_review(["frame", "all"]),

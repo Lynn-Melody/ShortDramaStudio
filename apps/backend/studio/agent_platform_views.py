@@ -7,7 +7,7 @@ from rest_framework.response import Response
 
 from contracts import agent_platform_v1 as schema
 from contracts import workflow_v1 as v1
-from contracts.production_v1 import validated
+from contracts.production_v1 import ASSET_PROMPT_REVIEW_V2, validated
 from media.models import AssetVersion, ExecutionUpload
 from media.storage import sign_preview
 from production.models import Project
@@ -49,9 +49,14 @@ class AgentExecutionView(WorkflowView):
             checkpoint = dispatch.payload.get("checkpoint", {})
             if execution.snapshot["input"].get("assetPromptAgents"):
                 fixed = dict(fixed)
-                if approved := checkpoint.get("approvedPrompts"):
+                approved = checkpoint.get("approvedPrompts")
+                revising = checkpoint.get("promptReviewVersion") == ASSET_PROMPT_REVIEW_V2 and (
+                    checkpoint.get("round") or checkpoint.get("promptWork", {}).get("attempt")
+                )
+                if approved or revising:
                     fixed.pop("visualGuide")
                     fixed["asset"] = {key: fixed["asset"][key] for key in ("assetKey", "kind", "title")}
+                if approved:
                     fixed["imageReviewChecks"] = {view: value["checks"] for view, value in approved.items()}
                 else:
                     fixed["idea"] = Project.objects.values_list("idea", flat=True).get(pk=execution.task.schedule_id)

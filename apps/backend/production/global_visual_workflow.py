@@ -14,7 +14,9 @@ from PIL import Image, ImageOps
 from rest_framework.exceptions import ValidationError
 
 from contracts.agent_platform_v1 import MAX_REVIEW_IMAGE_BYTES as MAX_IMAGE_BYTES
-from contracts.production_v1 import AssetPromptDraft, AssetPromptReview, validated
+from contracts.production_v1 import (
+    ASSET_PROMPT_REVIEW_V1, ASSET_PROMPT_REVIEW_V2, AssetPromptDraft, AssetPromptReview, AssetPromptReviewV2, validated,
+)
 from media.models import ExecutionUpload
 from media.storage import StorageUnavailable, UploadConflict, storage_client
 from media.uploads import authorize_upload
@@ -270,7 +272,7 @@ def _store_image(execution, slot, raw, content_type):
 
 
 def advance_image_agent(request, checkpoint, agent_request, *, result_key, step_key, version, role, agent_id,
-                        prompt, input_refs=(), failure=None):
+                        prompt, input_refs=(), failure=None, session_name=None):
     scope = {"projectId": str(request.schedule_id), "taskId": str(request.task_id),
              "schemaVersion": request.definition_version}
     path = "/internal/v1/agent-runs"
@@ -283,6 +285,8 @@ def advance_image_agent(request, checkpoint, agent_request, *, result_key, step_
         }
         if input_refs:
             data["inputRefs"] = input_refs
+        if session_name:
+            data["sessionName"] = session_name
         run = agent_request("POST", path, request, data=data)
         return {**checkpoint, run_key: str(run["id"])}
     run = agent_request("GET", f"{path}/{checkpoint[run_key]}", request, params=scope)
@@ -334,6 +338,8 @@ def review_repair_issues(checkpoint, views):
 
 def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_request):
     work = checkpoint.get("promptWork", {})
+    review_version = checkpoint.get("promptReviewVersion", ASSET_PROMPT_REVIEW_V1)
+    require_evidence = review_version == ASSET_PROMPT_REVIEW_V2
     round_no, attempt = checkpoint.get("round", 0), work.get("attempt", 0)
     step = f"asset-prompt.{round_no}.{attempt}"
     agents = inputs["assetPromptAgents"]
@@ -343,15 +349,21 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
             "imageReviewIssues": checkpoint.get("repairIssues", []),
             "previousDraft": work.get("previousDraft"), "promptReviewIssues": work.get("issues", []),
         }
+        revision = (
+            "改稿时按原始 Idea 重写涉及的要求，只保留用户要求和画面可见的特征。"
+            "删去原始 Idea 未要求的精确尺寸、色号、亮边和折痕数量。"
+            "普通道具选一个能看清特征的角度，角度作为构图指令即可。"
+        ) if require_evidence else ""
         progress = advance_image_agent(
             request, work, agent_request, result_key="draft", step_key=f"{step}.write", version="asset-prompt-v1",
             role="image_producer", agent_id=agents["writer"],
+            session_name=f"{request.execution_id}/asset-prompt-writer" if require_evidence else None,
             failure=Failed("asset_prompt_writer_failed", "出图提示词编写未完成。"),
             prompt="为指定视图编写将原样发送给 Seedream 的完整提示词和静态图验收项。"
                    "原始 Idea 的要求优先。只处理 views 中的视图。"
                    "把美术规划里的精确色号、尺寸和局部高光写成可见的外观描述，除非原始 Idea 明确要求测量。"
                    "侧面和背面沿用正面参考，反向沿用主视角。"
-                   "若有返工意见，将适用的改动写入完整提示词。\n" + json.dumps(brief, ensure_ascii=False),
+                   "若有返工意见，将适用的改动写入完整提示词。" + revision + "\n" + json.dumps(brief, ensure_ascii=False),
         )
         return progress if isinstance(progress, Failed) else {**checkpoint, "promptWork": progress}
     try:
@@ -361,30 +373,42 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
     if {item["view"] for item in draft["views"]} != views.keys():
         return Failed("invalid_asset_prompt", "生图提示词没有覆盖本轮指定的全部视图。")
     if "review" not in work:
+        evidence = (
+            "仅以本次 draft 的提示词和验收项为返工对象。每条 revise 意见给出 view、"
+            "从该视图的 prompt 或 checks 逐字摘录的 quote、以及改法 change。"
+            "已经从当前稿删掉的要求无需再提。选一个可用的构图角度本身无需返工，勿新增精确数值。"
+        ) if require_evidence else ""
         progress = advance_image_agent(
             request, work, agent_request, result_key="review", step_key=f"{step}.review",
-            version="asset-prompt-review-v1", role="image_prompt_reviewer", agent_id=agents["reviewer"],
+            version=review_version, role="image_prompt_reviewer", agent_id=agents["reviewer"],
             failure=Failed("asset_prompt_reviewer_failed", "出图提示词审核未完成。"),
             prompt="独立检查这组将原样发送给 Seedream 的提示词及验收项。"
                    "以固定 Idea、素材用途及本轮视图为准。原始 Idea 没要求的精确数值或额外角度是返工项。"
                    "逐条简短指出需要修改的文字，每条最多 600 个字符。"
-                   "若要求必须先修改美术规划，返回 upstream_conflict。\n"
+                   "若要求必须先修改美术规划，返回 upstream_conflict。" + evidence + "\n"
                    + json.dumps({"draft": draft, "views": list(views),
                                  "imageReviewIssues": checkpoint.get("repairIssues", [])}, ensure_ascii=False),
         )
         return progress if isinstance(progress, Failed) else {**checkpoint, "promptWork": progress}
     try:
-        review = validated(AssetPromptReview, work["review"])
+        review = validated(AssetPromptReviewV2 if require_evidence else AssetPromptReview, work["review"])
     except ValidationError:
         return Failed("invalid_asset_prompt_review", "出图提示词审核结果格式无效。")
     if review["decision"] == "pass":
         approved = {**checkpoint.get("previousPrompts", {}), **{item["view"]: item for item in draft["views"]}}
         return {**checkpoint, "approvedPrompts": approved}
+    issues = review["issues"]
+    if require_evidence and review["decision"] == "revise":
+        source = {item["view"]: [item["prompt"], *item["checks"]] for item in draft["views"]}
+        issues = [item for item in issues if any(item["quote"] in text for text in source.get(item["view"], ()))]
+        if not issues:
+            return Failed("unverified_asset_prompt_review", "提示词审核没有指出本轮稿件中可核对的返工依据。")
     if review["decision"] == "revise" and not attempt:
-        return {**checkpoint, "promptWork": {"attempt": 1, "previousDraft": draft, "issues": review["issues"]}}
+        return {**checkpoint, "promptWork": {"attempt": 1, "previousDraft": draft, "issues": issues}}
     reason = "asset_prompt_upstream_conflict" if review["decision"] == "upstream_conflict" else "asset_prompt_review_blocked"
     detail = "需要修改美术规划。" if review["decision"] == "upstream_conflict" else "生图提示词复审未通过。"
-    return Failed(reason, detail + " ".join(review["issues"]))
+    changes = [item["change"] for item in issues] if require_evidence else issues
+    return Failed(reason, detail + " ".join(changes))
 
 
 def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
@@ -394,6 +418,8 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
     if "assetPromptAgents" in inputs and "approvedPrompts" not in checkpoint:
         if not settings.SEEDREAM_IMAGES or not settings.SEEDREAM_API_KEY:
             return Failed("asset_prompt_seedream_unavailable", "关键素材提示词审核需要配置 Seedream。")
+        if not checkpoint:
+            return {"promptReviewVersion": ASSET_PROMPT_REVIEW_V2}
         remaining = {view: description for view, description in views.items() if view not in checkpoint.get("views", {})}
         return _advance_asset_prompt_review(request, inputs, checkpoint, remaining, agent_request)
     if "candidateUploadId" not in checkpoint:
@@ -427,6 +453,7 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
     if "overview" in replacements and "reverse" in views:
         replacements.add("reverse")
     return {
+        **({"promptReviewVersion": checkpoint["promptReviewVersion"]} if "promptReviewVersion" in checkpoint else {}),
         **({"previousPrompts": checkpoint["approvedPrompts"]} if "approvedPrompts" in checkpoint else {}),
         "round": 1, "repairIssues": issues,
         "repairViews": {view: upload for view, upload in checkpoint["views"].items() if view in replacements},

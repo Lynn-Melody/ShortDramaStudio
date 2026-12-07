@@ -242,6 +242,8 @@ class GlobalVisualAssetInput(VisualAssetInput):
 
 
 ASSET_IMAGE_VIEWS = ("front", "side", "back", "overview", "reverse", "prop")
+ASSET_PROMPT_REVIEW_V1 = "asset-prompt-review-v1"
+ASSET_PROMPT_REVIEW_V2 = "asset-prompt-review-v2"
 
 
 class AssetPromptView(Object):
@@ -266,6 +268,16 @@ class AssetPromptReview(Object):
         if failed != bool(attrs["issues"]):
             raise ValidationError("Only failed reviews must include issues.")
         return attrs
+
+
+class AssetPromptEvidence(Object):
+    view = s.ChoiceField(choices=ASSET_IMAGE_VIEWS)
+    quote = Text(max_length=240)
+    change = Text(max_length=600)
+
+
+class AssetPromptReviewV2(AssetPromptReview):
+    issues = AssetPromptEvidence(many=True, max_length=6)
 
 
 class SelectedSlot(Object):

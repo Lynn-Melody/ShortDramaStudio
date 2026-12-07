@@ -317,6 +317,8 @@ class PromptReviewRuntime(Runtime):
         self.prompt_results = []
         self.events = []
         self.prompt_requests = []
+        self.prompt_contexts = []
+        self.writer_sessions = []
         buffer = BytesIO()
         Image.new("RGB", (24, 32), "red").save(buffer, format="JPEG")
         sample = b64encode(buffer.getvalue()).decode()
@@ -333,14 +335,19 @@ class PromptReviewRuntime(Runtime):
             return super().agent_request(method, url, params=params, json=json, headers=headers, **options)
         role = "writer" if json["role"] == "image_producer" else "reviewer"
         assert json["agentId"] == self.prompt_agents[role]
-        expected = "asset-prompt-v1" if role == "writer" else "asset-prompt-review-v1"
+        expected = "asset-prompt-v1" if role == "writer" else "asset-prompt-review-v2"
         assert json["stepVersion"] == expected
         identity = {key: json[key] for key in ("projectId", "taskId", "schemaVersion")}
         path = f"/internal/v1/executions/{json['executionId']}/agent-context"
         context = self.api.get(path, identity).json()["fixedInput"]
         assert context["idea"] == "Image review test" and "candidateUploadId" not in context
+        if role == "writer":
+            self.writer_sessions.append(json["sessionName"])
+        else:
+            assert "sessionName" not in json
         self.events.append((role, json["stepKey"]))
         self.prompt_requests.append(json["prompt"])
+        self.prompt_contexts.append(context)
         result = self.prompt_results.pop(0)
         run = {
             "id": str(uuid4()), "agentId": json["agentId"], "sessionId": str(uuid4()), "turnId": str(uuid4()),
@@ -357,14 +364,20 @@ def draft(prompt, check="A matte switch is visible.", *, view="overview"):
     return {"views": [{"view": view, "prompt": prompt, "checks": [check]}]}
 
 
+def prompt_issue(quote, change, *, view="overview"):
+    return {"view": view, "quote": quote, "change": change}
+
+
 @pytest.mark.django_db(transaction=True)
 def test_seedream_waits_for_prompt_approval_and_rechecks_the_image_revision(settings, monkeypatch, tmp_path):
     runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
     runtime.schedule("scene", prompt_agents=runtime.prompt_agents)
     detailed_review = ("Keep the shelter empty. " + "Specify which static details need to remain recognizable. " * 5).strip()
     assert 240 < len(detailed_review) <= 600
+    stale = prompt_issue("absent centimetres", "Do not carry this stale note into the writer session.")
     runtime.prompt_results[:] = [
-        draft("Unapproved first proposal."), {"decision": "revise", "issues": [detailed_review]},
+        draft("Unapproved first proposal."),
+        {"decision": "revise", "issues": [prompt_issue("first proposal", detailed_review), stale]},
         draft("Approved empty shelter."), PASS,
         draft("Approved repair of the shelter.", "Switch is visible and unlit."), PASS,
     ]
@@ -380,6 +393,11 @@ def test_seedream_waits_for_prompt_approval_and_rechecks_the_image_revision(sett
         ("Approved empty shelter.", False), ("Approved repair of the shelter.", True),
     ]
     assert detailed_review in runtime.prompt_requests[2]
+    assert stale["change"] not in runtime.prompt_requests[2]
+    assert runtime.writer_sessions == [f"{task.current_execution_id}/asset-prompt-writer"] * 3
+    assert "visualGuide" in runtime.prompt_contexts[0]
+    assert all("visualGuide" not in context and "description" not in context["asset"]
+               for context in runtime.prompt_contexts[2:])
     assert "Keep the switch unlit." in runtime.prompt_requests[4]
     assert "Approved repair of the shelter." in runtime.prompt_requests[5]
     for (_, context), check in zip(
@@ -417,12 +435,17 @@ def test_prompt_review_groups_all_views_of_an_asset(kind, views, has_reference, 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(("results", "code"), [
     ([draft("Wrong view.", view="front")], "invalid_asset_prompt"),
-    ([draft("Input conflict."), {"decision": "upstream_conflict", "issues": ["Edit the visual plan."]}],
+    ([draft("Input conflict."),
+      {"decision": "upstream_conflict", "issues": [prompt_issue("Input conflict", "Edit the visual plan.")]}],
      "asset_prompt_upstream_conflict"),
     ([draft("Draft."), {"error": {"code": "invalid_model_output", "detail": "Invalid output."}}],
      "asset_prompt_reviewer_failed"),
-    ([draft("Draft."), {"decision": "revise", "issues": ["Fix it."]},
-      draft("Edited."), {"decision": "revise", "issues": ["Still needs work."]}], "asset_prompt_review_blocked"),
+    ([draft("Draft."), {"decision": "revise", "issues": [prompt_issue("Draft", "Fix it.")]},
+      draft("Edited."), {"decision": "revise", "issues": [prompt_issue("Edited", "Still needs work.")]}],
+     "asset_prompt_review_blocked"),
+    ([draft("A paper plane with a pointed nose."),
+      {"decision": "revise", "issues": [prompt_issue("12cm", "Remove the wingspan.")]}],
+     "unverified_asset_prompt_review"),
 ])
 def test_declined_asset_prompt_does_not_submit_an_image(results, code, settings, monkeypatch, tmp_path):
     runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
