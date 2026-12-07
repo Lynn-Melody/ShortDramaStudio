@@ -43,6 +43,13 @@ REVIEW_CRITERIA = {
     "scene": "检查入口、通道、关键陈设和人物动线是否符合既定布局。有反向视图时核查空间关系一致性。",
     "prop": "核对道具形状、材质、比例以及剧情要求能辨认的细节。",
 }
+ASSET_PROMPT_REVIEW_POLICY = "fixed-idea"
+ASSET_PROMPT_SCOPE = (
+    "只有原始 Idea 对这个素材明确要求、且能在当前静态视图中看到的特征可成为成图必验项。"
+    "美术规划可指导画风、构图和连续性；它、历史稿件、已批准的提示词和成图反馈都不能新增必验项。"
+    "成图反馈只用于修正违反这些要求的画面问题。精确色值、尺寸、局部亮边、阴影和微小纹理，"
+    "只有原始 Idea 明确要求该素材体现且能在图中可靠辨认时，才可成为要求。"
+)
 
 
 def _views(asset):
@@ -360,6 +367,7 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
     work = checkpoint.get("promptWork", {})
     review_version = checkpoint.get("promptReviewVersion", ASSET_PROMPT_REVIEW_V1)
     require_evidence = review_version == ASSET_PROMPT_REVIEW_V2
+    fixed_idea_review = checkpoint.get("promptReviewPolicy") == ASSET_PROMPT_REVIEW_POLICY
     round_no, attempt = checkpoint.get("round", 0), work.get("attempt", 0)
     step = f"asset-prompt.{round_no}.{attempt}"
     agents = inputs["assetPromptAgents"]
@@ -374,6 +382,11 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
             "删去原始 Idea 未要求的精确尺寸、色号、亮边和折痕数量。"
             "普通道具选一个能看清特征的角度，角度作为构图指令即可。"
         ) if require_evidence else ""
+        if fixed_idea_review:
+            revision = ASSET_PROMPT_SCOPE + (
+                "成图返修以已批准稿为起点，保留符合要求的造型和构图，用明确、可见的描述修正实际缺陷。"
+                "改稿同时核对完整提示词和验收项，删掉超出原始 Idea 的硬性条件，不从历史稿补回。"
+            )
         progress = advance_image_agent(
             request, work, agent_request, result_key="draft", step_key=f"{step}.write", version="asset-prompt-v1",
             role="image_producer", agent_id=agents["writer"],
@@ -394,6 +407,7 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
         return Failed("invalid_asset_prompt", "生图提示词没有覆盖本轮指定的全部视图。")
     if "review" not in work:
         reviewer_session = checkpoint.get("promptReviewSession")
+        review_brief = {"draft": draft, "views": list(views), "imageReviewIssues": checkpoint.get("repairIssues", [])}
         evidence = (
             "仅以本次 draft 的提示词和验收项为返工对象。每条 revise 意见给出 view、"
             "从该视图的 prompt 或 checks 逐字摘录的 quote、以及改法 change。"
@@ -403,6 +417,15 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
             "复审时对照上一轮意见检查改稿，已解决的问题无需再次提出。"
             "返工结论只依据本次 draft 中可核对的实质问题。"
         ) if reviewer_session else ""
+        if fixed_idea_review:
+            review_brief["previousPromptReviewIssues"] = work.get("issues", [])
+            continuity = ASSET_PROMPT_SCOPE + (
+                "复审时逐条核对本次提供的上一轮意见，接受能生成同一画面效果的等义表达。"
+                "只在当前稿仍有影响成图或验收的实质缺陷时返回 revise。"
+                "不得要求换同义词，也不得恢复上一轮要求删除的条件；"
+                "若与上一轮意见冲突，必须指出原始 Idea 对该素材的具体要求为何需要恢复该条件。"
+                "必要视图和明显影响辨认的缺陷查完后，如只剩措辞偏好，返回 pass。"
+            )
         progress = advance_image_agent(
             request, work, agent_request, result_key="review", step_key=f"{step}.review",
             version=review_version, role="image_prompt_reviewer", agent_id=agents["reviewer"],
@@ -412,8 +435,7 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
                    "以固定 Idea、素材用途及本轮视图为准。原始 Idea 没要求的精确数值或额外角度是返工项。"
                    "逐条简短指出需要修改的文字，每条最多 600 个字符。"
                    "若要求必须先修改美术规划，返回 upstream_conflict。" + evidence + continuity + "\n"
-                   + json.dumps({"draft": draft, "views": list(views),
-                                 "imageReviewIssues": checkpoint.get("repairIssues", [])}, ensure_ascii=False),
+                   + json.dumps(review_brief, ensure_ascii=False),
         )
         return progress if isinstance(progress, Failed) else {**checkpoint, "promptWork": progress}
     try:
@@ -429,8 +451,9 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
         issues = [item for item in issues if _matches_prompt_quote(item["quote"], source.get(item["view"], ()))]
         if not issues:
             return Failed("unverified_asset_prompt_review", "提示词审核没有指出本轮稿件中可核对的返工依据。")
-    if review["decision"] == "revise" and not attempt:
-        return {**checkpoint, "promptWork": {"attempt": 1, "previousDraft": draft, "issues": issues}}
+    revision_limit = 2 if fixed_idea_review and round_no else 1
+    if review["decision"] == "revise" and attempt < revision_limit:
+        return {**checkpoint, "promptWork": {"attempt": attempt + 1, "previousDraft": draft, "issues": issues}}
     reason = "asset_prompt_upstream_conflict" if review["decision"] == "upstream_conflict" else "asset_prompt_review_blocked"
     detail = "需要修改美术规划。" if review["decision"] == "upstream_conflict" else "生图提示词复审未通过。"
     changes = [item["change"] for item in issues] if require_evidence else issues
@@ -447,6 +470,7 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
         if not checkpoint:
             return {
                 "promptReviewVersion": ASSET_PROMPT_REVIEW_V2,
+                "promptReviewPolicy": ASSET_PROMPT_REVIEW_POLICY,
                 "promptReviewSession": f"{request.execution_id}/asset-prompt-reviewer",
             }
         remaining = {view: description for view, description in views.items() if view not in checkpoint.get("views", {})}
@@ -482,7 +506,8 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
     if "overview" in replacements and "reverse" in views:
         replacements.add("reverse")
     return {
-        **{key: checkpoint[key] for key in ("promptReviewVersion", "promptReviewSession") if key in checkpoint},
+        **{key: checkpoint[key] for key in ("promptReviewVersion", "promptReviewSession", "promptReviewPolicy")
+           if key in checkpoint},
         **({"previousPrompts": checkpoint["approvedPrompts"]} if "approvedPrompts" in checkpoint else {}),
         "round": 1, "repairIssues": issues,
         "repairViews": {view: upload for view, upload in checkpoint["views"].items() if view in replacements},

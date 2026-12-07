@@ -1,3 +1,4 @@
+import json
 from base64 import b64decode, b64encode
 from contextlib import nullcontext
 from importlib.util import module_from_spec, spec_from_file_location
@@ -378,10 +379,14 @@ def test_seedream_waits_for_prompt_approval_and_rechecks_the_image_revision(sett
     combined = prompt_issue('"first proposal...matte switch is visible"', "Keep the visible switch.")
     stale = prompt_issue("first proposal…absent centimetres", "Do not carry this stale note into the writer session.")
     reversed_quote = prompt_issue("matte switch is visible…first proposal", "Reject the reversed excerpts.")
+    first_repair_issue = prompt_issue("visible and lit", "Make the switch visible and unlit.")
+    second_repair_issue = prompt_issue("switch is hidden", "Show the unlit switch in the frame.")
     runtime.prompt_results[:] = [
         draft("Unapproved first proposal."),
         {"decision": "revise", "issues": [prompt_issue('"first proposal"', detailed_review), combined, stale, reversed_quote]},
         draft("Approved empty shelter."), PASS,
+        draft("The switch is visible and lit."), {"decision": "revise", "issues": [first_repair_issue]},
+        draft("The switch is hidden."), {"decision": "revise", "issues": [second_repair_issue]},
         draft("Approved repair of the shelter.", "Switch is visible and unlit."), PASS,
     ]
     issue = {**SIDE_ISSUE, "view": "overview", "acceptance": "Keep the switch unlit."}
@@ -390,7 +395,8 @@ def test_seedream_waits_for_prompt_approval_and_rechecks_the_image_revision(sett
 
     assert task.state == TaskState.COMPLETED
     assert [event[0] for event in runtime.events] == [
-        "writer", "reviewer", "writer", "reviewer", "seedream", "writer", "reviewer", "seedream",
+        "writer", "reviewer", "writer", "reviewer", "seedream",
+        "writer", "reviewer", "writer", "reviewer", "writer", "reviewer", "seedream",
     ]
     assert [event[1:] for event in runtime.events if event[0] == "seedream"] == [
         ("Approved empty shelter.", False), ("Approved repair of the shelter.", True),
@@ -399,20 +405,52 @@ def test_seedream_waits_for_prompt_approval_and_rechecks_the_image_revision(sett
     assert combined["change"] in runtime.prompt_requests[2]
     assert stale["change"] not in runtime.prompt_requests[2]
     assert reversed_quote["change"] not in runtime.prompt_requests[2]
-    assert runtime.writer_sessions == [f"{task.current_execution_id}/asset-prompt-writer"] * 3
-    assert runtime.reviewer_sessions == [f"{task.current_execution_id}/asset-prompt-reviewer"] * 3
-    assert "对照上一轮意见检查改稿" in runtime.prompt_requests[3]
+    assert runtime.writer_sessions == [f"{task.current_execution_id}/asset-prompt-writer"] * 5
+    assert runtime.reviewer_sessions == [f"{task.current_execution_id}/asset-prompt-reviewer"] * 5
+    first_recheck = json.loads(runtime.prompt_requests[3].split("\n", 1)[1])
+    assert [item["change"] for item in first_recheck["previousPromptReviewIssues"]] == [detailed_review, combined["change"]]
     assert "visualGuide" in runtime.prompt_contexts[0]
     assert all("visualGuide" not in context and "description" not in context["asset"]
                for context in runtime.prompt_contexts[2:])
     assert "Keep the switch unlit." in runtime.prompt_requests[4]
-    assert "Approved repair of the shelter." in runtime.prompt_requests[5]
+    assert "成图反馈都不能新增必验项" in runtime.prompt_requests[4]
+    assert first_repair_issue["change"] in runtime.prompt_requests[6]
+    assert second_repair_issue["change"] in runtime.prompt_requests[8]
+    last_reviewer_prompt, last_reviewer_input = runtime.prompt_requests[9].split("\n", 1)
+    assert "接受能生成同一画面效果的等义表达" in last_reviewer_prompt
+    assert json.loads(last_reviewer_input) == {
+        "draft": draft("Approved repair of the shelter.", "Switch is visible and unlit."),
+        "views": ["overview"],
+        "imageReviewIssues": [issue],
+        "previousPromptReviewIssues": [second_repair_issue],
+    }
     for (_, context), check in zip(
         runtime.review_inputs, ("A matte switch is visible.", "Switch is visible and unlit."), strict=True,
     ):
         assert "visualGuide" not in context and "description" not in context["asset"]
         assert context["imageReviewChecks"] == {"overview": [check]}
     assert AssetVersion.objects.get().upload.slot == "r1-overview"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_image_repair_prompt_revision_limit_keeps_unapproved_image_out(settings, monkeypatch, tmp_path):
+    runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
+    runtime.schedule("prop", prompt_agents=runtime.prompt_agents)
+    runtime.prompt_results[:] = [draft("Approved plane.", view="prop"), PASS]
+    for attempt in range(3):
+        prompt = f"Plane with rounded nose, draft {attempt}."
+        runtime.prompt_results.extend([
+            draft(prompt, view="prop"),
+            {"decision": "revise", "issues": [prompt_issue(prompt, "Show the pointed nose.", view="prop")]},
+        ])
+    runtime.programmed_reviews[:] = [{"decision": "revise", "issues": [{**SIDE_ISSUE, "view": "prop"}]}]
+    task = runtime.drive(ExecutionState.FAILED, task_type="prop_asset")
+
+    assert task.current_execution.result["error_code"] == "asset_prompt_review_blocked"
+    assert [event for event in runtime.events if event[0] == "seedream"] == [("seedream", "Approved plane.", False)]
+    assert list(task.current_execution.uploads.values_list("slot", flat=True)) == ["r0-prop"]
+    assert not AssetVersion.objects.exists()
+    assert runtime.prompt_results == []
 
 
 @pytest.mark.django_db(transaction=True)
