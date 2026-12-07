@@ -319,6 +319,7 @@ class PromptReviewRuntime(Runtime):
         self.prompt_requests = []
         self.prompt_contexts = []
         self.writer_sessions = []
+        self.reviewer_sessions = []
         buffer = BytesIO()
         Image.new("RGB", (24, 32), "red").save(buffer, format="JPEG")
         sample = b64encode(buffer.getvalue()).decode()
@@ -344,7 +345,7 @@ class PromptReviewRuntime(Runtime):
         if role == "writer":
             self.writer_sessions.append(json["sessionName"])
         else:
-            assert "sessionName" not in json
+            self.reviewer_sessions.append(json["sessionName"])
         self.events.append((role, json["stepKey"]))
         self.prompt_requests.append(json["prompt"])
         self.prompt_contexts.append(context)
@@ -395,6 +396,8 @@ def test_seedream_waits_for_prompt_approval_and_rechecks_the_image_revision(sett
     assert detailed_review in runtime.prompt_requests[2]
     assert stale["change"] not in runtime.prompt_requests[2]
     assert runtime.writer_sessions == [f"{task.current_execution_id}/asset-prompt-writer"] * 3
+    assert runtime.reviewer_sessions == [f"{task.current_execution_id}/asset-prompt-reviewer"] * 3
+    assert "对照上一轮意见检查改稿" in runtime.prompt_requests[3]
     assert "visualGuide" in runtime.prompt_contexts[0]
     assert all("visualGuide" not in context and "description" not in context["asset"]
                for context in runtime.prompt_contexts[2:])
