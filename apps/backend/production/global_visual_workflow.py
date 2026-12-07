@@ -1,6 +1,7 @@
 """Generate, review, and adopt private production images."""
 
 import json
+import re
 from base64 import b64encode
 from contextlib import closing
 from io import BytesIO
@@ -336,6 +337,25 @@ def review_repair_issues(checkpoint, views):
     return issues
 
 
+def _matches_prompt_quote(quote, texts):
+    pairs = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』", "`": "`"}
+    if len(quote) >= 2 and pairs.get(quote[0]) == quote[-1]:
+        quote = quote[1:-1]
+    fragments = [part.strip() for part in re.split(r"\.{3,}|…+", quote) if part.strip()]
+    if not fragments:
+        return False
+    if len(fragments) == 1:
+        return any(fragments[0] in text for text in texts)
+    current_view = "\n".join(texts)
+    cursor = 0
+    for fragment in fragments:
+        offset = current_view.find(fragment, cursor)
+        if offset < 0:
+            return False
+        cursor = offset + len(fragment)
+    return True
+
+
 def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_request):
     work = checkpoint.get("promptWork", {})
     review_version = checkpoint.get("promptReviewVersion", ASSET_PROMPT_REVIEW_V1)
@@ -406,7 +426,7 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
     issues = review["issues"]
     if require_evidence and review["decision"] == "revise":
         source = {item["view"]: [item["prompt"], *item["checks"]] for item in draft["views"]}
-        issues = [item for item in issues if any(item["quote"] in text for text in source.get(item["view"], ()))]
+        issues = [item for item in issues if _matches_prompt_quote(item["quote"], source.get(item["view"], ()))]
         if not issues:
             return Failed("unverified_asset_prompt_review", "提示词审核没有指出本轮稿件中可核对的返工依据。")
     if review["decision"] == "revise" and not attempt:

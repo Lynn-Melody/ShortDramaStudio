@@ -375,10 +375,12 @@ def test_seedream_waits_for_prompt_approval_and_rechecks_the_image_revision(sett
     runtime.schedule("scene", prompt_agents=runtime.prompt_agents)
     detailed_review = ("Keep the shelter empty. " + "Specify which static details need to remain recognizable. " * 5).strip()
     assert 240 < len(detailed_review) <= 600
-    stale = prompt_issue("absent centimetres", "Do not carry this stale note into the writer session.")
+    combined = prompt_issue('"first proposal...matte switch is visible"', "Keep the visible switch.")
+    stale = prompt_issue("first proposal…absent centimetres", "Do not carry this stale note into the writer session.")
+    reversed_quote = prompt_issue("matte switch is visible…first proposal", "Reject the reversed excerpts.")
     runtime.prompt_results[:] = [
         draft("Unapproved first proposal."),
-        {"decision": "revise", "issues": [prompt_issue("first proposal", detailed_review), stale]},
+        {"decision": "revise", "issues": [prompt_issue('"first proposal"', detailed_review), combined, stale, reversed_quote]},
         draft("Approved empty shelter."), PASS,
         draft("Approved repair of the shelter.", "Switch is visible and unlit."), PASS,
     ]
@@ -394,7 +396,9 @@ def test_seedream_waits_for_prompt_approval_and_rechecks_the_image_revision(sett
         ("Approved empty shelter.", False), ("Approved repair of the shelter.", True),
     ]
     assert detailed_review in runtime.prompt_requests[2]
+    assert combined["change"] in runtime.prompt_requests[2]
     assert stale["change"] not in runtime.prompt_requests[2]
+    assert reversed_quote["change"] not in runtime.prompt_requests[2]
     assert runtime.writer_sessions == [f"{task.current_execution_id}/asset-prompt-writer"] * 3
     assert runtime.reviewer_sessions == [f"{task.current_execution_id}/asset-prompt-reviewer"] * 3
     assert "对照上一轮意见检查改稿" in runtime.prompt_requests[3]
