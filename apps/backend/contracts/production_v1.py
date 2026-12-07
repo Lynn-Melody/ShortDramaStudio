@@ -259,7 +259,7 @@ class AssetPromptDraft(Object):
 
 class AssetPromptReview(Object):
     decision = s.ChoiceField(choices=("pass", "revise", "upstream_conflict"))
-    issues = s.ListField(child=Text(max_length=240), max_length=6)
+    issues = s.ListField(child=Text(max_length=600), max_length=6)
 
     def validate(self, attrs):
         failed = attrs["decision"] != "pass"

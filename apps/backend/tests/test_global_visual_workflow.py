@@ -341,11 +341,14 @@ class PromptReviewRuntime(Runtime):
         assert context["idea"] == "Image review test" and "candidateUploadId" not in context
         self.events.append((role, json["stepKey"]))
         self.prompt_requests.append(json["prompt"])
+        result = self.prompt_results.pop(0)
         run = {
             "id": str(uuid4()), "agentId": json["agentId"], "sessionId": str(uuid4()), "turnId": str(uuid4()),
             "turnNo": 1, "status": "succeeded", "deadlineAt": json["deadlineAt"], "error": None,
-            "result": {"schemaVersion": expected, "data": self.prompt_results.pop(0)},
+            "result": {"schemaVersion": expected, "data": result},
         }
+        if "error" in result:
+            run.update(status="failed", error=result["error"], result=None)
         self.runs[run["id"]] = run
         return httpx.Response(202, json=run)
 
@@ -358,8 +361,10 @@ def draft(prompt, check="A matte switch is visible.", *, view="overview"):
 def test_seedream_waits_for_prompt_approval_and_rechecks_the_image_revision(settings, monkeypatch, tmp_path):
     runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
     runtime.schedule("scene", prompt_agents=runtime.prompt_agents)
+    detailed_review = ("Keep the shelter empty. " + "Specify which static details need to remain recognizable. " * 5).strip()
+    assert 240 < len(detailed_review) <= 600
     runtime.prompt_results[:] = [
-        draft("Unapproved first proposal."), {"decision": "revise", "issues": ["Keep the shelter empty."]},
+        draft("Unapproved first proposal."), {"decision": "revise", "issues": [detailed_review]},
         draft("Approved empty shelter."), PASS,
         draft("Approved repair of the shelter.", "Switch is visible and unlit."), PASS,
     ]
@@ -374,7 +379,7 @@ def test_seedream_waits_for_prompt_approval_and_rechecks_the_image_revision(sett
     assert [event[1:] for event in runtime.events if event[0] == "seedream"] == [
         ("Approved empty shelter.", False), ("Approved repair of the shelter.", True),
     ]
-    assert "Keep the shelter empty." in runtime.prompt_requests[2]
+    assert detailed_review in runtime.prompt_requests[2]
     assert "Keep the switch unlit." in runtime.prompt_requests[4]
     assert "Approved repair of the shelter." in runtime.prompt_requests[5]
     for (_, context), check in zip(
@@ -414,6 +419,8 @@ def test_prompt_review_groups_all_views_of_an_asset(kind, views, has_reference, 
     ([draft("Wrong view.", view="front")], "invalid_asset_prompt"),
     ([draft("Input conflict."), {"decision": "upstream_conflict", "issues": ["Edit the visual plan."]}],
      "asset_prompt_upstream_conflict"),
+    ([draft("Draft."), {"error": {"code": "invalid_model_output", "detail": "Invalid output."}}],
+     "asset_prompt_reviewer_failed"),
     ([draft("Draft."), {"decision": "revise", "issues": ["Fix it."]},
       draft("Edited."), {"decision": "revise", "issues": ["Still needs work."]}], "asset_prompt_review_blocked"),
 ])

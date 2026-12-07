@@ -270,7 +270,7 @@ def _store_image(execution, slot, raw, content_type):
 
 
 def advance_image_agent(request, checkpoint, agent_request, *, result_key, step_key, version, role, agent_id,
-                        prompt, input_refs=()):
+                        prompt, input_refs=(), failure=None):
     scope = {"projectId": str(request.schedule_id), "taskId": str(request.task_id),
              "schemaVersion": request.definition_version}
     path = "/internal/v1/agent-runs"
@@ -287,11 +287,17 @@ def advance_image_agent(request, checkpoint, agent_request, *, result_key, step_
         return {**checkpoint, run_key: str(run["id"])}
     run = agent_request("GET", f"{path}/{checkpoint[run_key]}", request, params=scope)
     if run["status"] in ("failed", "expired"):
+        if failure and (run.get("error") or {}).get("code") == "invalid_model_output":
+            return Failed(failure.error_code, failure.message + "返回结果不符合格式。")
+        if failure:
+            return failure
         return Failed(error_code, "The image Agent did not complete.")
     if run["status"] != "succeeded":
         return checkpoint
     result = run["result"]
     if result is None or result["schemaVersion"] != version:
+        if failure:
+            return Failed(failure.error_code, failure.message + "返回结果不符合格式。")
         return Failed(error_code, "The image Agent returned an unexpected result contract.")
     return {**checkpoint, result_key: result["data"]}
 
@@ -340,8 +346,10 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
         progress = advance_image_agent(
             request, work, agent_request, result_key="draft", step_key=f"{step}.write", version="asset-prompt-v1",
             role="image_producer", agent_id=agents["writer"],
+            failure=Failed("asset_prompt_writer_failed", "出图提示词编写未完成。"),
             prompt="为指定视图编写将原样发送给 Seedream 的完整提示词和静态图验收项。"
-                   "依据固定输入的原始 Idea 和美术规划，只处理 views 中的视图。"
+                   "原始 Idea 的要求优先。只处理 views 中的视图。"
+                   "把美术规划里的精确色号、尺寸和局部高光写成可见的外观描述，除非原始 Idea 明确要求测量。"
                    "侧面和背面沿用正面参考，反向沿用主视角。"
                    "若有返工意见，将适用的改动写入完整提示词。\n" + json.dumps(brief, ensure_ascii=False),
         )
@@ -356,8 +364,11 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
         progress = advance_image_agent(
             request, work, agent_request, result_key="review", step_key=f"{step}.review",
             version="asset-prompt-review-v1", role="image_prompt_reviewer", agent_id=agents["reviewer"],
+            failure=Failed("asset_prompt_reviewer_failed", "出图提示词审核未完成。"),
             prompt="独立检查这组将原样发送给 Seedream 的提示词及验收项。"
-                   "以固定 Idea、素材用途及本轮视图为准。若要求必须先修改美术规划，返回 upstream_conflict。\n"
+                   "以固定 Idea、素材用途及本轮视图为准。原始 Idea 没要求的精确数值或额外角度是返工项。"
+                   "逐条简短指出需要修改的文字，每条最多 600 个字符。"
+                   "若要求必须先修改美术规划，返回 upstream_conflict。\n"
                    + json.dumps({"draft": draft, "views": list(views),
                                  "imageReviewIssues": checkpoint.get("repairIssues", [])}, ensure_ascii=False),
         )

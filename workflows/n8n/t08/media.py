@@ -15,15 +15,16 @@ DIRECTED = {
     "shot_video": ("shot-performance-v1", "沿用首尾帧，描述目标时长内的动作、表演和镜头节奏。"),
 }
 BRIEF = record(instructions=TEXT)
-ASSET_PROMPT_ISSUES = {**items({**TEXT, "maxLength": 240}, 1), "maxItems": 6}
+ASSET_PROMPT_CHECKS = {**items({**TEXT, "maxLength": 240}, 1), "maxItems": 6}
 ASSET_PROMPT = record(views={**items(record(
     view={"enum": ["front", "side", "back", "overview", "reverse", "prop"]},
     prompt={**TEXT, "maxLength": 2000},
-    checks=ASSET_PROMPT_ISSUES,
+    checks=ASSET_PROMPT_CHECKS,
 ), 1), "maxItems": 3})
 ASSET_PROMPT_REVIEW = {"type": "object", "oneOf": [
     record(decision={"const": "pass"}, issues={"const": []}),
-    record(decision={"enum": ["revise", "upstream_conflict"]}, issues=ASSET_PROMPT_ISSUES),
+    record(decision={"enum": ["revise", "upstream_conflict"]},
+           issues={**items({**TEXT, "maxLength": 600}, 1), "maxItems": 6}),
 ]}
 SHOT_COMPOSITION = record(
     prompt={**TEXT, "maxLength": 10000},
