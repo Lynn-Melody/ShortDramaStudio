@@ -361,6 +361,42 @@ def test_platform_outage_inactive_execution_and_late_completion(harness):
     assert Run.objects.get(pk=accepted["id"]).reply == "late reply"
 
 
+def test_production_writer_uses_published_prompts_and_the_preserved_draft(harness, settings):
+    platform, manage, runner = harness
+    versions = settings.AGENT_ROLE_REGISTRY["screenwriter"]
+    versions.update({"episode-script-draft-v2": SCHEMA, "episode-script-revision-v2": SCHEMA,
+                     "series-plan-draft-v1": SCHEMA})
+    skill = manage.post(f"{MANAGE}/skills", {"name": "Formatting", "content": "Mounted rule"}, format="json").json()
+    agent_id = create_agent(manage, [skill["id"]])
+    seen = []
+
+    class Spy(FixedAdapter):
+        def submit(self, key, phase, payload, timeout):
+            seen.append(payload)
+            return super().submit(key, phase, payload, timeout)
+
+    worker = Worker(platform, adapters=Spy)
+    body = request(agent_id, platform, sessionName="Episode 1")
+    draft = post_run(runner, {**body, "stepVersion": "episode-script-draft-v2"})
+    assert worker.tick()
+    revision = post_run(runner, {
+        **body, "stepKey": "revise", "stepVersion": "episode-script-revision-v2",
+        "prompt": '根据第 1 轮的原稿处理审核意见。\n{"draftTurn":1,"review":"补齐钥匙去向"}', "preserveTurns": [1],
+    })
+    assert revision["sessionId"] == draft["sessionId"]
+    assert worker.tick()
+    assert "nextEpisodeHandoff" in seen[0]["systemPrompt"]
+    assert "定向改稿" in seen[1]["systemPrompt"]
+    assert "Fixed reply" not in seen[1]["prompt"]
+    assert seen[1]["history"][0]["reply"] == "Fixed reply"
+    assert all(payload["skills"] == [] and "## 生产协作规则" in payload["systemPrompt"] for payload in seen)
+    assert Attempt.objects.get(run_id=revision["id"], phase="answer").manifest["productionPromptVersion"] == "screenwriter-v1"
+    planning = post_run(runner, request(agent_id, platform, stepVersion="series-plan-draft-v1"))
+    planning_prompt = Run.objects.get(pk=planning["id"]).snapshot["systemPrompt"]
+    assert "## 全剧规划" in planning_prompt
+    assert "## 分集剧本" not in planning_prompt
+
+
 def test_summary_records_sources_and_preserves_original_history(harness, settings):
     platform, manage, runner = harness
     settings.AGENT_MODEL_REGISTRY["fixed"].update(contextLimit=2450, outputLimit=200)
