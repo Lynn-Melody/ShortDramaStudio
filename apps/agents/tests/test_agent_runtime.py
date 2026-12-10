@@ -522,6 +522,91 @@ def test_production_writer_uses_published_prompts_and_the_preserved_draft(harnes
     assert "## 分集剧本" not in planning_prompt
 
 
+def test_published_art_reuses_the_authorized_session_and_stores_its_rules(harness, settings, monkeypatch):
+    platform, manage, runner = harness
+    workflows = Path(__file__).resolve().parents[3] / "workflows/n8n/t08"
+    monkeypatch.syspath_prepend(str(workflows))
+    from generate import fixed_models, role_registry
+
+    roles = role_registry()["art_director"]
+    settings.AGENT_ROLE_REGISTRY["art_director"] = roles
+    model = settings.AGENT_MODEL_REGISTRY["fixed"]
+    model["response"] = {"views": [{"view": "side", "baseView": "front", "prompt": "侧面全身", "checks": []}]}
+    skill = manage.post(f"{MANAGE}/skills", {"name": "Old rules", "content": "Mounted rule"}, format="json").json()
+    agent = create_agent(manage, [skill["id"]])
+    seen = []
+
+    class Inspector(FixedAdapter):
+        def submit(self, key, phase, payload, deadline):
+            seen.append(payload)
+            return super().submit(key, phase, payload, deadline)
+
+    worker = Worker(adapters=Inspector)
+    body = request(agent, platform, role="art_director", stepVersion="art-asset-prompt-v1", sessionName="art/task-A")
+    initial = post_run(runner, body)
+    assert worker.tick()
+    revision = post_run(runner, {**body, "stepKey": "repair", "preserveTurns": [1], "prompt": "第 1 轮，保留正面。"})
+    assert worker.tick()
+    assert initial["sessionId"] == revision["sessionId"] and revision["turnNo"] == 2
+    assert seen[1]["history"][0]["turnNo"] == 1
+    assert "baseView" in seen[1]["history"][0]["reply"]
+    saved = Run.objects.get(pk=revision["id"])
+    assert saved.result["data"] == model["response"]
+    assert saved.snapshot["skills"] == []
+    assert "## 生产协作规则" in saved.snapshot["systemPrompt"] and "## 关键素材出图提示词" in saved.snapshot["systemPrompt"]
+    assert saved.attempts.get(phase="answer").manifest["productionPromptVersion"] == "art-director-v1"
+
+    models = fixed_models("approved")
+    for suffix, step in (("artDirectorV2", "series-plan-art-v2"), ("artDirector", "series-plan-art-v1")):
+        model["response"] = models[f"t08-{suffix}"]["response"]
+        run = post_run(runner, request(agent, platform, role="art_director", stepVersion=step))
+        assert worker.tick()
+        planning = Run.objects.get(pk=run["id"])
+        assert planning.status == "succeeded"
+        if step == "series-plan-art-v2":
+            assert "characterDesigns" in planning.snapshot["systemPrompt"]
+            assert planning.snapshot["productionPromptVersion"] == "art-director-v1"
+        else:
+            assert planning.snapshot["systemPrompt"] == "original"
+            assert planning.snapshot["skills"][0]["id"] == skill["id"]
+
+
+@pytest.mark.parametrize("role, version", [
+    ("art_director", "art-asset-prompt-v1"),
+    ("storyboard_director", "shot-composition-v2"),
+])
+def test_visual_agent_receives_bytes_only_for_fixed_reference_versions(harness, settings, monkeypatch, role, version):
+    platform, manage, runner = harness
+    settings.AGENT_ROLE_REGISTRY[role] = {version: SCHEMA}
+    settings.AGENT_MODEL_REGISTRY["fixed"]["capabilities"] = ["text", "image"]
+    agent = create_agent(manage)
+    ref = {"assetKey": "mei-uniform", "kind": "character", "versionId": str(uuid4())}
+    body = request(agent, platform, role=role, stepVersion=version, inputRefs=[ref])
+    monkeypatch.setattr(PlatformClient, "context", lambda self, *args, **kwargs: {
+        **platform.context(*args, **kwargs), "inputRefs": [ref],
+    })
+    image = {"versionId": ref["versionId"], "contentType": "image/png", "base64": "dGVzdA=="}
+
+    def read(self, execution_id, read_scope, source, limit, deadline, **kwargs):
+        assert str(execution_id) == body["executionId"] and read_scope == scope(body)
+        assert source == {"versionId": ref["versionId"]} and 0 < limit <= MAX_REVIEW_IMAGE_BYTES
+        return image, 4
+
+    monkeypatch.setattr(PlatformClient, "_read_image", read)
+
+    class Inspector(FixedAdapter):
+        def submit(self, key, phase, payload, deadline):
+            assert payload["inputImages"] == [image]
+            return super().submit(key, phase, payload, deadline)
+
+    foreign = {**ref, "versionId": str(uuid4())}
+    assert runner.post(RUNS, {**body, "inputRefs": [foreign]}, format="json").status_code == 400
+    run = post_run(runner, body)
+    assert Worker(adapters=Inspector).tick()
+    saved = Run.objects.get(pk=run["id"])
+    assert saved.status == "succeeded" and "base64" not in str(saved.snapshot)
+
+
 def test_production_script_review_uses_read_only_contract(harness, settings):
     platform, manage, runner = harness
     contract_path = Path(__file__).resolve().parents[3] / "contracts/script-review-v2.schema.json"

@@ -41,7 +41,7 @@ python workflows/n8n/t08/generate.py --check
 
 ### 固定模型联调
 
-1. 在仓库根目录新建 git 忽略的目录 `.cache/t08`。运行 `python workflows/n8n/t08/generate.py --fixed-env .cache/t08/registry.env`。生成的文件提供 `STUDIO_AGENT_MODELS` 和 `STUDIO_AGENT_ROLES`。
+1. 在仓库根目录新建 git 忽略的目录 `.cache/t08`。运行 `python workflows/n8n/t08/generate.py --fixed-env .cache/t08/registry.env`。生成的文件提供 `STUDIO_AGENT_MODELS` 和 `STUDIO_AGENT_ROLES`。下列旧版导入使用 `t08-artDirector`。原生视觉规划样例使用 `t08-artDirectorV2`，包含结构化角色档案。
 2. 在 Compose 使用的 `.env` 设置上述三个凭据及独立的 `STUDIO_WORKFLOW_VERIFIER_TOKEN`、`STUDIO_AGENT_VERIFIER_TOKEN`。设置 `STUDIO_N8N_WEBHOOKS='{"series_plan":"http://n8n:5678/webhook/t08-series-plan"}'`。运行 `docker compose -f compose.yaml -f compose.legacy-n8n.yaml --env-file .env --env-file .cache/t08/registry.env up -d`。
 3. 在工作台创建并启动对应的固定 Agent，或创建测试账号 `t08-smoke`，将其密码放进当前终端的 `T08_WORKBENCH_PASSWORD`，运行 `python workflows/n8n/t08/verify_fixed.py --configure .cache/t08/series-plan.json`。这会通过公开 API 创建三名固定 Agent，将仓库的编剧、审核、美术总监提示词和场记技能装入配置，并生成包含 Agent UUID 的本地导入文件。
 4. 在 n8n 导入、绑定凭据并发布。执行下列命令用工作台公开 API 创建项目、核对任务推进和三个 Agent 轮次。通过 `--webhook` 启用重放检查时，将派发凭据放进当前终端的 `STUDIO_N8N_DISPATCH_TOKEN`。

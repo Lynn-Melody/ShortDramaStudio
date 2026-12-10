@@ -13,7 +13,7 @@ class PlanningPhase(ProductionTask):
 
     def on_processing(self):
         fixed_input = {key: value for key, value in self.input.items()
-                       if key not in ("agentBindings", "imageReviewer", "characterVoices")}
+                       if key not in ("agentBindings", "imageReviewer", "characterVoices", "artPlanVersion")}
         return self.invoke_workflow(self.task_type, fixed_input, managed=True)
 
     def on_workflow_result(self, result):

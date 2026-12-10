@@ -543,10 +543,13 @@ def test_asset_prompt_agents_are_frozen_for_new_projects(settings):
     old, _ = create_project("Existing project")
     agents = settings.ASSET_PROMPT_AGENTS = {key: str(uuid4()) for key in ("writer", "reviewer")}
     project, root = create_project("New project with prompt review")
-    assert root.input["assetPromptAgents"] == agents
+    assert root.input["assetPromptAgents"] == {
+        "writer": settings.SERIES_PLAN_AGENTS["artDirector"], "reviewer": agents["reviewer"],
+        "writerVersion": "art-asset-prompt-v1",
+    }
     assert "assetPromptAgents" not in create_project(old.idea, project_id=old.pk)[1].input
     settings.ASSET_PROMPT_AGENTS = {}
-    assert create_project(project.idea, project_id=project.pk)[1].input["assetPromptAgents"] == agents
+    assert create_project(project.idea, project_id=project.pk)[1].input["assetPromptAgents"] == root.input["assetPromptAgents"]
 
 
 @pytest.mark.django_db(transaction=True)

@@ -31,6 +31,14 @@ def fixed_models(case):
     plan = tasks["series_plan"]["result"]["data"]
     art = {key: plan[key] for key in ("visualGuide", "assets")}
     draft = {key: value for key, value in plan.items() if key not in art}
+    art_v2 = {**art, "characterDesigns": [{
+        "characterId": "mei", "name": "Mei", "ageAppearance": "Adult with a mature appearance.",
+        "face": "Oval face and level brows.", "hair": "Short straight dark hair.", "build": "Medium build.",
+        "wardrobe": "Grey jacket without accessories.", "palette": "Cool grey with darker hair.",
+        "threeView": "Neutral expression and upright stance in the front, side and back.",
+        "expressions": ["Quiet concentration"], "poses": ["Reaching for the transit pass"],
+    }], "assets": [{**asset, "characterId": "mei"} if asset["kind"] == "character" else asset
+                   for asset in art["assets"]]}
     approved = {"decision": "PASS", "suggestions": [], "requiredChanges": []}
     if case == "invalid":
         draft = {"title": "Incomplete planning output"}
@@ -51,7 +59,8 @@ def fixed_models(case):
     brief = {"instructions": "Use the fixed local media fixture for this step."}
     episode_script = tasks["episode_script"]["result"]["data"]
     answers = {
-        "writer": draft, "reviewer": approved, "artDirector": art, "episodeWriter": {
+        "writer": draft, "reviewer": approved, "artDirector": art, "artDirectorV2": art_v2,
+        "episodeWriter": {
             **episode_script, "script": episode_script["script"].replace("\\n", "\n"),
         },
         "director": breakdown,

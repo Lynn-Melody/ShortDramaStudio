@@ -43,12 +43,12 @@ def configure(settings):
     return settings.GLOBAL_IMAGE_REVIEWER
 
 
-def drive(runtime, pipeline, until, *, include_continuation=False):
+def drive(runtime, pipeline, until, *, include_continuation=False, visual_plan=None, raincoat=RAINCOAT):
     def advance(request, inputs, checkpoint):
         if request.name == "series_story":
             return Completed(STORY)
         if request.name == "series_visual_plan":
-            return Completed({"visualGuide": "warm interiors", "assets": [UNIFORM]})
+            return Completed(visual_plan or {"visualGuide": "warm interiors", "assets": [UNIFORM]})
         return advance_workflow(request, inputs, checkpoint)
 
     for _ in range(250):
@@ -66,7 +66,7 @@ def drive(runtime, pipeline, until, *, include_continuation=False):
                 if first and include_continuation:
                     shots.append({**shots[0], "transition": "continue"})
                 result = Completed({"data": {
-                    "assets": [STATION if first else RAINCOAT],
+                    "assets": [STATION if first else raincoat],
                     "shots": shots,
                 }, "outputs": []})
             pipeline.complete(request, inputs, result=result)

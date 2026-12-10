@@ -17,9 +17,10 @@ from rest_framework.exceptions import ValidationError
 
 from contracts.agent_platform_v1 import MAX_REVIEW_IMAGE_BYTES as MAX_IMAGE_BYTES
 from contracts.production_v1 import (
-    ASSET_PROMPT_REVIEW_V1, ASSET_PROMPT_REVIEW_V2, AssetPromptDraft, AssetPromptReview, AssetPromptReviewV2, validated,
+    ART_ASSET_PROMPT_V1, ASSET_PROMPT_REVIEW_V1, ASSET_PROMPT_REVIEW_V2, ArtAssetPromptDraft, AssetPromptDraft,
+    AssetPromptReview, AssetPromptReviewV2, validated,
 )
-from media.models import ExecutionUpload
+from media.models import AssetVersion, ExecutionUpload
 from media.storage import StorageUnavailable, UploadConflict, storage_client
 from media.uploads import authorize_upload
 from production.seedream import SEEDREAM_CONTENT_TYPE, SEEDREAM_MAX_REFERENCES, seedream_image
@@ -32,6 +33,7 @@ from scheduler.worker import DeliveryError, configured_scheduler
 
 MAX_IMAGE_PIXELS = 16_000_000
 FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
+BASE_VIEWS = {"side": "front", "back": "front", "reverse": "overview"}
 VIEWS = {
     "front": "正面全身，平视，直立，自然姿态。四肢、头发、服饰和配件完整入镜，中性背景。",
     "side": "标准侧面全身，严格保持参考图中的人物、体型、比例、服饰和配件，镜头平视。",
@@ -69,6 +71,7 @@ IDEA_PRECEDENCE_RECHECK = (
 GLOBAL_IMAGE_REVIEW_V1 = "global-image-review-v1"
 GLOBAL_IMAGE_REVIEW_V2 = "global-image-review-v2"
 IMAGE_REVIEW_DEFECTS = ("画风不符", "画错对象", "缺少视图", "文字或水印", "结构崩坏")
+ART_IMAGE_REVIEW_DEFECTS = (*IMAGE_REVIEW_DEFECTS, "三视图不一致", "视角错误")
 ASSET_PROMPT_SCOPE = (
     "只有原始 Idea 对这个素材明确要求、且能在当前静态视图中看到的特征可成为成图必验项。"
     "美术规划可指导画风、构图和连续性；它、历史稿件、已批准的提示词和成图反馈都不能新增必验项。"
@@ -158,8 +161,12 @@ def _generate(request, execution, inputs, checkpoint, view, instruction):
     attempt = checkpoint.get("round", 0)
     step = f"r{attempt}-{view}"
     refs = []
-    reference_view = {"side": "front", "back": "front", "reverse": "overview"}.get(view)
+    approved = checkpoint.get("approvedPrompts", {}).get(view)
+    base_view = BASE_VIEWS.get(view)
+    reference_view = approved.get("baseView", base_view) if approved else base_view
     reference_id = checkpoint.get("views", {}).get(reference_view)
+    if approved and "baseView" in approved and base_view and not reference_id:
+        raise DeliveryError("art_asset_missing_base_view", retryable=False)
     if reference_id:
         source, raw, _ = read_execution_image(execution, reference_id)
         refs.append({"view": reference_view, "contentType": source.content_type,
@@ -167,8 +174,20 @@ def _generate(request, execution, inputs, checkpoint, view, instruction):
     if not reference_id and (prior := checkpoint.get("repairViews", {}).get(view)):
         source, raw, _ = read_execution_image(execution, prior)
         refs.append({"view": view, "contentType": source.content_type, "base64": b64encode(raw).decode()})
-    if approved := checkpoint.get("approvedPrompts"):
-        plan = {"viewStep": step, "view": view, "instructions": approved[view]["prompt"], "references": refs}
+    if approved:
+        if version_id := approved.get("referenceVersionId"):
+            fixed = next(ref for ref in inputs["designReferences"] if ref["versionId"] == version_id)
+            version = AssetVersion.objects.select_related("upload").filter(
+                pk=version_id, asset__project_id=request.schedule_id, asset__asset_key=fixed["assetKey"],
+                asset__kind=fixed["kind"], upload__execution__task__schedule_id=request.schedule_id,
+            ).first()
+            if version is None:
+                raise DeliveryError("art_asset_reference_unavailable", retryable=False)
+            raw, _ = read_upload_image(version.upload)
+            # Put the adopted design reference before any rejected candidate used during repair.
+            refs.insert(0, {**fixed, "view": "whole", "contentType": version.upload.content_type,
+                            "base64": b64encode(raw).decode()})
+        plan = {"viewStep": step, "view": view, "instructions": approved["prompt"], "references": refs}
         return _generate_seedream(request, execution, {}, plan)
     if issues := [issue for issue in checkpoint.get("repairIssues", []) if issue["view"] in (view, "all")]:
         instruction += "\n仅修正本轮审核指出的问题。\n" + json.dumps(issues, ensure_ascii=False)
@@ -305,7 +324,7 @@ def _store_image(execution, slot, raw, content_type):
 
 
 def advance_image_agent(request, checkpoint, agent_request, *, result_key, step_key, version, role, agent_id,
-                        prompt, input_refs=(), failure=None, session_name=None):
+                        prompt, input_refs=(), failure=None, session_name=None, preserve=(), record_turn=False):
     scope = {"projectId": str(request.schedule_id), "taskId": str(request.task_id),
              "schemaVersion": request.definition_version}
     path = "/internal/v1/agent-runs"
@@ -320,6 +339,8 @@ def advance_image_agent(request, checkpoint, agent_request, *, result_key, step_
             data["inputRefs"] = input_refs
         if session_name:
             data["sessionName"] = session_name
+        if preserve:
+            data["preserveTurns"] = list(preserve)
         run = agent_request("POST", path, request, data=data)
         return {**checkpoint, run_key: str(run["id"])}
     run = agent_request("GET", f"{path}/{checkpoint[run_key]}", request, params=scope)
@@ -336,7 +357,10 @@ def advance_image_agent(request, checkpoint, agent_request, *, result_key, step_
         if failure:
             return Failed(failure.error_code, failure.message + "返回结果不符合格式。")
         return Failed(error_code, "The image Agent returned an unexpected result contract.")
-    return {**checkpoint, result_key: result["data"]}
+    updated = {**checkpoint, result_key: result["data"]}
+    if record_turn:
+        updated[f"{result_key}Turn"] = run["turnNo"]
+    return updated
 
 
 def review_image(request, checkpoint, agent_request, *, reviewer, version, prompt, input_refs=()):
@@ -377,14 +401,14 @@ def _unquoted(text):
     return text
 
 
-def cited_image_review(review, approved):
+def cited_image_review(review, approved, defects=IMAGE_REVIEW_DEFECTS):
     """Keep only revise issues that cite an approved check of their view or a listed defect."""
     checks = {view: {_unquoted(check) for check in item["checks"]} for view, item in approved.items()}
     every = set().union(*checks.values())
     issues = [
         issue for issue in review.get("issues") or ()
         if isinstance(issue, dict) and isinstance(issue.get("criterion"), str) and (
-            _unquoted(issue["criterion"]) in IMAGE_REVIEW_DEFECTS
+            _unquoted(issue["criterion"]) in defects
             or _unquoted(issue["criterion"]) in (every if issue.get("view") == "all" else checks.get(issue.get("view"), ()))
         )
     ]
@@ -490,6 +514,43 @@ def _matches_prompt_quote(quote, texts):
     return True
 
 
+def _art_prompt_step(inputs, checkpoint, views, work):
+    brief = {
+        "views": views,
+        "imageReviewIssues": checkpoint.get("repairIssues", []),
+        "promptReviewIssues": work.get("issues", []),
+    }
+    previous = checkpoint.get("previousPrompts", {})
+    if previous:
+        brief["approvedChecks"] = {view: previous[view]["checks"] for view in views}
+    previous_turn = work.get("previousDraftTurn")
+    approved_turn = checkpoint.get("approvedDraftTurn")
+    preserve = tuple(sorted({turn for turn in (previous_turn, approved_turn) if turn is not None}))
+    if previous_turn is not None:
+        brief["previousDraftTurn"] = previous_turn
+    if approved_turn is not None:
+        brief["approvedDraftTurn"] = approved_turn
+    if work.get("conflict"):
+        brief["upstreamConflict"] = IDEA_PRECEDENCE_REVISION
+    prompt = "按固定素材简报与本轮指定视图交付可审查的出图提示词。" + "\n" + json.dumps(brief, ensure_ascii=False)
+    return prompt, preserve, inputs.get("designReferences", [])
+
+
+def _validate_art_prompt_views(draft, inputs, checkpoint):
+    allowed = {ref["versionId"] for ref in inputs.get("designReferences", ())}
+    previous = checkpoint.get("previousPrompts", {})
+    for entry in draft["views"]:
+        view = entry["view"]
+        base = BASE_VIEWS.get(view, "none")
+        if entry["baseView"] != base:
+            raise ValidationError("The view must use its assigned design reference.")
+        if "referenceVersionId" in entry and (base != "none" or entry["referenceVersionId"] not in allowed):
+            raise ValidationError("The selected reference is not fixed for this view.")
+        if view in previous and (entry["checks"] != previous[view]["checks"]
+                                 or entry.get("referenceVersionId") != previous[view].get("referenceVersionId")):
+            raise ValidationError("An image repair must keep its approved checks and adopted reference.")
+
+
 def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_request):
     work = checkpoint.get("promptWork", {})
     review_version = checkpoint.get("promptReviewVersion", ASSET_PROMPT_REVIEW_V1)
@@ -501,6 +562,15 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
     round_no, attempt = checkpoint.get("round", 0), work.get("attempt", 0)
     step = f"asset-prompt.{round_no}.{attempt}"
     agents = inputs["assetPromptAgents"]
+    if agents.get("writerVersion") == ART_ASSET_PROMPT_V1 and "draft" not in work:
+        prompt, preserve, refs = _art_prompt_step(inputs, checkpoint, views, work)
+        progress = advance_image_agent(
+            request, work, agent_request, result_key="draft", step_key=f"{step}.write", version=ART_ASSET_PROMPT_V1,
+            role="art_director", agent_id=agents["writer"], session_name=f"{request.schedule_id}/{request.task_id}/art",
+            failure=Failed("asset_prompt_writer_failed", "美术总监未完成出图提示词。"),
+            prompt=prompt, preserve=preserve, input_refs=refs, record_turn=True,
+        )
+        return progress if isinstance(progress, Failed) else {**checkpoint, "promptWork": progress}
     if "draft" not in work:
         brief = {
             "views": views, "previousApprovedViews": checkpoint.get("previousPrompts", {}),
@@ -547,8 +617,11 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
             prompt=writer_prompt,
         )
         return progress if isinstance(progress, Failed) else {**checkpoint, "promptWork": progress}
+    published = agents.get("writerVersion") == ART_ASSET_PROMPT_V1
     try:
-        draft = validated(AssetPromptDraft, work["draft"])
+        draft = validated(ArtAssetPromptDraft if published else AssetPromptDraft, work["draft"])
+        if published:
+            _validate_art_prompt_views(draft, inputs, checkpoint)
     except ValidationError:
         return Failed("invalid_asset_prompt", "生图提示词格式无效。")
     if {item["view"] for item in draft["views"]} != views.keys():
@@ -612,9 +685,13 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
         review = validated(AssetPromptReviewV2 if require_evidence else AssetPromptReview, work["review"])
     except ValidationError:
         return Failed("invalid_asset_prompt_review", "出图提示词审核结果格式无效。")
+    approval = {
+        **checkpoint,
+        "approvedPrompts": {**checkpoint.get("previousPrompts", {}), **{item["view"]: item for item in draft["views"]}},
+        **({"approvedDraftTurn": work["draftTurn"]} if published else {}),
+    }
     if review["decision"] == "pass":
-        approved = {**checkpoint.get("previousPrompts", {}), **{item["view"]: item for item in draft["views"]}}
-        return {**checkpoint, "approvedPrompts": approved}
+        return approval
     issues = review["issues"]
     if require_evidence and review["decision"] == "revise":
         source = {item["view"]: [item["prompt"], *item["checks"]] for item in draft["views"]}
@@ -626,18 +703,18 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
         issues, dropped = scoped_recheck_issues(issues, draft, work["previousDraft"], work.get("issues", []))
         if not issues:
             # Every remaining objection targets settled text, so the draft is the reviewed result.
-            approved = {**checkpoint.get("previousPrompts", {}), **{item["view"]: item for item in draft["views"]}}
-            return {**checkpoint, "approvedPrompts": approved, "promptWork": {**work, "droppedIssues": dropped}}
+            return {**approval, "promptWork": {**work, "droppedIssues": dropped}}
     revision_limit = 2 if fixed_idea_review and (round_no or scoped_recheck) else 1
+    prior_turn = {"previousDraftTurn": work["draftTurn"]} if published else {}
     if review["decision"] == "revise" and attempt < revision_limit:
         return {**checkpoint, "promptWork": {
-            "attempt": attempt + 1, "previousDraft": draft, "issues": issues,
+            "attempt": attempt + 1, "previousDraft": draft, "issues": issues, **prior_turn,
             **({"droppedIssues": dropped} if dropped else {}),
         }}
     if review["decision"] == "upstream_conflict" and idea_precedence and attempt < revision_limit:
         # The Idea is the user's own requirement, so the writer can settle the conflict without a new plan.
         return {**checkpoint, "promptWork": {
-            "attempt": attempt + 1, "previousDraft": draft, "issues": issues, "conflict": True,
+            "attempt": attempt + 1, "previousDraft": draft, "issues": issues, "conflict": True, **prior_turn,
         }}
     reason = "asset_prompt_upstream_conflict" if review["decision"] == "upstream_conflict" else "asset_prompt_review_blocked"
     detail = "需要修改美术规划。" if review["decision"] == "upstream_conflict" else "生图提示词复审未通过。"
@@ -672,6 +749,9 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
         return {**checkpoint, "candidateUploadId": _candidate(execution, checkpoint, views)}
     image_review_version = checkpoint.get("imageReviewVersion", GLOBAL_IMAGE_REVIEW_V1)
     cited_review = image_review_version == GLOBAL_IMAGE_REVIEW_V2 and "approvedPrompts" in checkpoint
+    art_checks = (asset["kind"] == "character"
+                  and inputs.get("assetPromptAgents", {}).get("writerVersion") == ART_ASSET_PROMPT_V1)
+    defects = ART_IMAGE_REVIEW_DEFECTS if art_checks else IMAGE_REVIEW_DEFECTS
     if "review" not in checkpoint:
         criteria = ("依据固定输入的 imageReviewChecks 审核候选。只采用其中经审核的可见验收项。"
                     if "approvedPrompts" in checkpoint else REVIEW_CRITERIA[asset["kind"]])
@@ -681,8 +761,10 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
                 "核对画风时，以固定输入 imageReviewPrompts 中对应视图的已审提示词为准。"
                 "acceptance 不得比原验收项更严格。"
                 "每条意见的 criterion 逐字填写该视图未满足的一条 imageReviewChecks，"
-                "或填写以下缺陷之一：" + "、".join(IMAGE_REVIEW_DEFECTS) + "。不对应任何一项的问题不要提出。"
+                "或填写以下缺陷之一：" + "、".join(defects) + "。不对应任何一项的问题不要提出。"
             )
+            if art_checks:
+                criteria += "对照正面检查侧、背面造型、服装和配色。只标出有问题的视图；正面基准有问题时标 front。"
             if len(views) > 1:
                 criteria += ("审核输入可能附有各视图原图。按图片的上传编号与 imageReviewViewUploads 对照。"
                              "拼版用于核对各栏一致性，若该视图原图已附，细节以对应原图为准。")
@@ -693,7 +775,7 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
                    + "允许返工的视图：" + ", ".join(views) + "，全部返工用 all。",
         )
     if cited_review and checkpoint["review"].get("decision") == "revise":
-        checkpoint = {**checkpoint, "review": cited_image_review(checkpoint["review"], checkpoint["approvedPrompts"])}
+        checkpoint = {**checkpoint, "review": cited_image_review(checkpoint["review"], checkpoint["approvedPrompts"], defects)}
     issues = review_repair_issues(checkpoint, views.keys())
     if isinstance(issues, Failed):
         return issues
@@ -709,7 +791,7 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
         replacements.add("reverse")
     return {
         **{key: checkpoint[key] for key in (
-            "promptReviewVersion", "promptReviewSession", "promptReviewPolicy", "imageReviewVersion",
+            "promptReviewVersion", "promptReviewSession", "promptReviewPolicy", "imageReviewVersion", "approvedDraftTurn",
         ) if key in checkpoint},
         **({"previousPrompts": checkpoint["approvedPrompts"]} if "approvedPrompts" in checkpoint else {}),
         "round": 1, "repairIssues": issues,

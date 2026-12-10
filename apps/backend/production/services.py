@@ -37,6 +37,9 @@ def create_project(idea, *, project_id=None, definition_version=None, scheduler=
             else:
                 raise ImproperlyConfigured("Native series planning requires STUDIO_SERIES_PLAN_AGENTS")
         inputs["agentBindings"] = bindings
+        art_plan_version = existing.input.get("artPlanVersion") if existing is not None else v1.ART_PLAN_V2
+        if art_plan_version:
+            inputs["artPlanVersion"] = art_plan_version
         voice_enabled = existing.input.get("characterVoices") if existing is not None else settings.CHARACTER_VOICES
         if voice_enabled:
             inputs["characterVoices"] = True
@@ -50,11 +53,17 @@ def create_project(idea, *, project_id=None, definition_version=None, scheduler=
                 {**settings.SHOT_IMAGE_AGENTS, "reviewer": reviewer} if settings.SHOT_IMAGE_AGENTS else None
             )
             if shot_image:
-                inputs["shotImageAgents"] = shot_image
+                inputs["shotImageAgents"] = ({**shot_image, "readReferences": True} if existing is None else shot_image)
     asset_prompt_agents = existing.input.get("assetPromptAgents") if existing is not None else settings.ASSET_PROMPT_AGENTS
     if asset_prompt_agents:
         if not inputs.get("imageReviewer"):
             raise ImproperlyConfigured("Asset prompt review requires native planning and image review")
+        if existing is None:
+            director = inputs["agentBindings"]["artDirector"]
+            reviewer = asset_prompt_agents["reviewer"]
+            if director in (reviewer, inputs["imageReviewer"]):
+                raise ImproperlyConfigured("The art director must be distinct from the prompt and image reviewers")
+            asset_prompt_agents = {"writer": director, "reviewer": reviewer, "writerVersion": v1.ART_ASSET_PROMPT_V1}
         inputs["assetPromptAgents"] = v1.validated(v1.AssetPromptAgents, asset_prompt_agents)
     model = existing.input.get("nativeVideoModel") if existing is not None else settings.NATIVE_VIDEO_MODEL
     if model:

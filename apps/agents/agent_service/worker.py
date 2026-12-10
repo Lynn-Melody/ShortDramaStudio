@@ -105,6 +105,11 @@ class Worker:
                     payload = context.with_summary(run, payload, summary, summary_attempt)
             if run.snapshot["role"] == "image_reviewer":
                 payload = {**payload, "inputImages": self.platform.review_images(run)}
+            elif run.snapshot["inputRefs"] and "image" in run.snapshot["model"]["capabilities"] and (
+                (run.snapshot["role"], run.snapshot["stepVersion"])
+                in (("art_director", "art-asset-prompt-v1"), ("storyboard_director", "shot-composition-v2"))
+            ):
+                payload = {**payload, "inputImages": self.platform.reference_images(run)}
             answer = self._call(run, generation, adapter, "answer", payload=payload)
         if answer is not None:
             self._finish_answer(run, generation, answer)

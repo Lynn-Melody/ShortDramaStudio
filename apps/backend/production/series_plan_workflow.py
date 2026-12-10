@@ -4,6 +4,9 @@ import json
 import re
 from dataclasses import dataclass
 
+from rest_framework.exceptions import ValidationError
+
+from contracts.production_v1 import ART_PLAN_V2, SeriesVisualPlanData, validated
 from scheduler.tasks import Completed, Failed
 
 
@@ -129,34 +132,69 @@ def art_plan_findings(idea, plan, art):
             for word in _MULTI_ANGLE:
                 if word in description:
                     add(target, word, "用户未要求多角度时，道具参考图用一个能看清特征的角度。")
+    for design in art.get("characterDesigns", ()):
+        for field in ("ageAppearance", "face", "hair", "build", "wardrobe", "palette", "threeView"):
+            scan(f"{design['characterId']}.{field}", design[field])
     return findings
 
 
-def visual_step(results, inputs=None, policy=None):
+def _visual_design(data, inputs, version):
+    if version != ART_PLAN_V2:
+        return data
+    data = validated(SeriesVisualPlanData, data)
+    names = {person["name"] for person in inputs.get("plan", {}).get("characters", ())}
+    if "characterDesigns" not in data or not names <= {design["name"] for design in data["characterDesigns"]}:
+        raise ValidationError("Each adopted main character must have a visual design.")
+    return data
+
+
+def _visual_identities(plan):
+    return (
+        sorted((asset["assetKey"], asset["kind"], asset["title"], asset.get("characterId", ""))
+               for asset in plan["assets"]),
+        sorted((design["characterId"], design["name"]) for design in plan.get("characterDesigns", ())),
+    )
+
+
+def visual_step(results, inputs=None, policy=None, *, version=None):
+    inputs = inputs or {}
+    version = version or ART_VERSION
+    try:
+        return _visual_step(results, inputs, policy, version)
+    except ValidationError:
+        return Failed("invalid_series_art", "全剧视觉规划缺少有效的人物档案或素材归属。")
+
+
+def _visual_step(results, inputs, policy, version):
     if "art-revise" in results:
-        revised = results["art-revise"]["data"]
+        revised = _visual_design(results["art-revise"]["data"], inputs, version)
         original = results["art"]["data"]
-        identities = [
-            sorted((asset["assetKey"], asset["kind"], asset["title"]) for asset in plan["assets"])
-            for plan in (original, revised)
-        ]
-        if identities[0] != identities[1]:
+        if _visual_identities(original) != _visual_identities(revised):
             return Failed("series_art_revision_inventory_changed", "美术返工改变了已规划的素材清单。")
         return Completed(revised)
     if "art" in results:
-        art = results["art"]["data"]
-        if policy != ART_REVIEW_POLICY or not (inputs or {}).get("idea"):
+        art = _visual_design(results["art"]["data"], inputs, version)
+        if policy != ART_REVIEW_POLICY or not inputs.get("idea"):
             return Completed(art)
         findings = art_plan_findings(inputs["idea"], inputs.get("plan", {}), art)
         if not findings:
             return Completed(art)
+        turn = results["art"]["turnNo"]
+        if version == ART_PLAN_V2:
+            return AgentStep(
+                "art-revise", "artDirector", "art_director", version,
+                _prompt("根据 draftTurn 和 findings 定向改写，交付完整视觉规划。", draftTurn=turn, findings=findings),
+                (turn,),
+            )
         return AgentStep(
-            "art-revise", "artDirector", "art_director", ART_VERSION,
+            "art-revise", "artDirector", "art_director", version,
             _prompt("平台检查发现以下片段会让跨镜复用的素材参考变成某一镜的规格，或无法从静态图验收。"
                     "逐条改写或删去，target 为 visualGuide 或对应 assetKey。用户在 Idea 中写明的内容已排除。"
                     "其余设计保持不变，沿用全部 assetKey、kind 和 title，交付完整的 visualGuide 和 assets。",
                     findings=findings),
             (results["art"]["turnNo"],),
         )
-    return AgentStep("art", "artDirector", "art_director", ART_VERSION,
+    if version == ART_PLAN_V2:
+        return AgentStep("art", "artDirector", "art_director", version, "交付本项目的完整全剧视觉规划。")
+    return AgentStep("art", "artDirector", "art_director", version,
                      "依据固定输入中的 Idea 和已采用稿 plan，交付 visualGuide 和 assets。每个 assetKey 必须唯一。")

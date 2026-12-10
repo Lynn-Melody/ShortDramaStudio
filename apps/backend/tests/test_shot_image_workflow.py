@@ -1,6 +1,7 @@
 from base64 import b64decode, b64encode
 from contextlib import nullcontext
 from io import BytesIO
+from json import loads
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -9,15 +10,16 @@ import pytest
 from PIL import Image
 
 from contracts.agent_platform_v1 import MAX_REVIEW_IMAGES_BYTES
-from media.models import AssetVersion
+from media.models import AssetVersion, ExecutionUpload
 from production.models import Shot
 from production.seedream import SEEDREAM_URL
 from production.services import create_project
 from production.shot_image_workflow import _allowed_views, _media_references
 from scheduler.models import Dispatch, DispatchKind, ExecutionState, Task, TaskState
-from test_episode_visual_workflow import IDEA, configure, drive
-from test_global_visual_workflow import PASS, Runtime
+from test_episode_visual_workflow import IDEA, RAINCOAT, UNIFORM, configure, drive
+from test_global_visual_workflow import PASS, SIDE_ISSUE, Runtime
 from test_production import Pipeline
+from test_series_plan_refactor import DESIGN
 
 
 class ShotImageRuntime(Runtime):
@@ -63,6 +65,10 @@ class ShotImageRuntime(Runtime):
         assert "candidateUploadId" not in fixed
         assert json["stepKey"] == "shot-image.compose"
         self.direction_requests.append(json)
+        for ref in json.get("inputRefs", ()):
+            grant = self.api.post(path + "/agent-input-reads", {**identity, "versionId": ref["versionId"]}, format="json")
+            assert grant.status_code == 200
+            assert self.storage.objects[grant.json()["url"].split("/", 3)[-1]][0]
         selections = [
             {"assetKey": ref["assetKey"], "versionId": ref["versionId"],
              "view": "side" if ref["kind"] == "character" else "whole"}
@@ -95,7 +101,7 @@ def test_native_shot_image_uses_fixed_views_and_skips_continuation(outcome, sett
     project, _ = create_project(IDEA)
     settings.SHOT_IMAGE_AGENTS = {"director": str(uuid4())}
     assert create_project(IDEA, project_id=project.pk)[1].input["shotImageAgents"] == {
-        "director": director, "reviewer": reviewer,
+        "director": director, "reviewer": reviewer, "readReferences": True,
     }
     pipeline = Pipeline()
     runtime.scheduler.set_enabled(project.pk, True)
@@ -201,3 +207,148 @@ def test_seedream_shot_uses_directors_prompt_and_fixed_reference_views(settings,
     assert green_crops == [(24, 32)]
     assert AssetVersion.objects.get(asset__kind="image").upload.content_type == "image/jpeg"
     assert not runtime.shot_plans and len(runtime.shot_reviews) == 1
+
+
+class ArtDirectorRuntime(ShotImageRuntime):
+    def __init__(self, settings, monkeypatch, tmp_path):
+        super().__init__(settings, monkeypatch, tmp_path, foreign_version=False)
+        self.art_turns = {}
+        self.art_receipts = {}
+        self.ark_requests = {}
+        self.replay = None
+
+        def ark(method, url, *, json, **options):
+            assert url == SEEDREAM_URL and method == "POST"
+            prompt = json["prompt"]
+            assert prompt not in self.ark_requests or "A side-on view" in prompt
+            self.ark_requests[prompt] = json
+            raw = BytesIO()
+            colors = {"front": "red", "side": "yellow", "back": "blue", "repaired": "green"}
+            Image.new("RGB", (24, 32), colors.get(prompt.rsplit(" ", 1)[-1], "purple")).save(raw, format="JPEG")
+            return nullcontext(httpx.Response(200, json={"data": [{"b64_json": b64encode(raw.getvalue()).decode()}]}))
+
+        monkeypatch.setattr(httpx, "stream", ark)
+
+    def agent_request(self, method, url, *, params, json, headers, **options):
+        if method == "GET":
+            return super().agent_request(method, url, params=params, json=json, headers=headers, **options)
+        if json["stepVersion"] == "global-image-review-v2":
+            repair = [{"criterion": "The navy coat is visible.", **SIDE_ISSUE}]
+            task = Task.objects.get(pk=json["taskId"])
+            self.programmed_reviews[:] = [
+                {"decision": "revise", "issues": repair}
+                if task.input["asset"]["assetKey"] == UNIFORM["assetKey"] and json["stepKey"] == "image-review.0"
+                else PASS
+            ]
+        if json["stepVersion"] == "shot-image-review-v1":
+            self.programmed_reviews[:] = [PASS]
+        if json["role"] not in ("art_director", "image_prompt_reviewer"):
+            return super().agent_request(method, url, params=params, json=json, headers=headers, **options)
+
+        scope = {key: json[key] for key in ("projectId", "taskId", "schemaVersion")}
+        identity = {**scope, "executionId": json["executionId"]}
+        path = f"/internal/v1/executions/{json['executionId']}"
+        context = self.api.get(path + "/agent-context", scope).json()
+        fixed = context["fixedInput"]
+        assert fixed["idea"] == IDEA and fixed["visualGuide"] == "warm interiors"
+        asset = fixed["asset"]["assetKey"]
+        if json["role"] == "art_director":
+            assert json["stepVersion"] == "art-asset-prompt-v1"
+            key = (json["executionId"], json["stepKey"])
+            if key in self.art_receipts:
+                previous, run = self.art_receipts[key]
+                assert previous == json
+                self.replay = key
+                return httpx.Response(200, json=run)
+            brief = loads(json["prompt"].split("\n", 1)[1])
+            views = brief["views"]
+            repaired = "approvedDraftTurn" in brief
+            if asset in (UNIFORM["assetKey"], RAINCOAT["assetKey"]):
+                assert fixed["characterDesign"] == DESIGN and fixed["asset"]["characterId"] == "mei"
+            if asset == RAINCOAT["assetKey"]:
+                [ref] = context["inputRefs"]
+                assert [ref] == json["inputRefs"] == fixed["designReferences"]
+                assert ref["assetKey"] == UNIFORM["assetKey"]
+                grant = self.api.post(path + "/agent-input-reads", {**identity, "versionId": ref["versionId"]}, format="json")
+                assert grant.status_code == 200
+            if repaired:
+                assert set(views) == {"side"}
+                assert brief["approvedChecks"] == {"side": ["The navy coat is visible."]}
+                assert brief["imageReviewIssues"] == [{"criterion": "The navy coat is visible.", **SIDE_ISSUE}]
+            result = {"views": [
+                {"view": view, "prompt": f"{asset} {view}" + (" repaired" if repaired else ""),
+                 "baseView": "front" if view in ("side", "back") else "overview" if view == "reverse" else "none",
+                 "checks": ["The navy coat is visible."] if asset == UNIFORM["assetKey"] else [],
+                 **({"referenceVersionId": ref["versionId"]} if asset == RAINCOAT["assetKey"] and view == "front" else {})}
+                for view in views
+            ]}
+            turns = self.art_turns.setdefault(json["sessionName"], [])
+            turns.append(json)
+            turn = len(turns)
+        else:
+            assert json["stepVersion"] == "asset-prompt-review-v2"
+            result, turn = PASS, 1
+        run = {
+            "id": str(uuid4()), "agentId": json["agentId"], "sessionId": str(uuid4()), "turnId": str(uuid4()),
+            "turnNo": turn, "status": "succeeded", "deadlineAt": json["deadlineAt"], "error": None,
+            "result": {"schemaVersion": json["stepVersion"], "data": result},
+        }
+        self.runs[run["id"]] = run
+        if json["role"] == "art_director":
+            self.art_receipts[key] = (json, run)
+            if repaired:
+                raise httpx.ReadTimeout("The repair was accepted before losing its response")
+        return httpx.Response(202, json=run)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_art_director_repairs_side_with_locked_front_and_hands_adopted_version_to_storyboard(settings, monkeypatch, tmp_path):
+    runtime = ArtDirectorRuntime(settings, monkeypatch, tmp_path)
+    configure(settings)
+    settings.ASSET_PROMPT_AGENTS = {"reviewer": str(uuid4())}
+    settings.SHOT_IMAGE_AGENTS = {"director": str(uuid4())}
+    settings.SEEDREAM_IMAGES = True
+    settings.SEEDREAM_API_KEY = "fixture"
+    project, _ = create_project(IDEA)
+    runtime.scheduler.set_enabled(project.pk, True)
+    drive(runtime, Pipeline(), lambda: AssetVersion.objects.filter(asset__asset_key=RAINCOAT["assetKey"]).exists(),
+          visual_plan={"visualGuide": "warm interiors", "characterDesigns": [DESIGN],
+                       "assets": [{**UNIFORM, "characterId": "mei"}]},
+          raincoat={**RAINCOAT, "characterId": "mei"})
+
+    uniform = Task.objects.get(task_type="character_asset", input__asset__assetKey=UNIFORM["assetKey"])
+    raincoat = Task.objects.get(task_type="character_asset", input__asset__assetKey=RAINCOAT["assetKey"])
+    original, repair = runtime.art_turns[f"{project.pk}/{uniform.pk}/art"]
+    assert original["agentId"] == repair["agentId"] == settings.SERIES_PLAN_AGENTS["artDirector"]
+    assert "preserveTurns" not in original and repair["preserveTurns"] == [1]
+    assert runtime.replay == (repair["executionId"], repair["stepKey"])
+    assert len(runtime.art_turns[f"{project.pk}/{raincoat.pk}/art"]) == 1
+
+    requests = runtime.ark_requests
+    front = uniform.current_execution.uploads.get(slot="r0-front")
+    front_bytes, mime = runtime.storage.objects[front.object_key]
+    front_ref = [f"data:{mime};base64,{b64encode(front_bytes).decode()}"]
+    assert "image" not in requests["mei-uniform front"]
+    assert requests["mei-uniform side"]["image"] == requests["mei-uniform back"]["image"] == front_ref
+    assert requests["mei-uniform side repaired"]["image"] == front_ref
+    assert "mei-uniform front repaired" not in requests and "mei-uniform back repaired" not in requests
+
+    fixed_reviews = [fixed for _, fixed in runtime.review_inputs
+                     if fixed.get("asset", {}).get("assetKey") == UNIFORM["assetKey"]]
+    assert fixed_reviews[0]["imageReviewChecks"] == fixed_reviews[1]["imageReviewChecks"]
+    slots = [ExecutionUpload.objects.get(pk=entry["uploadId"]).slot for entry in fixed_reviews[1]["imageReviewViewUploads"]]
+    assert slots == ["r0-front", "r1-side", "r0-back"]
+    version = AssetVersion.objects.get(pk=uniform.output["asset"]["versionId"])
+    assert version.upload.slot == "r1-sheet"
+    assert any(uniform.output["asset"] in req["inputRefs"] for req in runtime.direction_requests)
+    assert requests["mei-raincoat front"]["image"] == [
+        "data:image/png;base64," + b64encode(runtime.storage.objects[version.upload.object_key][0]).decode(),
+    ]
+    shot = next(body for prompt, body in requests.items() if "A side-on view" in prompt)
+    crops = []
+    for item in shot["image"]:
+        with Image.open(BytesIO(b64decode(item.split(",", 1)[1]))) as reference:
+            red, green, blue = reference.getpixel((0, 0))
+            if green > 120 and max(red, blue) < 10:
+                crops.append(reference.size)
+    assert crops == [(24, 32)]

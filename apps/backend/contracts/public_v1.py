@@ -4,7 +4,7 @@ from drf_spectacular.extensions import OpenApiSerializerExtension
 from rest_framework import serializers as s
 from rest_framework.exceptions import ValidationError
 
-from .production_v1 import Object, Text, UUID
+from .production_v1 import CharacterDesign, Object, Text, UUID
 
 
 TASK_STATES = ("waiting", "running", "timed_out", "completed")
@@ -152,6 +152,7 @@ class ProjectPlan(s.Serializer):
     world = s.CharField()
     visualGuide = s.CharField()
     characters = CharacterProfile(many=True)
+    characterDesigns = CharacterDesign(many=True, required=False)
 
 
 class ProjectDetail(ProjectSummary):

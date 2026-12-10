@@ -40,7 +40,7 @@
 
 候选图就绪后，平台在 `agent-context` 的 `fixedInput.imageReviewViews` 中给出本轮候选视图及 `all`。Agent 接单时将该集合纳入输出 Schema，并用同一份快照向模型提供要求和校验结果。审核意见的 `view` 必须在该集合中，后续返工只使用校验通过的结果。关键素材的候选由多个视图拼成时，`fixedInput.imageReviewViewUploads` 按拼版顺序列出各视图原图的 `view` 和 `uploadId`，平台允许为这些上传签发同样的只读授权。Agent 先读取候选和固定参考版本，再在剩余字节额度内依次附上这些原图，额度不足的原图跳过，不会使运行失败。缺少此字段的旧平台仍按注册的岗位 Schema 校验。
 
-关键素材提示词编写使用 `image_producer/asset-prompt-v1`。新执行的独立审核使用 `image_prompt_reviewer/asset-prompt-review-v2`，返工意见必须引用当前稿中该视图的原文。平台验证引用后将意见发回同一执行的编写会话，复审续用同一执行的审核会话。编写和审核各有自己的会话。已开始的旧执行沿用原岗位版本和会话方式。启用提示词审核的成图任务在 `fixedInput.imageReviewChecks` 中接收已批准的逐视图验收项。 成图审核 v2 同时在 `fixedInput.imageReviewPrompts` 中接收已批准的逐视图提示词，用于核对画风。
+新版原生视觉规划使用 `art_director/series-plan-art-v2`，每项目一个会话。关键素材提示词使用 `art_director/art-asset-prompt-v1`，每项固定设计任务一个会话。两步的接单快照记录代码内系统提示词及 `productionPromptVersion`，使用既有轮次保留和自动压缩。历史关键素材提示词继续使用 `image_producer/asset-prompt-v1`。新执行的独立审核使用 `image_prompt_reviewer/asset-prompt-review-v2`，返工意见必须引用当前稿中该视图的原文。平台验证引用后将意见发回同一执行的编写会话，复审续用同一执行的审核会话。编写和审核各有自己的会话。新版返工通过 `preserveTurns` 保留 `previousDraftTurn` 或 `approvedDraftTurn`，并在本轮正文给出新增意见。侧面和背面返回 `baseView: "front"`，场景反向返回 `"overview"`，其余返回 `"none"`。主视角可从固定 `designReferences` 选择一个 `referenceVersionId`，实际图片由 Worker 读取并附给生成请求。已开始的旧执行沿用原岗位版本和会话方式。启用提示词审核的成图任务在 `fixedInput.imageReviewChecks` 中接收已批准的逐视图验收项。 成图审核 v2 同时在 `fixedInput.imageReviewPrompts` 中接收已批准的逐视图提示词，用于核对画风。
 
 视觉模型注册的 `capabilities` 为 `["text", "image"]`。支持视觉的 HTTP 网关接收 `input.inputImages`，数组按候选图、已有参考图的顺序传递 `{uploadId 或 versionId, contentType, base64}`。数据仅用于模型请求，签名 URL 和图像字节不进入会话快照。
 

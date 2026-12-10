@@ -28,7 +28,7 @@ from scheduler.worker import Worker
 from studio import agent_workflows
 from studio.agent_workflows import advance_workflow
 from test_production import CUE, LINE, SCENE, VOICEOVER, Pipeline, fake_result
-from test_series_plan_refactor import APPROVED, IDEA, STORY, VISUAL, AgentRuntime
+from test_series_plan_refactor import APPROVED, DESIGN, IDEA, STORY, VISUAL, AgentRuntime
 
 
 MODEL = "doubao-seedance-2-5-260628"
@@ -70,6 +70,12 @@ class NativePipeline(Pipeline):
             *STORY["characters"], {"name": "Attendant", "profile": "Station staff"},
         )] if auditions else []
         self.agent.revision["draft"] = {**STORY, "characters": characters}
+        self.agent.art = {
+            **VISUAL, "assets": [SCENE],
+            "characterDesigns": [
+                {**DESIGN, "name": role["name"], "characterId": role["name"].lower()} for role in characters
+            ],
+        }
         settings.CHARACTER_VOICES = True
         settings.NATIVE_VIDEO_MODEL = MODEL
         settings.SEEDANCE_API_KEY = "seedance-fixture"
@@ -95,13 +101,7 @@ class NativePipeline(Pipeline):
 
     def request(self, method, url, **kwargs):
         if not url.startswith(TASKS_URL):
-            response = self.agent.request(method, url, **kwargs)
-            if method == "POST" and kwargs["json"]["stepVersion"] == "series-plan-art-v1":
-                run = response.json()
-                run["result"]["data"] = {**VISUAL, "assets": [SCENE]}
-                self.agent.runs[run["id"]] = run
-                return httpx.Response(200, json=run)
-            return response
+            return self.agent.request(method, url, **kwargs)
         assert kwargs["headers"]["Authorization"] == "Bearer seedance-fixture"
         assert not kwargs["trust_env"]
         if method == "POST":
@@ -326,7 +326,7 @@ def test_native_episode_completes_without_n8n_or_episode_delivery(settings, monk
     responses = {
         "episode-script-draft-v2": {"script": DIRECTOR, "nextEpisodeHandoff": ""},
         "episode-script-review-v3": APPROVED,
-        "episode-breakdown-v2": {"shots": [shot], "assets": []},
+        "episode-breakdown-v3": {"shots": [shot], "assets": []},
         "global-image-review-v1": review,
         "shot-image-review-v1": review,
     }

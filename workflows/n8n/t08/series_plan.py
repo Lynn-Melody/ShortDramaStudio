@@ -42,11 +42,30 @@ ART = record(visualGuide=TEXT, assets=items(record(
     assetKey=ASSET_KEY, kind={"enum": ["character", "scene", "prop"]}, title=TITLE, description=TEXT,
 )))
 ART["properties"]["assets"]["items"]["properties"]["reverseViewPrompt"] = TEXT
+CHARACTER_ID = {**ASSET_KEY, "pattern": r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"}
+CHARACTER_DESIGN = record(
+    characterId=CHARACTER_ID, name=TITLE, ageAppearance=TEXT, face=TEXT, hair=TEXT, build=TEXT,
+    wardrobe=TEXT, palette=TEXT, threeView=TEXT, expressions=items(TEXT, 1), poses=items(TEXT, 1),
+)
+VISUAL_ASSET_V2 = {
+    **ART["properties"]["assets"]["items"],
+    "properties": {**ART["properties"]["assets"]["items"]["properties"], "characterId": CHARACTER_ID},
+    "allOf": [
+        {"if": {"properties": {"kind": {"const": "character"}}}, "else": {"not": {"required": ["characterId"]}}},
+        {"if": {"properties": {"kind": {"const": "scene"}}}, "else": {"not": {"required": ["reverseViewPrompt"]}}},
+    ],
+}
+ART_V2_ASSET = {
+    **VISUAL_ASSET_V2,
+    "allOf": [*VISUAL_ASSET_V2["allOf"],
+              {"if": {"properties": {"kind": {"const": "character"}}}, "then": {"required": ["characterId"]}}],
+}
+ART_V2 = record(visualGuide=TEXT, characterDesigns=items(CHARACTER_DESIGN), assets=items(ART_V2_ASSET))
 
 ROLE_VERSIONS = {
     "screenwriter": {"series-plan-draft-v1": DRAFT, "series-plan-revision-v1": REVISION},
     "script_reviewer": {"series-plan-review-v1": REVIEW, "series-plan-review-v2": REVIEW_V2},
-    "art_director": {"series-plan-art-v1": ART},
+    "art_director": {"series-plan-art-v1": ART, "series-plan-art-v2": ART_V2},
 }
 AGENT_SLOTS = ("writer", "reviewer", "artDirector")
 

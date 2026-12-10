@@ -158,6 +158,7 @@ def project_detail(project):
         "idea": project.idea,
         "plan": None if plan is None else {
             "world": plan["world"], "visualGuide": plan["visualGuide"], "characters": plan.get("characters", []),
+            **({"characterDesigns": plan["characterDesigns"]} if "characterDesigns" in plan else {}),
         },
         "episodeCount": project.episodes.count(),
     }

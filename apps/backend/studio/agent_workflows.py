@@ -67,7 +67,7 @@ def advance_workflow(request, inputs, checkpoint):
     prefix, bindings, decide = workflow
     results = checkpoint.get("results", {})
     # Review policies travel with the checkpoint so retries keep the same contract.
-    fixed = {key: checkpoint[key] for key in ("artReview",) if key in checkpoint}
+    fixed = {key: checkpoint[key] for key in ("artReview", "artPlanVersion") if key in checkpoint}
     if request.name in ("series_story", "episode_script"):
         # Keep the contract of an execution that still has receipts from before the upgrade.
         if not checkpoint or checkpoint.get("publishedScriptReview"):
@@ -76,15 +76,20 @@ def advance_workflow(request, inputs, checkpoint):
     elif request.name == "series_visual_plan":
         if not checkpoint:
             fixed["artReview"] = ART_REVIEW_POLICY
-        step = visual_step(results, inputs, fixed.get("artReview"))
+            if version := inputs.get("artPlanVersion"):
+                fixed["artPlanVersion"] = version
+        step = visual_step(results, inputs, fixed.get("artReview"), version=fixed.get("artPlanVersion"))
     else:
-        step = decide(results)
+        step = decide(results, visual_designs="characterDesigns" in inputs)
     if not isinstance(step, AgentStep):
         return step
 
     scope = {"projectId": str(request.schedule_id), "taskId": str(request.task_id),
              "schemaVersion": request.definition_version}
     if "runId" not in checkpoint:
+        session_name = f"{request.execution_id}/{step.binding}"
+        if fixed.get("artPlanVersion"):
+            session_name = f"{request.schedule_id}/art-director/series-visual"
         prompt = step.prompt
         if request.name == "series_story" and inputs.get("characterVoices") and step.key in ("draft", "revise"):
             prompt += (" 给有台词的角色填写 voiceDescription，用至少二十个字符描述常态声线、口音、音高和说话节奏。"
@@ -99,7 +104,7 @@ def advance_workflow(request, inputs, checkpoint):
         data = {
             **scope, "executionId": str(request.execution_id), "deadlineAt": request.deadline_at.isoformat(),
             "stepKey": f"{prefix}.{step.key}", "stepVersion": step.version, "role": step.role,
-            "agentId": inputs[bindings][step.binding], "sessionName": f"{request.execution_id}/{step.binding}",
+            "agentId": inputs[bindings][step.binding], "sessionName": session_name,
             "prompt": prompt, "preserveTurns": list(step.preserve),
         }
         run = _request("POST", AGENT_RUNS_PATH, request, data=data)
