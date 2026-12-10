@@ -402,6 +402,10 @@ def _covered(text, other):
     return sum(block.size for block in blocks if block.size >= 3) / max(len(text), 1)
 
 
+def _normalized_quote(quote):
+    return re.sub(r"[\W_]+", "", "".join(_quote_fragments(quote)).casefold())
+
+
 def _view_text(item):
     return "\n".join([item["prompt"], *item["checks"]])
 
@@ -431,12 +435,16 @@ def scoped_recheck_issues(issues, draft, previous_draft, prior_issues):
     for issue in issues:
         quote = "".join(_quote_fragments(issue["quote"]))
         prior = [item for item in prior_issues if item.get("view") == issue["view"]]
-        prior_quotes = ["".join(_quote_fragments(item["quote"])) for item in prior]
-        still_cites_original = any(_covered(quote, original) >= RECHECK_MATCH for original in prior_quotes)
+        normalized = _normalized_quote(issue["quote"])
+        prior_quotes = [_normalized_quote(item["quote"]) for item in prior]
+        still_cites_original = any(
+            original and (original in normalized or _covered(normalized, original) >= RECHECK_MATCH)
+            for original in prior_quotes
+        )
         changed = issue["view"] not in previous or _touches_revision(
             issue["quote"], current[issue["view"]], previous[issue["view"]],
         )
-        if still_cites_original and not changed:
+        if still_cites_original:
             kept.append(issue)
         elif changed and any(_covered(quote, item.get("change", "")) >= RECHECK_MATCH for item in prior):
             dropped.append({**issue, "dropReason": "implements_previous_change"})

@@ -646,15 +646,25 @@ def test_recheck_objections_to_settled_text_do_not_block_the_image(settings, mon
 
 
 @pytest.mark.django_db(transaction=True)
-def test_recheck_blocks_unchanged_text_that_the_previous_change_told_the_writer_to_remove(
-    settings, monkeypatch, tmp_path,
+@pytest.mark.parametrize(("edit", "recheck_quote"), [
+    ("wingspan 12cm", "wingspan 12cm"),
+    ("Wingspan: 12 cm", "Wingspan: 12 cm"),
+    ("wingspan 12cm", "sharp nose, wingspan 12cm"),
+])
+def test_recheck_blocks_unresolved_text_that_the_previous_change_told_the_writer_to_remove(
+    edit, recheck_quote, settings, monkeypatch, tmp_path,
 ):
     runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
     runtime.schedule("prop", prompt_agents=runtime.prompt_agents)
     quote = "wingspan 12cm"
-    review = {"decision": "revise", "issues": [prompt_issue(quote, f"Remove '{quote}'.", view="prop")]}
-    for wording in ("Sharp nose", "Pointed nose", "A pointed nose"):
-        runtime.prompt_results.extend([draft(f"{wording}, {quote}.", view="prop"), review])
+    change = f"Remove '{quote}'."
+    review = {"decision": "revise", "issues": [prompt_issue(quote, change, view="prop")]}
+    recheck = {"decision": "revise", "issues": [prompt_issue(recheck_quote, change, view="prop")]}
+    runtime.prompt_results[:] = [
+        draft(f"A sharp nose, {quote}.", view="prop"), review,
+        draft(f"A sharp nose, {edit}.", view="prop"), recheck,
+        draft(f"A sharp nose, {edit}.", view="prop"), recheck,
+    ]
 
     task = runtime.drive(ExecutionState.FAILED, task_type="prop_asset")
 
