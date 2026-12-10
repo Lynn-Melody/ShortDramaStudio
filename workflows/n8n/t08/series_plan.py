@@ -78,7 +78,8 @@ def reviewed_draft(graph, entry, key, draft_instruction, review_context):
     revision = graph.agent(approved, name="编剧返工", role="screenwriter", version=f"{key}-revision-v1",
                            key=f"{key}.revise", agent="writer", branch=1,
                            preserve=f"[{first(draft)}.turnNo]",
-                           prompt=prompt(REVISION_PROMPT, draft=data(draft), review=data(review)), x=880, y=800)
+                           prompt=prompt(REVISION_PROMPT + "以本会话 draftTurn 指定轮次的完整回复为原稿。",
+                                         draftTurn=f"{first(draft)}.turnNo", review=data(review)), x=880, y=800)
     retained = graph.check("编剧保留原稿", f"{data(revision)}.action === 'retain'", (2420, 800))
     retain_allowed = graph.check("仅有可选建议", f"{data(review)}.decision === '建议修改'", (2640, 800))
     graph.chain(revision, retained, retain_allowed)

@@ -9,7 +9,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from . import registry
+from . import registry, screenwriter
 from .errors import AgentError, conflict
 from .configuration import current_config, current_skills
 from .models import Agent, ExecutionFence, Pool, RequestReceipt, Run, Session
@@ -109,7 +109,10 @@ def accept(data, caller, platform=None):
         role_schema = registry.role(data["role"], data["stepVersion"]) if data["role"] in registry.ROLES else None
         if role_schema is None:
             raise ValidationError({"role": ["No output contract is registered for this role and step version."]})
-        skills = current_skills(config.skill_ids, lock=True)
+        production_prompt = screenwriter.system_prompt(data["stepVersion"]) if data["role"] == "screenwriter" else None
+        system_prompt = config.prompt if production_prompt is None else production_prompt
+        skill_ids = config.skill_ids if production_prompt is None else []
+        skills = current_skills(skill_ids, lock=True) if skill_ids else {}
         prompt = redact(data["prompt"])
         if "sessionName" in data:
             if redact(data["sessionName"]) != data["sessionName"]:
@@ -126,7 +129,7 @@ def accept(data, caller, platform=None):
         )
         logged_skills = [
             {"id": key, "version": skills[key].version, "name": redact(skills[key].name),
-             "content": redact(skills[key].content)} for key in config.skill_ids
+             "content": redact(skills[key].content)} for key in skill_ids
         ]
         now = timezone.now()
         run = Run.objects.create(
@@ -135,7 +138,8 @@ def accept(data, caller, platform=None):
                 "scope": scope, "prompt": prompt, "inputRefs": data["inputRefs"],
                 "fixedInput": redact(permitted["fixedInput"]), "preserveTurns": data["preserveTurns"],
                 "role": data["role"], "stepVersion": data["stepVersion"], "schema": role_schema,
-                "configVersion": config.version, "systemPrompt": redact(config.prompt),
+                "configVersion": config.version, "systemPrompt": redact(system_prompt),
+                **({"productionPromptVersion": screenwriter.PROMPT_VERSION} if production_prompt is not None else {}),
                 "skills": logged_skills, "model": model, "tools": [],
             },
         )
