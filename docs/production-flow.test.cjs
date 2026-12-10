@@ -21,6 +21,15 @@ for (const file of ['docs/production-flow.md', 'docs/product-design.md']) {
   });
 }
 
+test('production rules document independent cuts and versioned continuation inputs', () => {
+  const flow = readFileSync(resolve(__dirname, 'production-flow.md'), 'utf8');
+  const section = flow.match(/^### 分镜视频的衔接\r?\n([\s\S]*?)^### /m)?.[1];
+  assert.ok(section);
+  assert.match(section, /普通切镜是默认方式[\s\S]*?自己采用的分镜图作首帧[\s\S]*?可并行生成/);
+  assert.match(section, /续拍需明确标记[\s\S]*?整个分镜任务等待上一镜完成[\s\S]*?视频版本选定[\s\S]*?FFmpeg[\s\S]*?作为后镜的首帧/);
+  assert.match(section, /记录源视频版本和选帧时间/);
+});
+
 test('collaboration guide delegates production rules to the dedicated document', () => {
   const text = readFileSync(resolve(__dirname, '..', 'AGENTS.md'), 'utf8');
   assert.ok(text.includes('docs/production-flow.md'));
@@ -137,7 +146,8 @@ test('PR CI selects documentation checks or the cached test jobs', () => {
   assert.match(quick, /image: postgres:18/);
   assert.match(quick, /git diff --check HEAD\^1 HEAD/);
   assert.match(quick, /docker\/bake-action@v6[\s\S]*?targets: api[\s\S]*?api\.cache-from=type=gha,scope=python/);
-  assert.match(quick, /docker run --rm --network host.*STUDIO_DB_HOST=127\.0\.0\.1 short-drama-studio-python:dev/);
+  assert.match(quick, /docker run --rm --network host[\s\S]*STUDIO_DB_HOST=127\.0\.0\.1 short-drama-studio-python:dev/);
+  assert.match(quick, /source=\$GITHUB_WORKSPACE\/workflows\/n8n\/t08,target=\/workspace\/workflows\/n8n\/t08,readonly/);
   assert.match(quick, /^ {12}pytest\s*$/m);
   assert.match(quick, /key: pnpm-.*hashFiles\('apps\/web\/pnpm-lock.yaml'\)/);
   assert.doesNotMatch(quick, /docker compose|test:e2e/);

@@ -30,6 +30,8 @@ urlpatterns = [
     path(f"{project}/tasks/<uuid:taskId>", views.TaskView.as_view(), name="task"),
     path(f"{project}/tasks/<uuid:taskId>/retry", views.RetryTask.as_view(), name="task-retry"),
     path(f"{project}/tasks/<uuid:taskId>/outputs", views.TaskOutputsView.as_view(), name="task-outputs"),
+    path(f"{project}/tasks/<uuid:taskId>/character-voice", views.CharacterVoiceChoiceView.as_view(),
+         name="character-voice-choice"),
     path(f"{project}/assets", views.AssetsView.as_view(), name="assets"),
     path(f"{project}/assets/<uuid:assetId>/versions", views.AssetVersionsView.as_view(), name="asset-versions"),
     path(f"{project}/asset-versions/<uuid:versionId>/preview", views.AssetPreviewView.as_view(), name="asset-preview"),

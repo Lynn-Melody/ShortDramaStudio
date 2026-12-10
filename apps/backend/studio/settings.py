@@ -1,7 +1,10 @@
 import json
 import os
+from uuid import UUID
 
 from django.core.exceptions import ImproperlyConfigured
+
+from contracts import DEFAULT_SHOT_DURATION_LIMIT_MS
 
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "local-studio-development-only")
 DEBUG = os.getenv("DJANGO_DEBUG", "1") == "1"
@@ -102,9 +105,15 @@ except ValueError as exc:
 if not isinstance(N8N_WEBHOOKS, dict):
     raise ImproperlyConfigured("STUDIO_N8N_WEBHOOKS must map workflow names to webhook URLs")
 SCHEDULER_WORKFLOW_DISPATCHER = "studio.n8n.dispatch_workflow" if N8N_WEBHOOKS else None
+SCHEDULER_MANAGED_WORKFLOW = "studio.agent_workflows.advance_workflow"
+SCHEDULER_MANAGED_PREPARE_OUTPUTS = "media.workflow_outputs.prepare_workflow_outputs"
 
 SCHEDULER_TASK_CLASSES = (
     "production.tasks.ShortDrama",
+    "production.series_plan_tasks.ShortDramaV2",
+    "production.series_plan_tasks.SeriesPlanV2",
+    "production.series_plan_tasks.SeriesStory",
+    "production.series_plan_tasks.SeriesVisualPlan",
     "production.tasks.GlobalAssets",
     "production.tasks.AllEpisodes",
     "production.tasks.MakeEpisode",
@@ -116,6 +125,7 @@ SCHEDULER_TASK_CLASSES = (
     "production.leaves.EpisodeScript",
     "production.leaves.EpisodeBreakdown",
     "production.leaves.CharacterAsset",
+    "production.leaves.CharacterVoice",
     "production.leaves.SceneAsset",
     "production.leaves.PropAsset",
     "production.leaves.ShotImage",
@@ -123,8 +133,54 @@ SCHEDULER_TASK_CLASSES = (
     "production.leaves.ShotVideo",
     "production.leaves.ShotSound",
     "production.leaves.EpisodeEdit",
+    "production.leaves.EpisodeEditPlaceholder",
 )
 
 AGENT_SERVICE_URL = os.getenv("STUDIO_AGENT_SERVICE_URL", "")
 AGENT_MANAGEMENT_TOKEN = os.getenv("STUDIO_AGENT_MANAGEMENT_TOKEN", "")
 AGENT_PLATFORM_TOKEN = os.getenv("STUDIO_AGENT_PLATFORM_TOKEN", "")
+AGENT_RUN_TOKEN = os.getenv("STUDIO_AGENT_RUN_TOKEN", "")
+
+
+def _agent_bindings(setting, roles):
+    try:
+        bindings = json.loads(os.getenv(setting) or "{}")
+        if not isinstance(bindings, dict) or (bindings and set(bindings) != set(roles)):
+            raise ValueError
+        return {name: str(UUID(agent)) for name, agent in bindings.items()}
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ImproperlyConfigured(f"{setting} must provide Agent UUIDs for {', '.join(roles)}") from exc
+
+
+SERIES_PLAN_AGENTS = _agent_bindings("STUDIO_SERIES_PLAN_AGENTS", ("writer", "reviewer", "artDirector"))
+EPISODE_SCRIPT_AGENTS = _agent_bindings("STUDIO_EPISODE_SCRIPT_AGENTS", ("writer", "reviewer"))
+EPISODE_BREAKDOWN_AGENTS = _agent_bindings("STUDIO_EPISODE_BREAKDOWN_AGENTS", ("director",))
+SHOT_IMAGE_AGENTS = _agent_bindings("STUDIO_SHOT_IMAGE_AGENTS", ("director",))
+ASSET_PROMPT_AGENTS = _agent_bindings("STUDIO_ASSET_PROMPT_AGENTS", ("writer", "reviewer"))
+if ASSET_PROMPT_AGENTS and ASSET_PROMPT_AGENTS["writer"] == ASSET_PROMPT_AGENTS["reviewer"]:
+    raise ImproperlyConfigured("STUDIO_ASSET_PROMPT_AGENTS requires two different Agent UUIDs")
+
+try:
+    EPISODE_MAX_SHOT_DURATION_MS = int(os.getenv("STUDIO_EPISODE_MAX_SHOT_DURATION_MS") or DEFAULT_SHOT_DURATION_LIMIT_MS)
+    if not 1 <= EPISODE_MAX_SHOT_DURATION_MS <= DEFAULT_SHOT_DURATION_LIMIT_MS:
+        raise ValueError
+except ValueError as exc:
+    raise ImproperlyConfigured(
+        f"STUDIO_EPISODE_MAX_SHOT_DURATION_MS must be an integer from 1 to {DEFAULT_SHOT_DURATION_LIMIT_MS}",
+    ) from exc
+
+try:
+    GLOBAL_IMAGE_REVIEWER = str(UUID(reviewer)) if (reviewer := os.getenv("STUDIO_GLOBAL_IMAGE_REVIEWER")) else ""
+except ValueError as exc:
+    raise ImproperlyConfigured("STUDIO_GLOBAL_IMAGE_REVIEWER must be an Agent UUID") from exc
+IMAGE_MEDIA_URL = os.getenv("STUDIO_IMAGE_MEDIA_URL", "")
+IMAGE_MEDIA_TOKEN = os.getenv("STUDIO_IMAGE_MEDIA_TOKEN", "")
+CHARACTER_VOICES = os.getenv("STUDIO_CHARACTER_VOICES") == "1"
+MINIMAX_API_KEY = os.getenv("STUDIO_MINIMAX_API_KEY", "")
+NATIVE_VIDEO_MODEL = os.getenv("STUDIO_NATIVE_VIDEO_MODEL", "").strip()
+SEEDANCE_API_KEY = os.getenv("STUDIO_SEEDANCE_API_KEY", "")
+SEEDREAM_IMAGES = os.getenv("STUDIO_SEEDREAM_IMAGES") == "1"
+SEEDREAM_API_KEY = os.getenv("STUDIO_SEEDREAM_API_KEY", "").strip() or SEEDANCE_API_KEY
+SEEDANCE_RESULT_HOSTS = tuple(
+    host.strip().lower() for host in os.getenv("STUDIO_SEEDANCE_RESULT_HOSTS", "volces.com").split(",") if host.strip()
+)

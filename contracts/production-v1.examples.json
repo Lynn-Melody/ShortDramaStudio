@@ -1,5 +1,29 @@
 {
   "schemaVersion": "1",
+  "continuationVideo": {
+    "input": {
+      "episodeNumber": 1,
+      "shotNumber": 2,
+      "sceneId": "station",
+      "description": "Mei continues stepping onto the train.",
+      "firstFrame": null,
+      "lastFrame": null,
+      "lipSync": [],
+      "targetDurationMs": 1600,
+      "continuation": {
+        "source": {"assetKey": "production:e1:s1:video", "kind": "video", "versionId": "00000000-0000-4000-8000-000000000021"},
+        "durationMs": 2400,
+        "outMs": 2000
+      }
+    },
+    "result": {
+      "data": {"selectedSlot": "main", "durationMs": 1600, "handoff": {"frameMs": 1960, "outMs": 2000}},
+      "outputs": [
+        {"slot": "main", "assetKey": "production:e1:s2:video", "kind": "video", "title": "Shot 2 video", "uploadId": "00000000-0000-4000-8000-000000000024"},
+        {"slot": "handoff", "assetKey": "production:e1:s2:handoff", "kind": "image", "title": "Shot 2 handoff", "uploadId": "00000000-0000-4000-8000-000000000025"}
+      ]
+    }
+  },
   "tasks": {
     "series_plan": {
       "workflow": "series_plan",
@@ -87,7 +111,8 @@
       },
       "result": {
         "data": {
-          "script": "INT. STATION - NIGHT\\nMei: Wait for me!"
+          "script": "INT. STATION - NIGHT\\nMei: Wait for me!",
+          "nextEpisodeHandoff": "Mei calls after the last train. Why it has returned is still unknown."
         },
         "outputs": []
       }
@@ -98,6 +123,7 @@
         "episodeNumber": 1,
         "script": "Mei: Wait for me!",
         "visualGuide": "Cool fluorescent light and fixed camera.",
+        "maxShotDurationMs": 8000,
         "assets": [
           {
             "assetKey": "station",
@@ -118,8 +144,9 @@
           "shots": [
             {
               "sceneId": "station",
-              "description": "Mei reaches the platform as the doors close.",
+              "description": "Mei is at the foot of the platform stairs. She runs up as the doors slide shut and stops at the edge.",
               "estimatedDurationMs": 1200,
+              "transition": "cut",
               "assetKeys": [
                 "mei",
                 "pass"
@@ -481,6 +508,87 @@
           }
         ]
       }
+    }
+  },
+  "nativeShotVideo": {
+    "workflow": "native_shot_video",
+    "input": {
+      "episodeNumber": 1,
+      "shotNumber": 1,
+      "sceneId": "station",
+      "description": "Mei reaches the platform as the doors close.",
+      "firstFrame": {
+        "assetKey": "production:e1:s1:image",
+        "kind": "image",
+        "versionId": "00000000-0000-4000-8000-000000000008"
+      },
+      "lastFrame": {
+        "assetKey": "production:e1:s2:image",
+        "kind": "image",
+        "versionId": "00000000-0000-4000-8000-000000000009"
+      },
+      "targetDurationMs": 4000,
+      "nativeVideoModel": "doubao-seedance-2-5-260628",
+      "visualGuide": "Cool fluorescent light",
+      "dialogue": [
+        {
+          "lineId": "line-1",
+          "speaker": "Mei",
+          "text": "Wait for me!",
+          "delivery": "lip_sync"
+        }
+      ],
+      "sound": [
+        {
+          "cueId": "cue-1",
+          "description": "Train door closes"
+        }
+      ],
+      "voices": [
+        {
+          "speaker": "Mei",
+          "asset": {
+            "assetKey": "production:voice:51a82f2e-fcb1-50b9-a72e-c0fdae1d7889",
+            "kind": "audio",
+            "versionId": "00000000-0000-4000-8000-000000000020"
+          }
+        }
+      ]
+    },
+    "result": {
+      "data": {
+        "selectedSlot": "main",
+        "durationMs": 4000
+      },
+      "outputs": [
+        {
+          "slot": "main",
+          "assetKey": "production:e1:s1:video",
+          "kind": "video",
+          "title": "e1.s1.video",
+          "uploadId": "00000000-0000-4000-8000-000000000013"
+        }
+      ]
+    },
+    "episodeEditInput": {
+      "episodeNumber": 1,
+      "title": "Last Train",
+      "shots": [
+        {
+          "shotNumber": 1,
+          "video": {
+            "assetKey": "production:e1:s1:video",
+            "kind": "video",
+            "versionId": "00000000-0000-4000-8000-000000000014"
+          },
+          "durationMs": 4000,
+          "dialogue": [],
+          "sound": [],
+          "nativeAudio": {
+            "hasDialogue": true
+          }
+        }
+      ]
     }
   }
 }

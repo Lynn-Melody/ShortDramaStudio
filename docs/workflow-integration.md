@@ -14,12 +14,13 @@ n8n 的首个业务动作是调用平台 `accept`。取得接收状态后，通�
 
 以 `/internal/v1/executions/{executionId}` 为公共路径。POST 和 PUT 在 JSON 体提供 `projectId`、`taskId`、`executionId`、`schemaVersion`。GET 将项目、任务及版本放在查询参数中，执行 ID 取路径。版本为字符串 `"1"`。身份格式或版本无效返回 400，路径执行与项目或任务无法匹配时返回 404。
 
-API 环境设置 `STUDIO_WORKFLOW_SERVICE_TOKEN`，n8n 的出站 HTTP 节点使用 `Authorization: Bearer <token>`。独立核查身份使用 `STUDIO_WORKFLOW_VERIFIER_TOKEN`。在部署环境为两者及 Webhook 使用不同的机密，凭据通过运行环境或 n8n Credentials 注入。缺少凭据时对应入口拒绝请求。Compose 将 API 和 Worker 各自所需的配置从 `.env` 注入。
+API 环境设置 `STUDIO_WORKFLOW_SERVICE_TOKEN`，n8n 的出站 HTTP 节点使用 `Authorization: Bearer <token>`。独立核查身份使用 `STUDIO_WORKFLOW_VERIFIER_TOKEN`。在部署环境为两者及 Webhook 使用不同的机密，凭据通过运行环境或 n8n Credentials 注入。缺少凭据时对应入口拒绝请求。Compose 中 Worker 的 n8n 配置通过[旧工作流兼容配置](../workflows/n8n/README.md)从 `.env` 注入。
 
 | 方法与路径 | 调用方式 |
 | --- | --- |
 | POST `/accept` | 原子领取并返回一次固定输入。其他状态为 `already_accepted`、`already_processed`、`expired`、`not_ready` |
 | GET `/status` | 每次发起付费或耗时步骤前检查 `active`。仅当前、已接收且在截止时间内的执行返回 `true` |
+| POST `/continuation-source` | 续拍视频工具读取固定源素材。以工作流身份提交执行身份，平台只为当前已接收的续拍执行签发上一镜采用视频版本的限时 GET 地址 |
 | POST `/uploads` | 为当前执行的输出槽位申请私有对象上传授权，返回 `uploadId`、签名 PUT 地址和所需请求头 |
 | POST `/result` | `outcome: completed` 携带 `data` 和 `outputs`，`outcome: failed` 携带 `errorCode` 与 `message`。返回 `applied`、`already_processed`、`expired` 或 `not_accepted` |
 | PUT `/provider-jobs/{stepKey}` | 取得供应商作业 ID 后立即登记。同一步骤重传相同供应商和 ID 返回 204，冲突返回 409。支持当前超时执行补报 |

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-const workflow = JSON.parse(readFileSync(new URL('../t08-series-plan.json', import.meta.url)));
+const seriesWorkflow = JSON.parse(readFileSync(new URL('../t08-series-plan.json', import.meta.url)));
+const episodeWorkflow = JSON.parse(readFileSync(new URL('../t08-episode-script.json', import.meta.url)));
 const fixture = JSON.parse(readFileSync(new URL('../../../contracts/production-v1.examples.json', import.meta.url)));
 const { visualGuide, assets, ...draft } = fixture.tasks.series_plan.result.data;
 const revised = { ...draft, title: 'Revised Night Service' };
@@ -26,7 +27,6 @@ const approve = { decision: 'PASS', suggestions: [], requiredChanges: [] };
 const optional = { ...approve, suggestions: [{ ...issue, severity: 'minor' }] };
 const required = { decision: 'REVISE', suggestions: [], requiredChanges: [{ ...issue, severity: 'major' }] };
 const rejected = { decision: 'REJECT', suggestions: [], requiredChanges: [{ ...issue, severity: 'critical' }] };
-const nodes = new Map(workflow.nodes.map(node => [node.name, node]));
 const defaultResponses = {
   draft,
   review: approve,
@@ -35,12 +35,16 @@ const defaultResponses = {
   art: { visualGuide, assets },
 };
 
-function execute(responses, { acceptance = 'accepted', expireDuringPoll = false, terminalError = false } = {}) {
+function execute(responses, {
+  workflow = seriesWorkflow, taskType = 'series_plan',
+  acceptance = 'accepted', expireDuringPoll = false, terminalError = false,
+} = {}) {
+  const nodes = new Map(workflow.nodes.map(node => [node.name, node]));
   const sent = [];
   const data = new Map();
   const pending = [{
     name: 'Dispatch',
-    json: { body: { ...identity, deadlineAt: '2030-01-01T12:00:00.123456Z', taskType: 'series_plan' } },
+    json: { body: { ...identity, deadlineAt: '2030-01-01T12:00:00.123456Z', taskType } },
   }];
   let now = Date.parse('2030-01-01T11:55:00Z');
   const Clock = { now: () => now, parse: Date.parse };
@@ -69,7 +73,7 @@ function execute(responses, { acceptance = 'accepted', expireDuringPoll = false,
       const expression = node.parameters.conditions.conditions[0].leftValue.slice(3, -2);
       branch = new Function('$', '$json', 'return (' + expression + ')')($, json) ? 0 : 1;
     } else if (name === 'Accept') {
-      output = acceptance === 'accepted' ? { status: acceptance, input: fixture.tasks.series_plan.input } : { status: acceptance };
+      output = acceptance === 'accepted' ? { status: acceptance, input: fixture.tasks[taskType].input } : { status: acceptance };
     } else if (name === 'Acknowledge') {
       acknowledged = json.status;
     } else if (name.endsWith('platform status')) {
@@ -154,4 +158,31 @@ test('a duplicate dispatch never submits Agent work', () => {
   assert.equal(acknowledged, 'already_accepted');
   assert.deepEqual(sent, []);
   assert.equal(result, undefined);
+});
+
+test('episode script review checks each handoff against its draft and adopts the revised pair', () => {
+  const original = { script: 'Mei leaves the pass at the station.', nextEpisodeHandoff: 'The attendant holds the pass.' };
+  const draft = { script: 'Mei keeps the pass and boards the train.', nextEpisodeHandoff: 'Mei holds the pass.' };
+  const revision = { action: 'revise', rationale: 'Mei keeps the pass for the next episode.', draft };
+  const { sent, result } = execute(
+    { draft: original, review: required, revise: revision, recheck: approve },
+    { workflow: episodeWorkflow, taskType: 'episode_script' },
+  );
+  assert.deepEqual(sent.map(item => item.stepVersion), [
+    'episode-script-draft-v2', 'episode-script-review-v3', 'episode-script-revision-v2', 'episode-script-review-v3',
+  ]);
+  assert.ok(sent.every(item => item.prompt.includes('previousEpisodeHandoff')));
+  assert.deepEqual(JSON.parse(sent[2].prompt.split('\n')[1]), { draftTurn: 1, review: required });
+  assert.deepEqual(JSON.parse(sent[1].prompt.split('\n')[1]).draft, original);
+  assert.deepEqual(JSON.parse(sent[3].prompt.split('\n')[1]).revision, revision);
+  assert.deepEqual(result, { ...identity, outcome: 'completed', data: draft, outputs: [] });
+});
+
+test('keeping the original episode script also keeps its handoff', () => {
+  const draft = { script: 'Mei hands over the pass.', nextEpisodeHandoff: 'The attendant holds the pass.' };
+  const { result } = execute(
+    { draft, review: optional, revise: { action: 'retain', rationale: 'Preserve the reveal.' } },
+    { workflow: episodeWorkflow, taskType: 'episode_script' },
+  );
+  assert.deepEqual(result, { ...identity, outcome: 'completed', data: draft, outputs: [] });
 });

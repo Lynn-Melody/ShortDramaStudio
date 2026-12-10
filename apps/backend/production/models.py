@@ -41,3 +41,8 @@ class Shot(models.Model):
             models.UniqueConstraint(fields=("episode", "number"), name="production_unique_shot_number"),
             models.CheckConstraint(condition=Q(number__gt=0), name="production_positive_shot_number"),
         ]
+
+
+class CharacterVoiceDecision(models.Model):
+    execution = models.OneToOneField("scheduler.Execution", on_delete=models.CASCADE, primary_key=True)
+    version = models.ForeignKey("media.AssetVersion", on_delete=models.CASCADE, null=True)

@@ -110,6 +110,12 @@ def accept(data, caller, platform=None):
         role_schema = registry.role(data["role"], data["stepVersion"]) if data["role"] in registry.ROLES else None
         if role_schema is None:
             raise ValidationError({"role": ["No output contract is registered for this role and step version."]})
+        fixed_input = permitted["fixedInput"]
+        if data["role"] == "image_reviewer":
+            if "image" not in model["capabilities"] or not fixed_input.get("candidateUploadId"):
+                raise ValidationError({"role": ["Image review requires a visual model and an authorized candidate upload."]})
+            if views := fixed_input.get("imageReviewViews"):
+                role_schema = registry.restrict_image_review_views(role_schema, views)
         prompt_definition = PRODUCTION_PROMPTS.get(data["role"])
         production_prompt = prompt_definition.system_prompt(data["stepVersion"]) if prompt_definition else None
         system_prompt = config.prompt if production_prompt is None else production_prompt
@@ -138,7 +144,7 @@ def accept(data, caller, platform=None):
             receipt=receipt, session=session, pool=pool, turn_no=session.next_turn, deadline=permitted["deadlineAt"],
             snapshot={
                 "scope": scope, "prompt": prompt, "inputRefs": data["inputRefs"],
-                "fixedInput": redact(permitted["fixedInput"]), "preserveTurns": data["preserveTurns"],
+                "fixedInput": redact(fixed_input), "preserveTurns": data["preserveTurns"],
                 "role": data["role"], "stepVersion": data["stepVersion"], "schema": role_schema,
                 "configVersion": config.version, "systemPrompt": redact(system_prompt),
                 **({"productionPromptVersion": prompt_definition.PROMPT_VERSION} if production_prompt is not None else {}),

@@ -175,7 +175,7 @@
     },
     {
       "parameters": {
-        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"director\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for director.\");\n}\nconst prompt = \"将平台固定的分集剧本按顺序拆成 shots。沿用已有素材的 assetKey，只在 assets 声明本集新增素材。sceneId 必须指向场景素材。填写 estimatedDurationMs、assetKeys、dialogue 和 sound。同镜的 lineId 与 cueId 在各自列表中唯一。\" + '\\n' + JSON.stringify({  });\nconst sessionName = executionId + \"/director\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-breakdown.plan\", role: \"director\", stepVersion: \"episode-breakdown-v1\", preserveTurns: [], inputRefs: [] } }];"
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"director\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for director.\");\n}\nconst prompt = \"将平台固定的分集剧本按顺序拆成 shots。沿用已有素材的 assetKey，只在 assets 声明本集新增素材。sceneId 必须指向场景素材。人物出现需要单独保留的新造型时，为该造型分配新 assetKey。若新增场景的剧情必用区域在全貌中被遮挡，可用 reverseViewPrompt 写明需要补拍的方向与区域。填写 estimatedDurationMs、assetKeys、dialogue 和 sound。同镜的 lineId 与 cueId 在各自列表中唯一。第一镜和普通切镜填 transition=cut。仅当同一条连续镜头拆段、需要从上一段实际画面接拍时填 continue。同场景也默认 cut。sourceOutMs 只能由明确的剪辑出点指定；常规续拍省略它。\" + '\\n' + JSON.stringify({  });\nconst sessionName = executionId + \"/director\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-breakdown.plan\", role: \"director\", stepVersion: \"episode-breakdown-v2\", preserveTurns: [], inputRefs: [] } }];"
       },
       "id": "0bff4926-c300-5816-a6b9-bf2f2978480a",
       "name": "导演分镜 · prepare",
@@ -345,7 +345,7 @@
           "conditions": [
             {
               "id": "f8e3d11e-25be-5d6b-bab4-fc417364a95b",
-              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"episode-breakdown-v1\" }}",
+              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"episode-breakdown-v2\" }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -395,7 +395,7 @@
     },
     {
       "parameters": {
-        "jsCode": "\nconst input = $(\"Accept\").first().json.input;\nconst breakdown = $(\"\\u5bfc\\u6f14\\u5206\\u955c \\u00b7 output\").first().json.result.data;\nconst assets = new Map(input.assets.map(asset => [asset.assetKey, asset.kind]));\nlet valid = true;\nfor (const asset of breakdown.assets) {\n  if (assets.has(asset.assetKey)) valid = false;\n  assets.set(asset.assetKey, asset.kind);\n}\nfor (const shot of breakdown.shots) {\n  if (assets.get(shot.sceneId) !== 'scene' || shot.assetKeys.some(key => !assets.has(key))) valid = false;\n  if (new Set(shot.dialogue.map(line => line.lineId)).size !== shot.dialogue.length) valid = false;\n  if (new Set(shot.sound.map(cue => cue.cueId)).size !== shot.sound.length) valid = false;\n}\nreturn [{ json: { valid, breakdown } }];\n"
+        "jsCode": "\nconst input = $(\"Accept\").first().json.input;\nconst breakdown = $(\"\\u5bfc\\u6f14\\u5206\\u955c \\u00b7 output\").first().json.result.data;\nconst assets = new Map(input.assets.map(asset => [asset.assetKey, asset.kind]));\nlet valid = breakdown.shots[0].transition === 'cut';\nfor (const asset of breakdown.assets) {\n  if (assets.has(asset.assetKey)) valid = false;\n  assets.set(asset.assetKey, asset.kind);\n}\nfor (const shot of breakdown.shots) {\n  if (assets.get(shot.sceneId) !== 'scene' || shot.assetKeys.some(key => !assets.has(key))) valid = false;\n  if (new Set(shot.dialogue.map(line => line.lineId)).size !== shot.dialogue.length) valid = false;\n  if (new Set(shot.sound.map(cue => cue.cueId)).size !== shot.sound.length) valid = false;\n}\nreturn [{ json: { valid, breakdown } }];\n"
       },
       "id": "e52b5b8b-e442-581f-aa01-5b2dd2442c3b",
       "name": "核对分镜的素材引用",

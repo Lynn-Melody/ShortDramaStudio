@@ -365,6 +365,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{projectId}/tasks/{taskId}/character-voice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Adopt a character voice audition or reject the current batch */
+        post: operations["character_voice_choose"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{projectId}/tasks/{taskId}/outputs": {
         parameters: {
             query?: never;
@@ -640,14 +657,24 @@ export interface components {
             name: string;
             profile: string;
         };
+        CharacterVoiceChoice: {
+            /** Format: uuid */
+            executionId: string;
+            /**
+             * Format: uuid
+             * @description Choose an audition, or null to reject this batch.
+             */
+            versionId: string | null;
+        };
         /**
          * @description * `project_conflict` - project_conflict
          *     * `project_completed` - project_completed
          *     * `retry_unavailable` - retry_unavailable
          *     * `provider_check_pending` - provider_check_pending
+         *     * `character_voice_choice_conflict` - character_voice_choice_conflict
          * @enum {string}
          */
-        CodeEnum: "project_conflict" | "project_completed" | "retry_unavailable" | "provider_check_pending";
+        CodeEnum: "project_conflict" | "project_completed" | "retry_unavailable" | "provider_check_pending" | "character_voice_choice_conflict";
         Delivery: {
             /** Format: uuid */
             id: string;
@@ -735,6 +762,7 @@ export interface components {
              *     * `project_completed` - project_completed
              *     * `retry_unavailable` - retry_unavailable
              *     * `provider_check_pending` - provider_check_pending
+             *     * `character_voice_choice_conflict` - character_voice_choice_conflict
              */
             code?: components["schemas"]["CodeEnum"];
         };
@@ -2415,6 +2443,66 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    character_voice_choose: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description csrfToken from GET /api/v1/session. */
+                "X-CSRFToken": string;
+            };
+            path: {
+                projectId: string;
+                taskId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CharacterVoiceChoice"];
+            };
+        };
+        responses: {
+            /** @description No response body */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldErrors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

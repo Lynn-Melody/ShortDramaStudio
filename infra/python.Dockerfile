@@ -1,5 +1,8 @@
 FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
 FROM python:3.14-slim-trixie AS development
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=uv /uv /bin/uv
 WORKDIR /workspace
 ENV PATH="/workspace/.venv/bin:$PATH" \
@@ -15,6 +18,3 @@ COPY contracts contracts
 COPY infra/init-bucket.py infra/init-bucket.py
 
 FROM development AS render
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
-    && rm -rf /var/lib/apt/lists/*

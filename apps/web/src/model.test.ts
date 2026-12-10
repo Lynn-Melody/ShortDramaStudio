@@ -78,6 +78,9 @@ test('blocked reasons explain provider checks and failures', () => {
   expect(blockedMessage(null)).toBeNull()
   expect(blockedMessage('provider_jobs_unverified')).toContain('待核查供应商任务')
   expect(blockedMessage('script_rejected')).toContain('script_rejected')
+  expect(blockedMessage('image_review_needs_confirmation')).toBe('候选图未获采用，已停止自动返工。')
+  expect(blockedMessage('image_review_needs_confirmation', 'The reviewer did not identify a view to revise.'))
+    .toBe('审核意见没有指向可返工的视图，候选图尚未采用。')
 })
 
 test('library scope and preview kinds', () => {

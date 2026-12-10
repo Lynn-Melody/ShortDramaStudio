@@ -1,10 +1,12 @@
 import json
+from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
 
+import httpx
 import pytest
 from django.db import connection, connections
 from django.utils import timezone
@@ -91,6 +93,89 @@ def post_run(client, body):
 
 def scope(body):
     return {key: body[key] for key in ("schemaVersion", "projectId", "taskId")}
+
+
+def test_image_reviewer_reads_the_authorized_upload_and_passes_actual_bytes(harness, settings, monkeypatch):
+    platform, manage, runner = harness
+    settings.AGENT_ROLE_REGISTRY["image_reviewer"] = {"1": SCHEMA}
+    agent = create_agent(manage)
+    body = request(agent, platform, role="image_reviewer")
+    assert runner.post(RUNS, body, format="json").status_code == 400
+
+    settings.AGENT_MODEL_REGISTRY["fixed"]["capabilities"] = ["text", "image"]
+    candidate = str(uuid4())
+    monkeypatch.setattr(PlatformClient, "context", lambda self, *args, **kwargs: {
+        **platform.context(*args, **kwargs), "fixedInput": {"candidateUploadId": candidate},
+    })
+    raw = b"image-file-payload"
+    read_url = "http://object-storage:9000/private/test.png"
+
+    def platform_request(self, method, execution_id, resource, payload, **options):
+        assert (method, str(execution_id), resource) == ("POST", body["executionId"], "agent-input-reads")
+        assert payload == {**scope(body), "executionId": body["executionId"], "uploadId": candidate}
+        return httpx.Response(200, json={"uploadId": candidate, "method": "GET", "url": read_url,
+                                        "contentType": "image/png", "sizeBytes": len(raw),
+                                        "expiresAt": platform.deadline.isoformat()})
+
+    monkeypatch.setattr(PlatformClient, "_request", platform_request)
+
+    def exchange(method, url, *, deadline, max_bytes):
+        assert method == "GET" and url == read_url and max_bytes == len(raw)
+        return httpx.Response(200, content=raw)
+
+    monkeypatch.setattr("agent_service.platform.exchange", exchange)
+
+    class Inspector(FixedAdapter):
+        def submit(self, key, phase, payload, deadline):
+            [image] = payload["inputImages"]
+            assert image["uploadId"] == candidate and image["contentType"] == "image/png"
+            assert b64decode(image["base64"]) == raw
+            return super().submit(key, phase, payload, deadline)
+
+    run = post_run(runner, body)
+    assert Worker(adapters=Inspector).tick()
+    saved = Run.objects.get(pk=run["id"])
+    assert saved.status == "succeeded"
+    assert "base64" not in str(saved.snapshot) and read_url not in str(saved.snapshot)
+
+
+@pytest.mark.parametrize(("views", "returned_view", "status"), [
+    (["overview", "all"], "overview", "succeeded"),
+    (["overview", "all"], "all", "succeeded"),
+    (["overview", "all"], "front", "failed"),
+    (None, "front", "succeeded"),
+])
+def test_image_review_views_are_validated_against_the_current_candidate(
+    views, returned_view, status, harness, settings, monkeypatch,
+):
+    platform, manage, runner = harness
+    model = settings.AGENT_MODEL_REGISTRY["fixed"]
+    model["capabilities"] = ["text", "image"]
+    model["response"] = {"decision": "revise", "issues": [{"view": returned_view}]}
+    schema = {"type": "object", "required": ["decision", "issues"], "properties": {
+        "decision": {"const": "revise"},
+        "issues": {"type": "array", "items": {"properties": {
+            "view": {"enum": ["front", "overview", "all"]},
+        }}},
+    }}
+    settings.AGENT_ROLE_REGISTRY["image_reviewer"] = {"1": schema}
+    fixed = {"candidateUploadId": str(uuid4())}
+    if views:
+        fixed["imageReviewViews"] = views
+    monkeypatch.setattr(PlatformClient, "context", lambda self, *args, **kwargs: {
+        **platform.context(*args, **kwargs), "fixedInput": fixed,
+    })
+    monkeypatch.setattr(PlatformClient, "review_images", lambda self, run: [])
+    run = post_run(runner, request(create_agent(manage), platform, role="image_reviewer"))
+    assert Worker().tick()
+    saved = Run.objects.get(pk=run["id"])
+    assert saved.status == status
+    assert "allOf" not in schema
+    if status == "failed":
+        assert saved.error["code"] == "invalid_model_output"
+        assert saved.result is None
+    else:
+        assert saved.result["data"] == model["response"]
 
 
 def test_management_snapshots_history_and_stopped_replay(harness):

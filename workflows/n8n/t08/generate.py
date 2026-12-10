@@ -44,10 +44,15 @@ def fixed_models(case):
     breakdown["shots"].append({
         **breakdown["shots"][0], "description": "Mei looks down at the ticket.", "dialogue": [], "sound": [],
     })
+    for shot in breakdown["shots"]:
+        shot["transition"] = "cut"
+    if case == "full":
+        breakdown["shots"][1]["transition"] = "continue"
     brief = {"instructions": "Use the fixed local media fixture for this step."}
+    episode_script = tasks["episode_script"]["result"]["data"]
     answers = {
         "writer": draft, "reviewer": approved, "artDirector": art, "episodeWriter": {
-            "script": tasks["episode_script"]["result"]["data"]["script"].replace("\\n", "\n"),
+            **episode_script, "script": episode_script["script"].replace("\\n", "\n"),
         },
         "director": breakdown,
         **dict.fromkeys(("imageProducer", "storyboardDirector", "soundDirector", "videoProducer", "editor"), brief),
@@ -55,7 +60,16 @@ def fixed_models(case):
     return {f"t08-{key}": {
         "name": f"T08 {key}", "adapter": "fixed", "provider": "fixed",
         "pool": "t08", "response": answer,
-    } for key, answer in answers.items()}
+    } for key, answer in answers.items()} | {
+        "t08-imageReviewer": {
+            "name": "T08 imageReviewer", "adapter": "fixed", "provider": "fixed", "pool": "t08",
+            "capabilities": ["text", "image"], "response": {"decision": "pass", "issues": []},
+        },
+        "t08-shotImageDirector": {
+            "name": "T08 shotImageDirector", "adapter": "fixed", "provider": "fixed", "pool": "t08",
+            "response": {"prompt": "Adopted first frame for the local fixture.", "references": []},
+        },
+    }
 
 
 def main():

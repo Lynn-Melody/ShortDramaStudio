@@ -214,6 +214,64 @@ paths:
               schema:
                 $ref: '#/components/schemas/WorkflowError'
           description: ''
+  /internal/v1/executions/{executionId}/continuation-source:
+    post:
+      operationId: executions_continuation_source_create
+      parameters:
+      - in: path
+        name: executionId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - executions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecutionIdentity'
+        required: true
+      security:
+      - workflowService: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContinuationReadGrant'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowError'
+          description: ''
   /internal/v1/executions/{executionId}/provider-check:
     get:
       operationId: executions_provider_check_retrieve
@@ -605,6 +663,9 @@ components:
         versionId:
           type: string
           format: uuid
+        uploadId:
+          type: string
+          format: uuid
         method:
           $ref: '#/components/schemas/AgentInputReadGrantMethodEnum'
         url:
@@ -623,7 +684,6 @@ components:
       - method
       - sizeBytes
       - url
-      - versionId
     AgentInputReadGrantMethodEnum:
       enum:
       - GET
@@ -646,12 +706,14 @@ components:
         versionId:
           type: string
           format: uuid
+        uploadId:
+          type: string
+          format: uuid
       required:
       - executionId
       - projectId
       - schemaVersion
       - taskId
-      - versionId
     AgentInputRef:
       type: object
       properties:
@@ -667,6 +729,29 @@ components:
       required:
       - assetKey
       - kind
+      - versionId
+    ContinuationReadGrant:
+      type: object
+      properties:
+        versionId:
+          type: string
+          format: uuid
+        url:
+          type: string
+          format: uri
+        contentType:
+          type: string
+        sizeBytes:
+          type: integer
+          minimum: 1
+        expiresAt:
+          type: string
+          format: date-time
+      required:
+      - contentType
+      - expiresAt
+      - sizeBytes
+      - url
       - versionId
     ExecutionIdentity:
       type: object

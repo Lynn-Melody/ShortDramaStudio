@@ -28,6 +28,21 @@
       "status": "already_accepted"
     }
   },
+  "continuationSource": {
+    "body": {
+      "projectId": "00000000-0000-4000-8000-000000000001",
+      "taskId": "00000000-0000-4000-8000-000000000022",
+      "executionId": "00000000-0000-4000-8000-000000000023",
+      "schemaVersion": "1"
+    },
+    "response": {
+      "versionId": "00000000-0000-4000-8000-000000000021",
+      "url": "https://storage.example.test/private/source.mp4?X-Amz-Signature=example",
+      "contentType": "video/mp4",
+      "sizeBytes": 16384,
+      "expiresAt": "2026-11-28T11:59:00Z"
+    }
+  },
   "status": {
     "query": {
       "projectId": "00000000-0000-4000-8000-000000000001",

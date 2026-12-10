@@ -1,0 +1,518 @@
+import json
+from base64 import b64decode, b64encode
+from contextlib import nullcontext
+from importlib.util import module_from_spec, spec_from_file_location
+from io import BytesIO
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import pytest
+from botocore.exceptions import ClientError
+from django.utils import timezone
+from PIL import Image
+from rest_framework.test import APIClient
+
+from media.models import AssetVersion, ExecutionUpload
+from media.workflow_outputs import prepare_workflow_outputs
+from production.models import Project
+from production.seedream import SEEDREAM_MODEL, SEEDREAM_URL
+from production.services import create_project
+from production.tasks import GlobalAssets
+from scheduler.models import Dispatch, DispatchKind, ExecutionState, Task, TaskState
+from scheduler.service import PROVIDER_CHECK
+from scheduler.worker import Worker, configured_scheduler
+from studio.agent_workflows import advance_workflow
+
+
+class Objects:
+    def __init__(self):
+        self.objects = {}
+
+    def close(self):
+        pass
+
+    def put_object(self, Bucket, Key, Body, ContentType, **options):
+        if Key in self.objects:
+            raise ClientError({"ResponseMetadata": {"HTTPStatusCode": 412}}, "PutObject")
+        self.objects[Key] = (Body, ContentType)
+
+    def head_object(self, Bucket, Key):
+        value, mime = self.objects[Key]
+        return {"ContentLength": len(value), "ContentType": mime, "ETag": f'"{len(value)}"'}
+
+    def get_object(self, Bucket, Key):
+        value, mime = self.objects[Key]
+        return {"ContentType": mime, "Body": BytesIO(value)}
+
+
+class Runtime:
+    def __init__(self, settings, monkeypatch, tmp_path):
+        monkeypatch.setenv("T08_MEDIA_TOKEN", "test")
+        monkeypatch.setenv("T08_MEDIA_DIR", str(tmp_path))
+        root = Path(__file__).resolve().parents[3]
+        fixture_spec = spec_from_file_location("media_fixture", root / "workflows/n8n/t08/media_fixture.py")
+        self.fixture = module_from_spec(fixture_spec)
+        fixture_spec.loader.exec_module(self.fixture)
+        self.storage = Objects()
+        settings.STUDIO_MEDIA_BUCKET = "test-media"
+        settings.AGENT_SERVICE_URL = "http://agents:8010"
+        settings.AGENT_RUN_TOKEN = "test-agent-runtime"
+        settings.AGENT_PLATFORM_TOKEN = "test-agent-platform"
+        settings.IMAGE_MEDIA_URL = "http://media:8021"
+        settings.IMAGE_MEDIA_TOKEN = "test-image-media"
+        self.api = APIClient()
+        self.api.credentials(HTTP_AUTHORIZATION="Bearer test-agent-platform")
+        self.generation_calls = []
+        self.generation_inputs = []
+        self.fail_first_generation = True
+        self.pending_first_generation = False
+        self.programmed_reviews = []
+        self.audits = []
+        self.review_inputs = []
+        self.runs = {}
+        self.scheduler = configured_scheduler()
+        monkeypatch.setattr("production.global_visual_workflow.storage_client", lambda: self.storage)
+        monkeypatch.setattr("media.workflow_outputs.storage_client", lambda: self.storage)
+        monkeypatch.setattr("media.uploads.sign_upload", self.sign_upload)
+        monkeypatch.setattr("studio.agent_platform_views.sign_preview", self.sign_preview)
+        monkeypatch.setattr(httpx, "request", self.agent_request)
+        monkeypatch.setattr(httpx, "post", self.media_request)
+
+    @staticmethod
+    def sign_upload(upload, deadline):
+        return f"http://objects:9000/{upload.object_key}", {"Content-Type": upload.content_type}, deadline
+
+    @staticmethod
+    def sign_preview(upload, *, deadline_at):
+        return f"http://objects:9000/{upload.object_key}", deadline_at
+
+    def media_request(self, url, *, json, headers, **options):
+        assert headers["Authorization"] == "Bearer test-image-media" and not options["trust_env"]
+        if url.endswith("/generate"):
+            plan = json["plan"]
+            self.generation_calls.append((plan["viewStep"], headers["Idempotency-Key"]))
+            self.generation_inputs.append(json["input"])
+            for reference in plan["references"]:
+                with Image.open(BytesIO(b64decode(reference["base64"]))) as image:
+                    assert image.size == (24, 32)
+                    assert reference["view"] in ("front", "overview")
+            result = self.fixture.generate(json, headers["Idempotency-Key"])
+            if self.fail_first_generation:
+                self.fail_first_generation = False
+                raise httpx.ReadTimeout("The media fixture accepted the request before losing its response")
+            if self.pending_first_generation:
+                self.pending_first_generation = False
+                return httpx.Response(202, json={"status": "pending", "jobId": result["jobId"]})
+            return httpx.Response(200, json=result)
+        [grant] = json["grants"]
+        key = grant["url"].split("/", 3)[-1]
+        artifact = (self.fixture.job_path(json["jobId"]) / grant["slot"]).read_bytes()
+        self.storage.objects.setdefault(key, (artifact, grant["headers"]["Content-Type"]))
+        return httpx.Response(200, json={"uploaded": True})
+
+    def agent_request(self, method, url, *, params, json, headers, **options):
+        assert headers["Authorization"] == "Bearer test-agent-runtime"
+        if method == "GET":
+            return httpx.Response(200, json=self.runs[url.rsplit("/", 1)[-1]])
+        identity = {key: json[key] for key in ("projectId", "taskId", "schemaVersion", "executionId")}
+        path = f"/internal/v1/executions/{identity['executionId']}"
+        scope = {key: value for key, value in identity.items() if key != "executionId"}
+        response = self.api.get(path + "/agent-context", scope)
+        assert response.status_code == 200 and response.json()["active"]
+        fixed_input = response.json()["fixedInput"]
+        if "imageReviewChecks" not in fixed_input:
+            assert fixed_input["visualGuide"] == "warm interiors"
+        self.review_inputs.append((json["agentId"], fixed_input))
+        candidate = fixed_input["candidateUploadId"]
+        grant = self.api.post(path + "/agent-input-reads", {**identity, "uploadId": candidate}, format="json")
+        assert grant.status_code == 200
+        upload = ExecutionUpload.objects.get(pk=candidate)
+        stray = ExecutionUpload.objects.filter(execution=upload.execution).exclude(pk=upload.pk).first()
+        if stray:
+            denied = self.api.post(path + "/agent-input-reads", {**identity, "uploadId": str(stray.pk)}, format="json")
+            assert denied.status_code == 404
+        raw, mime = self.storage.objects[grant.json()["url"].split("/", 3)[-1]]
+        assert mime in ("image/png", "image/jpeg")
+        with Image.open(BytesIO(raw)) as image:
+            self.audits.append((candidate, image.size, [image.getpixel((x, 0)) for x in range(0, image.width, 24)]))
+        run = {
+            "id": str(uuid4()), "agentId": json["agentId"], "sessionId": str(uuid4()), "turnId": str(uuid4()),
+            "turnNo": 1, "status": "succeeded", "deadlineAt": json["deadlineAt"], "error": None,
+            "result": {"schemaVersion": json["stepVersion"], "data": self.programmed_reviews.pop(0)},
+        }
+        self.runs[run["id"]] = run
+        return httpx.Response(202, json=run)
+
+    def schedule(self, kind, *, review=True, extra=None, prompt_agents=None):
+        asset = {"assetKey": f"fixture-{kind}", "kind": kind, "title": f"Test {kind}",
+                 "description": "A fixed design requirement", **(extra or {})}
+        inputs = {"assets": [asset], "visualGuide": "warm interiors"}
+        if review:
+            inputs["imageReviewer"] = str(uuid4())
+        if prompt_agents:
+            inputs["assetPromptAgents"] = prompt_agents
+        schedule, _ = self.scheduler.create_schedule(GlobalAssets, inputs)
+        Project.objects.create(schedule=schedule, idea="Image review test")
+        self.scheduler.set_enabled(schedule.pk, True)
+        return schedule
+
+    def drive(self, final_state, *, task_type):
+        for _ in range(60):
+            task = Task.objects.filter(task_type=task_type).first()
+            if task and task.current_execution and task.current_execution.state == final_state:
+                return task
+            Dispatch.objects.filter(kind=DispatchKind.MANAGED, delivered_at__isnull=True).update(
+                available_at=timezone.now(),
+            )
+            worker = Worker(configured_scheduler(), advance_workflow=advance_workflow,
+                            managed_prepare_outputs=prepare_workflow_outputs)
+            worker.tick()
+        pytest.fail("Global asset did not reach its expected state")
+
+
+PASS = {"decision": "pass", "issues": []}
+SIDE_ISSUE = {"view": "side", "location": "Bag", "evidence": "Wrong side", "acceptance": "Same side as the front"}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_character_review_checks_actual_ordered_sheet_and_adopts_only_revision(settings, monkeypatch, tmp_path):
+    runtime = Runtime(settings, monkeypatch, tmp_path)
+    runtime.schedule("character")
+    runtime.programmed_reviews[:] = [{"decision": "revise", "issues": [SIDE_ISSUE]}, PASS]
+    task = runtime.drive(ExecutionState.SUCCEEDED, task_type="character_asset")
+    assert task.state == TaskState.COMPLETED
+    assert [key for key, _ in runtime.generation_calls] == ["r0-front", "r0-front", "r0-side", "r0-back", "r1-side"]
+    for _, review_input in runtime.review_inputs:
+        assert set(review_input["imageReviewViews"]) == {"front", "side", "back", "all"}
+    assert runtime.generation_calls[0] == runtime.generation_calls[1]
+    first, second = runtime.audits
+    expected_panels = [(192, 0, 0), (0, 192, 0), (0, 0, 192)]
+    assert first[1:] == second[1:] == ((72, 32), expected_panels)
+    version = AssetVersion.objects.get()
+    assert str(version.upload_id) == second[0] != first[0]
+    assert task.output["asset"]["versionId"] == str(version.pk)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_scene_review_needs_confirmation_without_adopting_either_view(settings, monkeypatch, tmp_path):
+    runtime = Runtime(settings, monkeypatch, tmp_path)
+    runtime.schedule("scene", extra={"reverseViewPrompt": "See the back of the station."})
+    runtime.programmed_reviews[:] = [{"decision": "manual", "issues": [{**SIDE_ISSUE, "view": "reverse"}]}]
+    task = runtime.drive(ExecutionState.FAILED, task_type="scene_asset")
+    assert [key for key, _ in runtime.generation_calls] == ["r0-overview", "r0-overview", "r0-reverse"]
+    assert runtime.audits[0][1] == (48, 32)
+    assert runtime.review_inputs[0][1]["imageReviewViews"] == ["overview", "reverse", "all"]
+    assert task.current_execution.result["error_code"] == "image_review_needs_confirmation"
+    assert not AssetVersion.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_global_assets_without_review_binding_still_use_the_existing_leaf(settings, monkeypatch, tmp_path):
+    runtime = Runtime(settings, monkeypatch, tmp_path)
+    runtime.schedule("prop", review=False)
+    task = runtime.drive(ExecutionState.ACCEPTED, task_type="prop_asset")
+    assert task.state == TaskState.RUNNING
+    assert not Dispatch.objects.filter(kind=DispatchKind.MANAGED).exists()
+    assert not runtime.generation_calls
+
+
+@pytest.mark.django_db(transaction=True)
+def test_prop_reuses_the_pending_generation_and_adopts_actual_candidate(settings, monkeypatch, tmp_path):
+    runtime = Runtime(settings, monkeypatch, tmp_path)
+    runtime.fail_first_generation = False
+    runtime.pending_first_generation = True
+    runtime.schedule("prop")
+    runtime.programmed_reviews[:] = [PASS]
+    task = runtime.drive(ExecutionState.SUCCEEDED, task_type="prop_asset")
+    assert task.state == TaskState.COMPLETED
+    first, second = runtime.generation_calls
+    assert first == second and first[0] == "r0-prop"
+    assert str(AssetVersion.objects.get().upload_id) == runtime.audits[0][0]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_seedream_character_reuses_stored_view_after_lost_upload_response(settings, monkeypatch, tmp_path):
+    runtime = Runtime(settings, monkeypatch, tmp_path)
+    settings.SEEDREAM_IMAGES = True
+    settings.SEEDREAM_API_KEY = "test-shared-ark-key"
+    runtime.schedule("character")
+    runtime.programmed_reviews[:] = [PASS]
+    image = BytesIO()
+    Image.new("RGB", (24, 32), "red").save(image, format="JPEG")
+    encoded = b64encode(image.getvalue()).decode()
+    requests = []
+
+    def ark(method, url, *, json, headers, **options):
+        assert method == "POST" and url == SEEDREAM_URL
+        assert headers["Authorization"] == "Bearer test-shared-ark-key" and not options["trust_env"]
+        assert options["timeout"].connect == 5
+        assert options["timeout"].read == 90
+        assert json["model"] == SEEDREAM_MODEL and json["response_format"] == "b64_json"
+        assert json["output_format"] == "jpeg" and not json["watermark"]
+        assert "A fixed design requirement" in json["prompt"] and "warm interiors" in json["prompt"]
+        requests.append((json, headers["X-Client-Request-Id"]))
+        return nullcontext(httpx.Response(200, json={"data": [{"b64_json": encoded}]}))
+
+    store = runtime.storage.put_object
+
+    def lose_first_upload_response(**kwargs):
+        store(**kwargs)
+        if len(runtime.storage.objects) == 1:
+            raise ClientError({"ResponseMetadata": {"HTTPStatusCode": 500}}, "PutObject")
+
+    monkeypatch.setattr(httpx, "stream", ark)
+    monkeypatch.setattr(runtime.storage, "put_object", lose_first_upload_response)
+    task = runtime.drive(ExecutionState.SUCCEEDED, task_type="character_asset")
+
+    (front, front_id), (side, side_id), (back, back_id) = requests
+    assert "image" not in front and "正面" in front["prompt"]
+    assert "侧面" in side["prompt"] and "背面" in back["prompt"]
+    assert side["image"] == back["image"] == [f"data:image/jpeg;base64,{encoded}"]
+    assert not runtime.generation_calls
+    jobs = task.current_execution.provider_jobs
+    assert {step: job["job_id"] for step, job in jobs.items()} == {
+        "r0-front": front_id, "r0-side": side_id, "r0-back": back_id,
+    }
+    assert AssetVersion.objects.get().upload_id == task.current_execution.uploads.get(slot="r0-sheet").pk
+
+
+@pytest.mark.django_db(transaction=True)
+def test_seedream_lost_response_requires_provider_check_before_retry(settings, monkeypatch, tmp_path):
+    runtime = Runtime(settings, monkeypatch, tmp_path)
+    settings.SEEDREAM_IMAGES = True
+    settings.SEEDREAM_API_KEY = "test-shared-ark-key"
+    runtime.schedule("prop")
+    requests = []
+
+    def lost_response(method, url, **kwargs):
+        requests.append(url)
+        raise httpx.ReadTimeout("Ark did not return the image")
+
+    monkeypatch.setattr(httpx, "stream", lost_response)
+    task = runtime.drive(ExecutionState.FAILED, task_type="prop_asset")
+    assert task.current_execution.result["error_code"] == "seedream_submit_unknown"
+    assert task.blocked_reason == PROVIDER_CHECK
+    assert task.current_execution.provider_jobs["r0-prop"]["provider"] == "seedream"
+    assert requests == [SEEDREAM_URL]
+    assert not AssetVersion.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_opt_in_review_binding_is_frozen_for_new_projects(settings):
+    settings.SERIES_PLAN_AGENTS = {key: str(uuid4()) for key in ("writer", "reviewer", "artDirector")}
+    reviewer = settings.GLOBAL_IMAGE_REVIEWER = str(uuid4())
+    project, root = create_project("A new short drama")
+    settings.GLOBAL_IMAGE_REVIEWER = str(uuid4())
+    assert create_project("A new short drama", project_id=project.pk)[1] == root
+    assert root.definition_version == "2" and root.input["imageReviewer"] == reviewer
+    assert root.input["episodeAssetReviewer"] == reviewer
+
+
+class PromptReviewRuntime(Runtime):
+    def __init__(self, settings, monkeypatch, tmp_path):
+        super().__init__(settings, monkeypatch, tmp_path)
+        settings.SEEDREAM_IMAGES = True
+        settings.SEEDREAM_API_KEY = "fixture"
+        self.prompt_agents = {key: str(uuid4()) for key in ("writer", "reviewer")}
+        self.prompt_results = []
+        self.events = []
+        self.prompt_requests = []
+        self.prompt_contexts = []
+        self.writer_sessions = []
+        self.reviewer_sessions = []
+        buffer = BytesIO()
+        Image.new("RGB", (24, 32), "red").save(buffer, format="JPEG")
+        sample = b64encode(buffer.getvalue()).decode()
+
+        def ark(method, url, *, json, **options):
+            assert method == "POST" and url == SEEDREAM_URL
+            self.events.append(("seedream", json["prompt"], "image" in json))
+            return nullcontext(httpx.Response(200, json={"data": [{"b64_json": sample}]}))
+
+        monkeypatch.setattr(httpx, "stream", ark)
+
+    def agent_request(self, method, url, *, params, json, headers, **options):
+        if method == "GET" or json["role"] == "image_reviewer":
+            return super().agent_request(method, url, params=params, json=json, headers=headers, **options)
+        role = "writer" if json["role"] == "image_producer" else "reviewer"
+        assert json["agentId"] == self.prompt_agents[role]
+        expected = "asset-prompt-v1" if role == "writer" else "asset-prompt-review-v2"
+        assert json["stepVersion"] == expected
+        identity = {key: json[key] for key in ("projectId", "taskId", "schemaVersion")}
+        path = f"/internal/v1/executions/{json['executionId']}/agent-context"
+        context = self.api.get(path, identity).json()["fixedInput"]
+        assert context["idea"] == "Image review test" and "candidateUploadId" not in context
+        if role == "writer":
+            self.writer_sessions.append(json["sessionName"])
+        else:
+            self.reviewer_sessions.append(json["sessionName"])
+        self.events.append((role, json["stepKey"]))
+        self.prompt_requests.append(json["prompt"])
+        self.prompt_contexts.append(context)
+        result = self.prompt_results.pop(0)
+        run = {
+            "id": str(uuid4()), "agentId": json["agentId"], "sessionId": str(uuid4()), "turnId": str(uuid4()),
+            "turnNo": 1, "status": "succeeded", "deadlineAt": json["deadlineAt"], "error": None,
+            "result": {"schemaVersion": expected, "data": result},
+        }
+        if "error" in result:
+            run.update(status="failed", error=result["error"], result=None)
+        self.runs[run["id"]] = run
+        return httpx.Response(202, json=run)
+
+
+def draft(prompt, check="A matte switch is visible.", *, view="overview"):
+    return {"views": [{"view": view, "prompt": prompt, "checks": [check]}]}
+
+
+def prompt_issue(quote, change, *, view="overview"):
+    return {"view": view, "quote": quote, "change": change}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_seedream_waits_for_prompt_approval_and_rechecks_the_image_revision(settings, monkeypatch, tmp_path):
+    runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
+    runtime.schedule("scene", prompt_agents=runtime.prompt_agents)
+    detailed_review = ("Keep the shelter empty. " + "Specify which static details need to remain recognizable. " * 5).strip()
+    assert 240 < len(detailed_review) <= 600
+    combined = prompt_issue('"first proposal...matte switch is visible"', "Keep the visible switch.")
+    stale = prompt_issue("first proposal…absent centimetres", "Do not carry this stale note into the writer session.")
+    reversed_quote = prompt_issue("matte switch is visible…first proposal", "Reject the reversed excerpts.")
+    repair_prompt = "The switch is visible and lit. " + "The light is reflected on each nearby window. " * 7
+    repair_prompt = repair_prompt.strip()
+    assert 240 < len(repair_prompt) <= 2000
+    first_repair_issue = prompt_issue(repair_prompt, "Make the switch visible and unlit.")
+    second_repair_issue = prompt_issue("switch is hidden", "Show the unlit switch in the frame.")
+    runtime.prompt_results[:] = [
+        draft("Unapproved first proposal."),
+        {"decision": "revise", "issues": [prompt_issue('"first proposal"', detailed_review), combined, stale, reversed_quote]},
+        draft("Approved empty shelter."), PASS,
+        draft(repair_prompt), {"decision": "revise", "issues": [first_repair_issue]},
+        draft("The switch is hidden."), {"decision": "revise", "issues": [second_repair_issue]},
+        draft("Approved repair of the shelter.", "Switch is visible and unlit."), PASS,
+    ]
+    issue = {**SIDE_ISSUE, "view": "overview", "acceptance": "Keep the switch unlit."}
+    runtime.programmed_reviews[:] = [{"decision": "revise", "issues": [issue]}, PASS]
+    task = runtime.drive(ExecutionState.SUCCEEDED, task_type="scene_asset")
+
+    assert task.state == TaskState.COMPLETED
+    assert [event[0] for event in runtime.events] == [
+        "writer", "reviewer", "writer", "reviewer", "seedream",
+        "writer", "reviewer", "writer", "reviewer", "writer", "reviewer", "seedream",
+    ]
+    assert [event[1:] for event in runtime.events if event[0] == "seedream"] == [
+        ("Approved empty shelter.", False), ("Approved repair of the shelter.", True),
+    ]
+    assert detailed_review in runtime.prompt_requests[2]
+    assert combined["change"] in runtime.prompt_requests[2]
+    assert stale["change"] not in runtime.prompt_requests[2]
+    assert reversed_quote["change"] not in runtime.prompt_requests[2]
+    assert runtime.writer_sessions == [f"{task.current_execution_id}/asset-prompt-writer"] * 5
+    assert runtime.reviewer_sessions == [f"{task.current_execution_id}/asset-prompt-reviewer"] * 5
+    first_recheck = json.loads(runtime.prompt_requests[3].split("\n", 1)[1])
+    assert [item["change"] for item in first_recheck["previousPromptReviewIssues"]] == [detailed_review, combined["change"]]
+    assert "visualGuide" in runtime.prompt_contexts[0]
+    assert all("visualGuide" not in context and "description" not in context["asset"]
+               for context in runtime.prompt_contexts[2:])
+    assert "Keep the switch unlit." in runtime.prompt_requests[4]
+    assert "成图反馈都不能新增必验项" in runtime.prompt_requests[4]
+    assert first_repair_issue["change"] in runtime.prompt_requests[6]
+    assert second_repair_issue["change"] in runtime.prompt_requests[8]
+    last_reviewer_prompt, last_reviewer_input = runtime.prompt_requests[9].split("\n", 1)
+    assert "接受能生成同一画面效果的等义表达" in last_reviewer_prompt
+    assert json.loads(last_reviewer_input) == {
+        "draft": draft("Approved repair of the shelter.", "Switch is visible and unlit."),
+        "views": ["overview"],
+        "imageReviewIssues": [issue],
+        "previousPromptReviewIssues": [second_repair_issue],
+    }
+    for (_, context), check in zip(
+        runtime.review_inputs, ("A matte switch is visible.", "Switch is visible and unlit."), strict=True,
+    ):
+        assert "visualGuide" not in context and "description" not in context["asset"]
+        assert context["imageReviewChecks"] == {"overview": [check]}
+    assert AssetVersion.objects.get().upload.slot == "r1-overview"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_image_repair_prompt_revision_limit_keeps_unapproved_image_out(settings, monkeypatch, tmp_path):
+    runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
+    runtime.schedule("prop", prompt_agents=runtime.prompt_agents)
+    runtime.prompt_results[:] = [draft("Approved plane.", view="prop"), PASS]
+    for attempt in range(3):
+        prompt = f"Plane with rounded nose, draft {attempt}."
+        runtime.prompt_results.extend([
+            draft(prompt, view="prop"),
+            {"decision": "revise", "issues": [prompt_issue(prompt, "Show the pointed nose.", view="prop")]},
+        ])
+    runtime.programmed_reviews[:] = [{"decision": "revise", "issues": [{**SIDE_ISSUE, "view": "prop"}]}]
+    task = runtime.drive(ExecutionState.FAILED, task_type="prop_asset")
+
+    assert task.current_execution.result["error_code"] == "asset_prompt_review_blocked"
+    assert [event for event in runtime.events if event[0] == "seedream"] == [("seedream", "Approved plane.", False)]
+    assert list(task.current_execution.uploads.values_list("slot", flat=True)) == ["r0-prop"]
+    assert not AssetVersion.objects.exists()
+    assert runtime.prompt_results == []
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("kind", "views", "has_reference"), [
+    ("character", ["front", "side", "back"], [False, True, True]),
+    ("prop", ["prop"], [False]),
+])
+def test_prompt_review_groups_all_views_of_an_asset(kind, views, has_reference, settings, monkeypatch, tmp_path):
+    runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
+    runtime.schedule(kind, prompt_agents=runtime.prompt_agents)
+    prompts = [f"Approved {view}." for view in views]
+    runtime.prompt_results[:] = [{"views": [
+        {"view": view, "prompt": prompt, "checks": [f"Usable {view} view."]}
+        for view, prompt in zip(views, prompts, strict=True)
+    ]}, PASS]
+    runtime.programmed_reviews[:] = [PASS]
+    runtime.drive(ExecutionState.SUCCEEDED, task_type=f"{kind}_asset")
+
+    assert [event[0] for event in runtime.events[:2]] == ["writer", "reviewer"]
+    assert runtime.events[2:] == [
+        ("seedream", prompt, reference) for prompt, reference in zip(prompts, has_reference, strict=True)
+    ]
+    [(_, fixed)] = runtime.review_inputs
+    assert set(fixed["imageReviewChecks"]) == set(views)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("results", "code"), [
+    ([draft("Wrong view.", view="front")], "invalid_asset_prompt"),
+    ([draft("Input conflict."),
+      {"decision": "upstream_conflict", "issues": [prompt_issue("Input conflict", "Edit the visual plan.")]}],
+     "asset_prompt_upstream_conflict"),
+    ([draft("Draft."), {"error": {"code": "invalid_model_output", "detail": "Invalid output."}}],
+     "asset_prompt_reviewer_failed"),
+    ([draft("Draft."), {"decision": "revise", "issues": [prompt_issue("Draft", "Fix it.")]},
+      draft("Edited."), {"decision": "revise", "issues": [prompt_issue("Edited", "Still needs work.")]}],
+     "asset_prompt_review_blocked"),
+    ([draft("A paper plane with a pointed nose."),
+      {"decision": "revise", "issues": [prompt_issue("12cm", "Remove the wingspan.")]}],
+     "unverified_asset_prompt_review"),
+])
+def test_declined_asset_prompt_does_not_submit_an_image(results, code, settings, monkeypatch, tmp_path):
+    runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
+    runtime.schedule("scene", prompt_agents=runtime.prompt_agents)
+    runtime.prompt_results[:] = results
+    task = runtime.drive(ExecutionState.FAILED, task_type="scene_asset")
+    assert task.current_execution.result["error_code"] == code
+    assert all(event[0] != "seedream" for event in runtime.events)
+    assert not task.current_execution.uploads.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_asset_prompt_agents_are_frozen_for_new_projects(settings):
+    settings.SERIES_PLAN_AGENTS = {key: str(uuid4()) for key in ("writer", "reviewer", "artDirector")}
+    settings.GLOBAL_IMAGE_REVIEWER = str(uuid4())
+    old, _ = create_project("Existing project")
+    agents = settings.ASSET_PROMPT_AGENTS = {key: str(uuid4()) for key in ("writer", "reviewer")}
+    project, root = create_project("New project with prompt review")
+    assert root.input["assetPromptAgents"] == agents
+    assert "assetPromptAgents" not in create_project(old.idea, project_id=old.pk)[1].input
+    settings.ASSET_PROMPT_AGENTS = {}
+    assert create_project(project.idea, project_id=project.pk)[1].input["assetPromptAgents"] == agents

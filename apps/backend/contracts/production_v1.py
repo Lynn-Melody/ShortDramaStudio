@@ -3,11 +3,15 @@
 from rest_framework import serializers as s
 from rest_framework.exceptions import ValidationError
 
+from . import DEFAULT_SHOT_DURATION_LIMIT_MS
+
 
 VERSION = "1"
 RETRYABLE_ERROR_CODES = frozenset({"provider_busy"})
 PRODUCTION_ASSET_PREFIX = "production:"
 MAX_DURATION_MS = 86_400_000
+MAX_NATIVE_SPEAKERS = 10
+NATIVE_VIDEO_MODEL = "doubao-seedance-2-5-260628"
 KINDS = ("character", "scene", "prop")
 DELIVERY_KINDS = {"video": "video", "subtitles": "subtitles", "timeline": "timeline"}
 DATA_ONLY_LEAVES = ("series_plan", "episode_script", "episode_breakdown")
@@ -50,8 +54,8 @@ def positive(**kwargs):
     return Integer(min_value=1, max_value=2_147_483_647, **kwargs)
 
 
-def millis(*, minimum=0):
-    return Integer(min_value=minimum, max_value=MAX_DURATION_MS)
+def millis(*, minimum=0, **kwargs):
+    return Integer(min_value=minimum, max_value=MAX_DURATION_MS, **kwargs)
 
 
 def ordered_unique(items, key):
@@ -75,11 +79,17 @@ class AssetSpec(Object):
     kind = s.ChoiceField(choices=KINDS)
     title = Text(max_length=200)
     description = Text()
+    reverseViewPrompt = Text(required=False)
 
     def validate_assetKey(self, key):
         if key.startswith(PRODUCTION_ASSET_PREFIX):
             raise ValidationError("This prefix is reserved for production outputs.")
         return key
+
+    def validate(self, data):
+        if "reverseViewPrompt" in data and data["kind"] != "scene":
+            raise ValidationError({"reverseViewPrompt": "Only scene assets can request a reverse view."})
+        return data
 
 
 class AssetRef(Object):
@@ -120,6 +130,13 @@ class ShotSpec(Object):
     assetKeys = s.ListField(child=Identifier())
     dialogue = Line(many=True)
     sound = Sound(many=True)
+    transition = s.ChoiceField(choices=("cut", "continue"), required=False)
+    sourceOutMs = millis(minimum=1, required=False)
+
+    def validate(self, data):
+        if "sourceOutMs" in data and data.get("transition") != "continue":
+            raise ValidationError({"sourceOutMs": "Only a continuation can set the previous video's out point."})
+        return data
 
     def validate_assetKeys(self, keys):
         if len(set(keys)) != len(keys):
@@ -148,18 +165,29 @@ class SeriesPlanInput(Object):
 class CharacterProfile(Object):
     name = Text(max_length=200)
     profile = Text()
+    voiceDescription = Text(min_length=20, max_length=1000, required=False)
 
 
-class SeriesPlanData(Object):
+class SeriesStoryData(Object):
     title = Text(max_length=200)
     world = Text()
-    visualGuide = Text()
     characters = CharacterProfile(many=True, required=False)
     episodes = EpisodeOutline(many=True, allow_empty=False)
+
+    def validate_characters(self, characters):
+        return ordered_unique(characters, "name") if any("voiceDescription" in role for role in characters) else characters
+
+
+class SeriesVisualPlanData(Object):
+    visualGuide = Text()
     assets = AssetSpec(many=True)
 
     def validate_assets(self, assets):
         return ordered_unique(assets, "assetKey")
+
+
+class SeriesPlanData(SeriesStoryData, SeriesVisualPlanData):
+    pass
 
 
 class EpisodeScriptInput(EpisodeInput):
@@ -169,16 +197,19 @@ class EpisodeScriptInput(EpisodeInput):
     episode = EpisodeOutline()
     characters = CharacterProfile(many=True, required=False)
     assets = AssetSpec(many=True)
+    previousEpisodeHandoff = Text(max_length=2000, required=False)
 
 
 class EpisodeScriptData(Object):
     script = Text(trim_whitespace=False)
+    nextEpisodeHandoff = Text(max_length=2000, allow_blank=True, required=False)
 
 
 class EpisodeBreakdownInput(EpisodeInput):
     script = Text(trim_whitespace=False)
     visualGuide = Text()
     assets = AssetSpec(many=True)
+    maxShotDurationMs = Integer(min_value=1, max_value=DEFAULT_SHOT_DURATION_LIMIT_MS, required=False)
 
 
 class EpisodeBreakdownData(Object):
@@ -195,6 +226,61 @@ class VisualAssetInput(Object):
     visualGuide = Text()
 
 
+class AssetPromptAgents(Object):
+    writer = UUID()
+    reviewer = UUID()
+
+    def validate(self, attrs):
+        if attrs["writer"] == attrs["reviewer"]:
+            raise ValidationError("The prompt writer and reviewer must be different Agents.")
+        return attrs
+
+
+class GlobalVisualAssetInput(VisualAssetInput):
+    imageReviewer = UUID()
+    assetPromptAgents = AssetPromptAgents(required=False)
+
+
+ASSET_IMAGE_VIEWS = ("front", "side", "back", "overview", "reverse", "prop")
+ASSET_PROMPT_MAX_LENGTH = 2000
+ASSET_PROMPT_REVIEW_V1 = "asset-prompt-review-v1"
+ASSET_PROMPT_REVIEW_V2 = "asset-prompt-review-v2"
+
+
+class AssetPromptView(Object):
+    view = s.ChoiceField(choices=ASSET_IMAGE_VIEWS)
+    prompt = Text(max_length=ASSET_PROMPT_MAX_LENGTH)
+    checks = s.ListField(child=Text(max_length=240), min_length=1, max_length=6)
+
+
+class AssetPromptDraft(Object):
+    views = AssetPromptView(many=True, allow_empty=False, max_length=3)
+
+    def validate_views(self, views):
+        return ordered_unique(views, "view")
+
+
+class AssetPromptReview(Object):
+    decision = s.ChoiceField(choices=("pass", "revise", "upstream_conflict"))
+    issues = s.ListField(child=Text(max_length=600), max_length=6)
+
+    def validate(self, attrs):
+        failed = attrs["decision"] != "pass"
+        if failed != bool(attrs["issues"]):
+            raise ValidationError("Only failed reviews must include issues.")
+        return attrs
+
+
+class AssetPromptEvidence(Object):
+    view = s.ChoiceField(choices=ASSET_IMAGE_VIEWS)
+    quote = Text(max_length=ASSET_PROMPT_MAX_LENGTH)
+    change = Text(max_length=600)
+
+
+class AssetPromptReviewV2(AssetPromptReview):
+    issues = AssetPromptEvidence(many=True, max_length=6)
+
+
 class SelectedSlot(Object):
     selectedSlot = Identifier()
 
@@ -203,6 +289,20 @@ class ShotImageInput(ShotInput):
     shot = ShotSpec()
     visualGuide = Text()
     assets = AssetRef(many=True)
+
+
+class ShotImageSelection(Object):
+    assetKey = Identifier()
+    versionId = UUID()
+    view = s.ChoiceField(choices=("whole", "front", "side", "back"))
+
+
+class ShotImageDirection(Object):
+    prompt = Text(max_length=10000)
+    references = ShotImageSelection(many=True, max_length=100)
+
+    def validate_references(self, references):
+        return ordered_unique(references, "assetKey")
 
 
 class DialogueTaskInput(ShotInput):
@@ -239,17 +339,80 @@ class AdoptedDialogue(DialogueTiming):
     audio = AssetRef()
 
 
+class ContinuationInput(Object):
+    source = AssetRef()
+    durationMs = millis(minimum=1)
+    outMs = millis(minimum=1)
+
+    def validate(self, data):
+        if data["source"]["kind"] != "video" or data["outMs"] > data["durationMs"]:
+            raise ValidationError("The continuation out point must fall within its source video.")
+        return data
+
+
 class VideoInput(ShotInput):
     sceneId = Identifier()
     description = Text()
-    firstFrame = AssetRef()
+    firstFrame = AssetRef(allow_null=True)
     lastFrame = AssetRef(allow_null=True)
     lipSync = AdoptedDialogue(many=True)
     targetDurationMs = millis(minimum=1)
+    continuation = ContinuationInput(required=False)
+
+    def validate(self, data):
+        if continuation := data.get("continuation"):
+            if (data["shotNumber"] == 1 or data["firstFrame"] is not None
+                    or continuation["source"]["assetKey"] != production_asset_key(
+                        data["episodeNumber"], "video", shot_number=data["shotNumber"] - 1,
+                    )):
+                raise ValidationError({"continuation": "Use the previous shot's video to derive the first frame."})
+        elif data["firstFrame"] is None:
+            raise ValidationError({"firstFrame": "A cut requires a first frame."})
+        return data
+
+
+class SpeakerVoice(Object):
+    speaker = Text(max_length=200)
+    asset = AssetRef()
+
+    def validate_asset(self, ref):
+        if ref["kind"] != "audio":
+            raise ValidationError("A speaker voice requires an audio version.")
+        return ref
+
+
+class NativeVideoInput(VideoInput):
+    lipSync = None
+    nativeVideoModel = s.ChoiceField(choices=(NATIVE_VIDEO_MODEL,))
+    visualGuide = Text()
+    voices = SpeakerVoice(many=True, max_length=MAX_NATIVE_SPEAKERS)
+    dialogue = Line(many=True)
+    sound = Sound(many=True)
+
+    def validate(self, data):
+        data = super().validate(data)
+        speakers = list(dict.fromkeys(line["speaker"] for line in data["dialogue"]))
+        voices = data["voices"]
+        if speakers != [voice["speaker"] for voice in voices]:
+            raise ValidationError("Voice references must cover the speaking roles in first dialogue order.")
+        if len({voice["asset"]["versionId"] for voice in voices}) != len(voices):
+            raise ValidationError("Each speaking role requires its own voice reference.")
+        return data
+
+
+class ContinuationTiming(Object):
+    frameMs = millis()
+    outMs = millis(minimum=1)
+
+    def validate(self, data):
+        if data["frameMs"] >= data["outMs"]:
+            raise ValidationError("The handoff frame must precede the out point.")
+        return data
 
 
 class VideoData(SelectedSlot):
     durationMs = millis(minimum=1)
+    handoff = ContinuationTiming(required=False)
 
 
 class SoundInput(ShotInput):
@@ -271,17 +434,57 @@ class AdoptedSound(Object):
     audio = AssetRef()
 
 
+class AdoptedHandoff(ContinuationTiming):
+    source = AssetRef()
+    frame = AssetRef()
+
+    def validate(self, data):
+        data = super().validate(data)
+        if (data["source"]["kind"], data["frame"]["kind"]) != ("video", "image"):
+            raise ValidationError("A handoff requires the source video and the derived image.")
+        return data
+
+
+class NativeAudio(Object):
+    hasDialogue = s.BooleanField()
+
+
+def minimum_handoff_out(shot):
+    if shot.get("nativeAudio", {}).get("hasDialogue"):
+        return shot["durationMs"]
+    return max((line["endMs"] for line in shot["dialogue"]), default=0)
+
+
 class EditShot(Object):
     shotNumber = positive()
     video = AssetRef()
     durationMs = millis(minimum=1)
     dialogue = AdoptedDialogue(many=True)
     sound = AdoptedSound(many=True)
+    handoff = AdoptedHandoff(required=False)
+    nativeAudio = NativeAudio(required=False)
+
+    def validate(self, data):
+        if "nativeAudio" in data and (data["dialogue"] or data["sound"]):
+            raise ValidationError("A native soundtrack cannot also have independent audio takes.")
+        return data
 
 
 class EditInput(EpisodeInput):
     title = Text(max_length=200)
     shots = EditShot(many=True, allow_empty=False)
+
+    def validate_shots(self, shots):
+        for index, shot in enumerate(shots):
+            if handoff := shot.get("handoff"):
+                if not index:
+                    raise ValidationError("A first shot cannot continue a previous video.")
+                previous = shots[index - 1]
+                minimum_out = minimum_handoff_out(previous)
+                if (previous["shotNumber"] + 1 != shot["shotNumber"] or handoff["source"] != previous["video"]
+                        or not minimum_out <= handoff["outMs"] <= previous["durationMs"]):
+                    raise ValidationError("A handoff must use the preceding adopted video and preserve its dialogue.")
+        return shots
 
 
 # The result envelope binds to taskType and schemaVersion in the HTTP layer.
@@ -324,13 +527,18 @@ def validate_leaf_input(task_type, value):
 
 
 def _validate_breakdown(data, inputs):
+    if data["shots"][0].get("transition") == "continue":
+        raise ValidationError({"shots": "A first shot cannot continue a previous shot."})
     known = {asset["assetKey"]: asset for asset in inputs["assets"]}
     for asset in data["assets"]:
         key = asset["assetKey"]
         if key in known:
             raise ValidationError({key: "Existing assets must be referenced by key only."})
         known[key] = asset
-    for shot in data["shots"]:
+    max_duration = inputs.get("maxShotDurationMs")
+    for number, shot in enumerate(data["shots"], 1):
+        if max_duration is not None and shot["estimatedDurationMs"] > max_duration:
+            raise ValidationError({"shots": f"Shot {number} exceeds the estimated duration limit of {max_duration} ms."})
         scene = known.get(shot["sceneId"])
         if scene is None or scene["kind"] != "scene":
             raise ValidationError("sceneId must identify a declared scene asset.")
@@ -383,6 +591,21 @@ def validate_leaf_success(task_type, inputs, value):
     elif task_type == "shot_sound":
         _validate_takes(data, inputs, slots, input_key="sound", id_key="cueId")
     else:
+        if task_type == "shot_video":
+            if data["durationMs"] < inputs["targetDurationMs"]:
+                raise ValidationError("The selected video must cover the requested duration.")
+            continuation = inputs.get("continuation")
+            if bool(continuation) != ("handoff" in data):
+                raise ValidationError("Only continuation video requires a handoff frame.")
+            if continuation:
+                shot_number = inputs["shotNumber"]
+                if (set(slots) != {"handoff", data["selectedSlot"]} or data["selectedSlot"] == "handoff"
+                        or slots["handoff"]["kind"] != "image" or data["handoff"]["outMs"] != continuation["outMs"]
+                        or slots["handoff"]["assetKey"] != production_asset_key(
+                            inputs["episodeNumber"], "handoff", shot_number=shot_number,
+                        )):
+                    raise ValidationError("The continuation must return its fixed handoff image and out point.")
+                del slots["handoff"]
         asset = inputs.get("asset")
         kind = asset["kind"] if asset else {"shot_image": "image", "shot_video": "video"}[task_type]
         if data["selectedSlot"] not in slots or any(item["kind"] != kind for item in slots.values()):
@@ -391,6 +614,4 @@ def validate_leaf_success(task_type, inputs, value):
             inputs["episodeNumber"], kind, shot_number=inputs["shotNumber"],
         )
         _validate_asset_keys(slots, dict.fromkeys(slots, key))
-        if task_type == "shot_video" and data["durationMs"] < inputs["targetDurationMs"]:
-            raise ValidationError("The selected video must cover the requested duration.")
     return {**output, "data": data}

@@ -7,14 +7,18 @@ from rest_framework.response import Response
 
 from contracts import agent_platform_v1 as schema
 from contracts import workflow_v1 as v1
-from contracts.production_v1 import validated
-from media.models import AssetVersion
+from contracts.production_v1 import ASSET_PROMPT_REVIEW_V2, validated
+from media.models import AssetVersion, ExecutionUpload
 from media.storage import sign_preview
+from production.models import Project
 from scheduler.models import DispatchKind
 from scheduler.worker import configured_scheduler
 
 from .workflow_auth import PlatformAgentAuthentication
 from .workflow_views import ERRORS, WorkflowConflict, WorkflowView
+
+
+IMAGE_REVIEW_WORKFLOWS = ("global_visual_asset", "shot_image")
 
 
 def input_refs(fixed):
@@ -39,8 +43,27 @@ class AgentExecutionView(WorkflowView):
         execution = self.execution(execution_id, scope)
         if not execution.workflow_accepted_at:
             raise NotFound()
-        dispatch = get_object_or_404(execution.dispatches, kind=DispatchKind.WORKFLOW)
-        return execution, dispatch.payload["input"]
+        dispatch = get_object_or_404(execution.dispatches, kind__in=(DispatchKind.WORKFLOW, DispatchKind.MANAGED))
+        fixed = dispatch.payload["input"]
+        if dispatch.kind == DispatchKind.MANAGED and dispatch.payload["name"] in IMAGE_REVIEW_WORKFLOWS:
+            checkpoint = dispatch.payload.get("checkpoint", {})
+            if execution.snapshot["input"].get("assetPromptAgents"):
+                fixed = dict(fixed)
+                approved = checkpoint.get("approvedPrompts")
+                revising = checkpoint.get("promptReviewVersion") == ASSET_PROMPT_REVIEW_V2 and (
+                    checkpoint.get("round") or checkpoint.get("promptWork", {}).get("attempt")
+                )
+                if approved or revising:
+                    fixed.pop("visualGuide")
+                    fixed["asset"] = {key: fixed["asset"][key] for key in ("assetKey", "kind", "title")}
+                if approved:
+                    fixed["imageReviewChecks"] = {view: value["checks"] for view, value in approved.items()}
+                else:
+                    fixed["idea"] = Project.objects.values_list("idea", flat=True).get(pk=execution.task.schedule_id)
+            if candidate := checkpoint.get("candidateUploadId"):
+                views = ["frame"] if dispatch.payload["name"] == "shot_image" else sorted(checkpoint.get("views", {}))
+                fixed = {**fixed, "candidateUploadId": candidate, "imageReviewViews": [*views, "all"]}
+        return execution, fixed
 
     def active(self, execution):
         return configured_scheduler().workflow_is_current(execution.pk)
@@ -74,21 +97,38 @@ class AgentInputReads(AgentExecutionView):
     def post(self, request, executionId):
         data = validated(schema.AgentInputReadRequest, request.data)
         execution, fixed = self.accepted(executionId, data)
-        permitted = [ref for ref in input_refs(fixed) if ref["versionId"] == data["versionId"]]
+        candidate = None
+        if "uploadId" in data:
+            candidate = execution.dispatches.filter(
+                kind=DispatchKind.MANAGED, payload__name__in=IMAGE_REVIEW_WORKFLOWS,
+                payload__checkpoint__candidateUploadId=data["uploadId"],
+            )
+            if not candidate.exists():
+                raise NotFound()
+            upload = get_object_or_404(ExecutionUpload, pk=data["uploadId"], execution=execution)
+            identity = {"uploadId": upload.pk}
+        else:
+            upload = self.fixed_version_upload(execution, fixed, data["versionId"])
+            identity = {"versionId": data["versionId"]}
+        if not self.active(execution):
+            raise WorkflowConflict("Execution can no longer read fixed inputs.")
+        url, expires_at = sign_preview(upload, deadline_at=execution.deadline_at)
+        if not self.active(execution) or (candidate is not None and not candidate.exists()):
+            raise WorkflowConflict("Execution can no longer read fixed inputs.")
+        return Response(schema.AgentInputReadGrant({
+            **identity, "method": "GET", "url": url, "expiresAt": expires_at,
+            "contentType": upload.content_type, "sizeBytes": upload.size_bytes,
+        }).data, headers={"Cache-Control": "no-store"})
+
+    @staticmethod
+    def fixed_version_upload(execution, fixed, version_id):
+        permitted = [ref for ref in input_refs(fixed) if ref["versionId"] == version_id]
         if not permitted:
             raise NotFound()
         version = get_object_or_404(
-            AssetVersion.objects.select_related("upload", "asset"), pk=data["versionId"],
+            AssetVersion.objects.select_related("upload", "asset"), pk=version_id,
             asset__project_id=execution.task.schedule_id,
         )
         if not any(ref["assetKey"] == version.asset.asset_key and ref["kind"] == version.asset.kind for ref in permitted):
             raise NotFound()
-        if not self.active(execution):
-            raise WorkflowConflict("Execution can no longer read fixed inputs.")
-        url, expires_at = sign_preview(version.upload, deadline_at=execution.deadline_at)
-        if not self.active(execution):
-            raise WorkflowConflict("Execution can no longer read fixed inputs.")
-        return Response(schema.AgentInputReadGrant({
-            "versionId": version.pk, "method": "GET", "url": url, "expiresAt": expires_at,
-            "contentType": version.upload.content_type, "sizeBytes": version.upload.size_bytes,
-        }).data, headers={"Cache-Control": "no-store"})
+        return version.upload

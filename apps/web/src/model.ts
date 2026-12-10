@@ -115,10 +115,15 @@ export function viewKey(projectId: string, path: string[]) {
 
 // Task detail wording
 
-export function blockedMessage(reason: string | null | undefined) {
+export function blockedMessage(reason: string | null | undefined, executionMessage?: string | null) {
   if (!reason) return null
   if (reason === 'provider_jobs_unverified') return '待核查供应商任务：确认工作流和供应商作业已停止后才能重试。'
   if (reason === 'invalid_workflow_result') return '工作流结果未通过校验，需要人工处理后重试。'
+  if (reason === 'image_review_needs_confirmation') {
+    return executionMessage === 'The reviewer did not identify a view to revise.'
+      ? '审核意见没有指向可返工的视图，候选图尚未采用。'
+      : '候选图未获采用，已停止自动返工。'
+  }
   return `执行失败（${reason}），已停止自动重试。`
 }
 

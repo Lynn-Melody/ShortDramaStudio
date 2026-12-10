@@ -175,7 +175,7 @@
     },
     {
       "parameters": {
-        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"writer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for writer.\");\n}\nconst prompt = \"依据固定的分集大纲、全剧设定、人物和素材，按短剧编剧岗位约定返回本集分场正文 script。\" + '\\n' + JSON.stringify({  });\nconst sessionName = executionId + \"/writer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-script.draft\", role: \"screenwriter\", stepVersion: \"episode-script-draft-v1\", preserveTurns: [], inputRefs: [] } }];"
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"writer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for writer.\");\n}\nconst prompt = \"依据平台固定的分集大纲、全剧设定、人物、素材和上一集承接要点 previousEpisodeHandoff（如有），返回本集分场正文 script 与下集承接要点 nextEpisodeHandoff。简要交代本集结束时需要承接的人物状态及知情范围、关键道具归属与未解伏笔。只写剧本已经建立的事实，无需承接时返回空字符串。\" + '\\n' + JSON.stringify({  });\nconst sessionName = executionId + \"/writer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-script.draft\", role: \"screenwriter\", stepVersion: \"episode-script-draft-v2\", preserveTurns: [], inputRefs: [] } }];"
       },
       "id": "74b555cb-4ebb-5bc6-ab9a-ac2d1bdc58a5",
       "name": "编剧初稿 · prepare",
@@ -345,7 +345,7 @@
           "conditions": [
             {
               "id": "6d268a02-c4d0-5a39-8ccb-7e4fad0bc63d",
-              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"episode-script-draft-v1\" }}",
+              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"episode-script-draft-v2\" }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -445,7 +445,7 @@
     },
     {
       "parameters": {
-        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"reviewer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for reviewer.\");\n}\nconst prompt = \"依据平台固定的分集大纲、全剧设定、人物和素材审核分集剧本。\" + '\\n' + JSON.stringify({ draft: $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/reviewer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-script.review\", role: \"script_reviewer\", stepVersion: \"episode-script-review-v3\", preserveTurns: [], inputRefs: [] } }];"
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"reviewer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for reviewer.\");\n}\nconst prompt = \"依据平台固定的分集大纲、全剧设定、人物、素材和上一集承接要点 previousEpisodeHandoff（如有），审核分集剧本及同一稿的 nextEpisodeHandoff。核对本集承接和下集要点，将矛盾或遗漏的必需承接事实列为必改项。\" + '\\n' + JSON.stringify({ draft: $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/reviewer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-script.review\", role: \"script_reviewer\", stepVersion: \"episode-script-review-v3\", preserveTurns: [], inputRefs: [] } }];"
       },
       "id": "84a3ca0f-be0a-5c1d-bf50-c163196860ea",
       "name": "剧本初审 · prepare",
@@ -781,7 +781,7 @@
     },
     {
       "parameters": {
-        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"writer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for writer.\");\n}\nconst prompt = \"逐条回应审核意见，在 rationale 中说明取舍。若仅有可选建议且全部保留原稿，返回 action=retain。有改动时返回 action=revise 和完整 draft。有必改项时必须提交改稿。以本会话 draftTurn 指定轮次的完整回复为原稿。\" + '\\n' + JSON.stringify({ draftTurn: $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.turnNo, review: $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/writer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-script.revise\", role: \"screenwriter\", stepVersion: \"episode-script-revision-v1\", preserveTurns: [$(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.turnNo], inputRefs: [] } }];"
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"writer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for writer.\");\n}\nconst prompt = \"逐条回应审核意见，在 rationale 中说明取舍。若仅有可选建议且全部保留原稿，返回 action=retain。有改动时返回 action=revise 和完整 draft。有必改项时必须提交改稿。返工时参考平台固定的 previousEpisodeHandoff（如有），提交与改稿对应的 nextEpisodeHandoff。以本会话 draftTurn 指定轮次的完整回复为原稿。\" + '\\n' + JSON.stringify({ draftTurn: $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.turnNo, review: $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/writer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-script.revise\", role: \"screenwriter\", stepVersion: \"episode-script-revision-v2\", preserveTurns: [$(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.turnNo], inputRefs: [] } }];"
       },
       "id": "a509192d-d42b-5230-91cd-cd804e7a139a",
       "name": "编剧返工 · prepare",
@@ -951,7 +951,7 @@
           "conditions": [
             {
               "id": "7b9a7a19-c456-5ce7-b4e6-848c1b1e3a99",
-              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"episode-script-revision-v1\" }}",
+              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"episode-script-revision-v2\" }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -1084,7 +1084,7 @@
     },
     {
       "parameters": {
-        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"reviewer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for reviewer.\");\n}\nconst prompt = \"依据平台固定的分集大纲、全剧设定、人物和素材审核分集剧本。按本会话 reviewTurn 指定轮次的初稿及意见复审改稿。\" + '\\n' + JSON.stringify({ reviewTurn: $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.turnNo, revision: $(\"\\u7f16\\u5267\\u8fd4\\u5de5 \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/reviewer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-script.recheck\", role: \"script_reviewer\", stepVersion: \"episode-script-review-v3\", preserveTurns: [$(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.turnNo], inputRefs: [] } }];"
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"reviewer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for reviewer.\");\n}\nconst prompt = \"依据平台固定的分集大纲、全剧设定、人物、素材和上一集承接要点 previousEpisodeHandoff（如有），审核分集剧本及同一稿的 nextEpisodeHandoff。核对本集承接和下集要点，将矛盾或遗漏的必需承接事实列为必改项。按本会话 reviewTurn 指定轮次的初稿及意见复审改稿。\" + '\\n' + JSON.stringify({ reviewTurn: $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.turnNo, revision: $(\"\\u7f16\\u5267\\u8fd4\\u5de5 \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/reviewer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-script.recheck\", role: \"script_reviewer\", stepVersion: \"episode-script-review-v3\", preserveTurns: [$(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.turnNo], inputRefs: [] } }];"
       },
       "id": "a9aaf8be-b9f9-5318-b972-8acb00b32f61",
       "name": "剧本复审 · prepare",

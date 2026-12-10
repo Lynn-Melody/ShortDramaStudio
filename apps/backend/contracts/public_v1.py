@@ -17,7 +17,8 @@ KIND_FILTERS = ("visual", *ASSET_KINDS, "delivery")
 ASSET_SCOPES = ("current", "shared", "all", "episode")
 RESOLVED_SCOPES = ("shared", "all", "episode")
 DOCUMENT_KINDS = ("plan", "script", "breakdown")
-ERROR_CODES = ("project_conflict", "project_completed", "retry_unavailable", "provider_check_pending")
+ERROR_CODES = ("project_conflict", "project_completed", "retry_unavailable", "provider_check_pending",
+               "character_voice_choice_conflict")
 IDEA_MAX_LENGTH = 10_000
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -269,6 +270,11 @@ class ExecutionSummary(s.Serializer):
     retryable = s.BooleanField(allow_null=True)
     providerJobs = ExecutionProviderJob(many=True)
     providerJobsCheckedAt = s.DateTimeField(allow_null=True)
+
+
+class CharacterVoiceChoice(Object):
+    executionId = UUID()
+    versionId = UUID(allow_null=True, help_text="Choose an audition, or null to reject this batch.")
 
 
 class TaskDetail(TaskNode):

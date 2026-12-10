@@ -46,6 +46,10 @@ def authorize_upload(execution, *, slot, size_bytes, content_type):
         raise ValidationError({"slot": "This task does not produce media outputs."})
     if task_type == "episode_edit" and slot not in DELIVERY_KINDS:
         raise ValidationError({"slot": "Expected video, subtitles or timeline."})
+    return execution_upload_grant(execution, slot=slot, size_bytes=size_bytes, content_type=content_type)
+
+
+def execution_upload_grant(execution, *, slot, size_bytes, content_type):
     scheduler = configured_scheduler()
     upload = _allocate_upload(scheduler, execution, slot, size_bytes, content_type)
     url, headers, expires_at = sign_upload(upload, execution.deadline_at)

@@ -18,8 +18,11 @@ def items(schema, minimum=0):
     return {"type": "array", "items": schema, "minItems": minimum}
 
 
+CHARACTER_PROFILE = record(name=TITLE, profile=TEXT)
+CHARACTER_PROFILE["properties"]["voiceDescription"] = {**TEXT, "minLength": 20, "maxLength": 1000}
+
 DRAFT = record(
-    title=TITLE, world=TEXT, characters=items(record(name=TITLE, profile=TEXT)),
+    title=TITLE, world=TEXT, characters=items(CHARACTER_PROFILE),
     episodes=items(record(title=TITLE, outline=TEXT), 1),
 )
 ISSUE = record(location=TEXT, evidence=TEXT, impact=TEXT, acceptance=TEXT)
@@ -38,6 +41,7 @@ REVISION = {"type": "object", "oneOf": [
 ART = record(visualGuide=TEXT, assets=items(record(
     assetKey=ASSET_KEY, kind={"enum": ["character", "scene", "prop"]}, title=TITLE, description=TEXT,
 )))
+ART["properties"]["assets"]["items"]["properties"]["reverseViewPrompt"] = TEXT
 
 ROLE_VERSIONS = {
     "screenwriter": {"series-plan-draft-v1": DRAFT, "series-plan-revision-v1": REVISION},
@@ -64,8 +68,9 @@ def data(node):
     return f"{first(node)}.result.data"
 
 
-def reviewed_draft(graph, entry, key, draft_instruction, review_context, *, review_version):
-    draft = graph.agent(entry, name="编剧初稿", role="screenwriter", version=f"{key}-draft-v1",
+def reviewed_draft(graph, entry, key, draft_instruction, review_context, *, review_version,
+                   version="v1", revision_instruction=REVISION_PROMPT):
+    draft = graph.agent(entry, name="编剧初稿", role="screenwriter", version=f"{key}-draft-{version}",
                         key=f"{key}.draft", agent="writer", prompt=prompt(draft_instruction), x=880, y=0)
     review = graph.agent(draft, name="剧本初审", role="script_reviewer", version=review_version,
                          key=f"{key}.review", agent="reviewer",
@@ -74,10 +79,10 @@ def reviewed_draft(graph, entry, key, draft_instruction, review_context, *, revi
     graph.connect(review, approved)
     revisable = graph.check("初审可定向返工", f"{data(review)}.decision === 'REVISE'", (2640, 600))
     graph.connect(approved, revisable, 1)
-    revision = graph.agent(revisable, name="编剧返工", role="screenwriter", version=f"{key}-revision-v1",
+    revision = graph.agent(revisable, name="编剧返工", role="screenwriter", version=f"{key}-revision-{version}",
                            key=f"{key}.revise", agent="writer",
                            preserve=f"[{first(draft)}.turnNo]",
-                           prompt=prompt(REVISION_PROMPT + "以本会话 draftTurn 指定轮次的完整回复为原稿。",
+                           prompt=prompt(revision_instruction + "以本会话 draftTurn 指定轮次的完整回复为原稿。",
                                          draftTurn=f"{first(draft)}.turnNo", review=data(review)), x=880, y=800)
     retained = graph.check("编剧保留原稿", f"{data(revision)}.action === 'retain'", (2420, 800))
     graph.connect(revision, retained)
