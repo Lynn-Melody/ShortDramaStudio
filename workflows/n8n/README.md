@@ -33,7 +33,7 @@ python workflows/n8n/t08/generate.py --check
 | 平台接单、状态和回传 | T08 platform workflow | `Authorization` | `Bearer <STUDIO_WORKFLOW_SERVICE_TOKEN>` |
 | Agent 接单和轮询 | T08 Agent run | `Authorization` | `Bearer <STUDIO_AGENT_RUN_TOKEN>` |
 
-在「Agent configuration」节点填入已启动的 `writer`、`reviewer` 和 `artDirector` 的 UUID。工作流使用 `series-plan-draft-v1`、`series-plan-review-v1`、`series-plan-revision-v1` 和 `series-plan-art-v1` 的岗位契约，配置源见 [series_plan.py](t08/series_plan.py)。同一执行中，编剧和审核各使用自己的会话。改稿和复审使用新的步骤键，并保留各自的上一轮。仅有可选意见时，编剧可说明理由并保留初稿。有必改项却保留初稿，或复审仍有未处理意见时，回传 `script_review_limit`。美术接到的是最终采用稿。
+在「Agent configuration」节点填入已启动的 `writer`、`reviewer` 和 `artDirector` 的 UUID。全剧审核使用 `series-plan-review-v2`，分集审核使用 `episode-script-review-v3`。导入新版工作流前先更新岗位注册。同一执行中，编剧和审核使用独立会话。改稿按轮次读取编剧原稿，复审保留原审核轮次。`PASS` 直接采用编剧稿，可选建议记录在会话中。`REVISE` 触发一次定向返工，改稿保留原稿或复审仍需返工时回传 `script_review_limit`。`REJECT` 回传 `script_review_rejected`。美术接到的是最终采用稿。
 
 接单响应只有 `accepted` 会进入生产。Agent 调用前检查平台活动状态，保留 Worker 派发中的原始截止时间，由 Agent 平台授权校验。已经接单的 Agent 轮询至终态或截止时间。网络或外呼状态不明时由平台超时处理，并按 [调用与核查](../../docs/agent-service-api.md#调用与核查)保留证据。请使用工作台重试入口进行新的执行。
 
