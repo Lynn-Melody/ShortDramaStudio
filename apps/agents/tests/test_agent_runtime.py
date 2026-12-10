@@ -1,6 +1,6 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from importlib import import_module
 from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
@@ -399,12 +399,13 @@ def test_production_writer_uses_published_prompts_and_the_preserved_draft(harnes
     assert "## 分集剧本" not in planning_prompt
 
 
-def test_production_script_review_uses_read_only_contract(harness, settings, monkeypatch):
+def test_production_script_review_uses_read_only_contract(harness, settings):
     platform, manage, runner = harness
-    workflows = Path(__file__).resolve().parents[3] / "workflows/n8n/t08"
-    monkeypatch.syspath_prepend(str(workflows))
-    versions = import_module("generate").role_registry()["script_reviewer"]
-    settings.AGENT_ROLE_REGISTRY = {**settings.AGENT_ROLE_REGISTRY, "script_reviewer": versions}
+    contract_path = Path(__file__).resolve().parents[3] / "contracts/script-review-v2.schema.json"
+    review_contract = json.loads(contract_path.read_text(encoding="utf-8"))
+    settings.AGENT_ROLE_REGISTRY = {
+        **settings.AGENT_ROLE_REGISTRY, "script_reviewer": {"episode-script-review-v3": review_contract},
+    }
     issue = {
         "location": "Episode 1, scene 2", "description": "Mei identifies someone she has not seen",
         "severity": "major", "evidence": "Mei: I saw your mother.",
@@ -427,7 +428,7 @@ def test_production_script_review_uses_read_only_contract(harness, settings, mon
     assert "## 生产协作规则" in saved.snapshot["systemPrompt"]
     assert saved.attempts.get(phase="answer").manifest["productionPromptVersion"] == "script-reviewer-v1"
 
-    validator = Draft202012Validator(versions["series-plan-review-v2"])
+    validator = Draft202012Validator(review_contract)
     assert validator.is_valid(review)
     assert validator.is_valid({**review, "decision": "REJECT", "requiredChanges": [{**issue, "severity": "critical"}]})
     assert validator.is_valid({"decision": "PASS", "suggestions": [{**issue, "severity": "minor"}], "requiredChanges": []})

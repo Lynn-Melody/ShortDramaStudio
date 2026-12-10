@@ -1,6 +1,8 @@
 """Series planning steps, Agent schemas and fixed local responses."""
 
-from graph import Graph, failed, first
+import json
+
+from graph import ROOT, Graph, failed, first
 
 TEXT = {"type": "string", "minLength": 1, "pattern": r"\S"}
 TITLE = {**TEXT, "maxLength": 200}
@@ -28,20 +30,7 @@ REVIEW = {"type": "object", "oneOf": [
 ]}
 
 
-def review_issue(severity):
-    return record(
-        location=TEXT, description=TEXT, severity={"const": severity}, evidence=TEXT,
-        impact=TEXT, suggestion=TEXT, acceptance=TEXT, afterExample=TEXT,
-    )
-
-
-REVIEW_V2 = {"type": "object", "oneOf": [
-    record(decision={"const": "PASS"}, suggestions=items(review_issue("minor")), requiredChanges={"const": []}),
-    record(decision={"const": "REVISE"}, suggestions=items(review_issue("minor")),
-           requiredChanges=items(review_issue("major"), 1)),
-    record(decision={"const": "REJECT"}, suggestions=items(review_issue("minor")),
-           requiredChanges=items(review_issue("critical"), 1)),
-]}
+REVIEW_V2 = json.loads((ROOT.parent.parent / "contracts/script-review-v2.schema.json").read_text(encoding="utf-8"))
 REVISION = {"type": "object", "oneOf": [
     record(action={"const": "retain"}, rationale=TEXT),
     record(action={"const": "revise"}, rationale=TEXT, draft=DRAFT),
@@ -66,8 +55,6 @@ ART_PROMPT = "结合固定 Idea 和已采用的全剧规划，交付 visualGuide
 
 
 def prompt(instruction, **context):
-    import json
-
     return json.dumps(instruction, ensure_ascii=False) + " + '\\n' + JSON.stringify({ " + ", ".join(
         f"{name}: {value}" for name, value in context.items()
     ) + " })"
