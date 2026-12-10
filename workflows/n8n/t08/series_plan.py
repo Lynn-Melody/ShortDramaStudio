@@ -84,8 +84,8 @@ def reviewed_draft(graph, entry, key, draft_instruction, review_context, *, revi
     reviewed = graph.agent(retained, name="剧本复审", role="script_reviewer", version=review_version,
                            key=f"{key}.recheck", agent="reviewer", branch=1,
                            preserve=f"[{first(review)}.turnNo]",
-                           prompt=prompt(review_context + "复核改稿及此前意见。", original=data(draft),
-                                         priorReview=data(review), revision=data(revision)), x=880, y=1200)
+                           prompt=prompt(review_context + "按本会话 reviewTurn 指定轮次的初稿及意见复审改稿。",
+                                         reviewTurn=f"{first(review)}.turnNo", revision=data(revision)), x=880, y=1200)
     reapproved = graph.check("复审通过", f"{data(reviewed)}.decision === 'PASS'", (2420, 1200))
     graph.connect(reviewed, reapproved)
     recheck_rejected = graph.check("复审拒绝", f"{data(reviewed)}.decision === 'REJECT'", (2640, 1400))

@@ -34,7 +34,7 @@
 
 剧本审核的发布步骤为 `series-plan-review-v2` 和 `episode-script-review-v3`。部署时用 T08 的 `generate.py --roles-env` 刷新岗位注册，再启用新版工作流。旧工作流仍可使用原审核契约。新版使用固定的审核提示词，每条意见包含位置、问题描述、严重程度、修改前原文、实际影响、修改建议、验收条件和局部改后示例。审核输出只允许意见字段，详见[审核结果契约](../contracts/script-review-v2.schema.json)。
 
-`PASS` 直接采用编剧稿，可附不触发返工的建议。`REVISE` 允许一次定向改稿，由同一审核会话复核。`REJECT` 表示需要上游决定，以 `script_review_rejected` 阻塞；复审继续要求返工时以 `script_review_limit` 阻塞。只有编剧的初稿或完整改稿可被采用。
+`PASS` 直接采用编剧稿，可附不触发返工的建议。`REVISE` 允许一次定向改稿，由同一审核会话复核。新版复审请求携带完整改稿及 `reviewTurn`，并由 `preserveTurns` 保留初审轮次中的原稿和意见。`REJECT` 表示需要上游决定，以 `script_review_rejected` 阻塞。复审继续要求返工时以 `script_review_limit` 阻塞。只有编剧的初稿或完整改稿可被采用。
 
 部署注册 `STUDIO_AGENT_MODELS` 和 `STUDIO_AGENT_ROLES` 两个 JSON 对象。默认两者均为空。无默认 Agent。模型按 ID 配置 `name`、`adapter`、`provider` 和 `pool`，可设 `model`、`parallelism`（默认 1）、`contextLimit`、`outputLimit`、`timeoutSeconds`。同供应商账号和模型池的模型须使用同一 `provider/pool` 和并发数。Agent Worker 按数据库中的池和项目轮转，未知调用保留并发名额，待查清后释放。
 

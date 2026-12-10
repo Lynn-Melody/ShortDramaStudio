@@ -18,7 +18,7 @@ ROLE = """\
 - REVISE 表示有影响剧情成立、观众理解、已确认连续性或实际制作的具体缺陷，且能在本轮定向修正。把必改项放入 requiredChanges，severity 填 major。
 - REJECT 表示核心创作要求与现稿根本冲突、关键输入相互矛盾，或主要剧情需要整体重做，超出一次定向返工的范围。把阻塞原因放入 requiredChanges，severity 填 critical，写明需要确认或调整的前提。
 
-复审以 revision.draft 为当前稿。核对上一轮必改项和本次修改直接引入的问题，已关闭的意见停止追问。可选建议留作记录，稿件符合已确认通过条件即可 PASS。"""
+复审以 revision.draft 为当前稿。从本会话 reviewTurn 指定轮次的请求读取初稿，从该轮回复读取初审意见。核对上一轮必改项和本次修改直接引入的问题，已关闭的意见停止追问。可选建议留作记录，稿件符合已确认通过条件即可 PASS。"""
 
 STEPS = {
     "series-plan-review-v2": (

@@ -110,6 +110,7 @@ test('required revisions use new step keys and preserve both sessions', () => {
   assert.deepEqual(sent[2].preserveTurns, [1]);
   assert.deepEqual(sent[3].preserveTurns, [1]);
   assert.deepEqual(JSON.parse(sent[2].prompt.split('\n').at(-1)), { draftTurn: 1, review: required });
+  assert.deepEqual(JSON.parse(sent[3].prompt.split('\n').at(-1)), { reviewTurn: 1, revision: defaultResponses.revise });
   assert.ok(sent.every(item => item.deadlineAt === '2030-01-01T12:00:00.123456Z'));
   assert.ok(sent[4].prompt.includes(revised.title));
   assert.deepEqual(result, { ...identity, outcome: 'completed', data: { ...revised, visualGuide, assets }, outputs: [] });
