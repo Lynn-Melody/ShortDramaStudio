@@ -18,10 +18,15 @@ const runIds = {
   reviewer: 'dea98897-cd90-4e27-9d61-3078e27930d8',
   artDirector: '35209953-cc4f-43e2-b8f3-915fc8ab9833',
 };
-const issue = { location: 'Episode 1', evidence: 'No choice', impact: 'No turn', acceptance: 'Add a choice' };
-const approve = { decision: '通过', suggestions: [], requiredChanges: [] };
-const optional = { decision: '建议修改', suggestions: [issue], requiredChanges: [] };
-const required = { decision: '定向返工', suggestions: [], requiredChanges: [issue] };
+const issue = {
+  location: 'Episode 1', description: 'Mei boards without a reason', evidence: 'Mei boards the train.',
+  impact: 'The audience cannot follow the choice', suggestion: 'Give her a reason to board',
+  acceptance: 'The choice follows from the scene', afterExample: 'Mei hears her brother call from the train.',
+};
+const approve = { decision: 'PASS', suggestions: [], requiredChanges: [] };
+const optional = { ...approve, suggestions: [{ ...issue, severity: 'minor' }] };
+const required = { decision: 'REVISE', suggestions: [], requiredChanges: [{ ...issue, severity: 'major' }] };
+const rejected = { decision: 'REJECT', suggestions: [], requiredChanges: [{ ...issue, severity: 'critical' }] };
 const defaultResponses = {
   draft,
   review: approve,
@@ -108,19 +113,30 @@ test('required revisions use new step keys and preserve both sessions', () => {
   assert.equal(sent[3].sessionName, sent[1].sessionName);
   assert.deepEqual(sent[2].preserveTurns, [1]);
   assert.deepEqual(sent[3].preserveTurns, [1]);
+  assert.deepEqual(JSON.parse(sent[2].prompt.split('\n').at(-1)), { draftTurn: 1, review: required });
+  assert.deepEqual(JSON.parse(sent[3].prompt.split('\n').at(-1)), { reviewTurn: 1, revision: defaultResponses.revise });
   assert.ok(sent.every(item => item.deadlineAt === '2030-01-01T12:00:00.123456Z'));
   assert.ok(sent[4].prompt.includes(revised.title));
   assert.deepEqual(result, { ...identity, outcome: 'completed', data: { ...revised, visualGuide, assets }, outputs: [] });
 });
 
-test('advice may be declined, but mandatory changes cannot be retained', () => {
+test('optional notes do not start a revision, and mandatory changes cannot be retained', () => {
   const retain = { action: 'retain', rationale: 'Retain the draft.' };
   const accepted = execute({ ...defaultResponses, review: optional, revise: retain });
-  assert.equal(accepted.sent.length, 4);
+  assert.equal(accepted.sent.length, 3);
   assert.equal(accepted.result.data.title, draft.title);
   const failed = execute({ ...defaultResponses, review: required, revise: retain });
   assert.equal(failed.sent.length, 3);
   assert.equal(failed.result.errorCode, 'script_review_limit');
+});
+
+test('rejection stops before revision or adoption, including on recheck', () => {
+  const first = execute({ ...defaultResponses, review: rejected });
+  assert.deepEqual(first.sent.map(item => item.stepKey), ['series-plan.draft', 'series-plan.review']);
+  assert.equal(first.result.errorCode, 'script_review_rejected');
+  const second = execute({ ...defaultResponses, review: required, recheck: rejected });
+  assert.equal(second.sent.length, 4);
+  assert.equal(second.result.errorCode, 'script_review_rejected');
 });
 
 test('re-review requiring changes ends without calling art', () => {
@@ -153,9 +169,10 @@ test('episode script review checks each handoff against its draft and adopts the
     { workflow: episodeWorkflow, taskType: 'episode_script' },
   );
   assert.deepEqual(sent.map(item => item.stepVersion), [
-    'episode-script-draft-v2', 'episode-script-review-v2', 'episode-script-revision-v2', 'episode-script-review-v2',
+    'episode-script-draft-v2', 'episode-script-review-v3', 'episode-script-revision-v2', 'episode-script-review-v3',
   ]);
   assert.ok(sent.every(item => item.prompt.includes('previousEpisodeHandoff')));
+  assert.deepEqual(JSON.parse(sent[2].prompt.split('\n')[1]), { draftTurn: 1, review: required });
   assert.deepEqual(JSON.parse(sent[1].prompt.split('\n')[1]).draft, original);
   assert.deepEqual(JSON.parse(sent[3].prompt.split('\n')[1]).revision, revision);
   assert.deepEqual(result, { ...identity, outcome: 'completed', data: draft, outputs: [] });

@@ -122,6 +122,7 @@ def manifest(run, payload, phase, summary=None):
     used_summary = payload.get("summary")
     return {
         "phase": phase, "configVersion": snapshot["configVersion"], "modelId": snapshot["model"]["id"],
+        **({"productionPromptVersion": snapshot["productionPromptVersion"]} if "productionPromptVersion" in snapshot else {}),
         "skillVersions": [{"id": skill["id"], "version": skill["version"]} for skill in snapshot["skills"]],
         "inputRefs": snapshot["inputRefs"], "historyTurns": [row["turnNo"] for row in payload.get("history", [])],
         "summarySourceTurns": sorted({

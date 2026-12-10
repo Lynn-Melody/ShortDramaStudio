@@ -1,3 +1,4 @@
+import json
 from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -11,6 +12,7 @@ from django.db import connection, connections
 from django.utils import timezone
 from drf_spectacular.generators import SchemaGenerator
 from drf_spectacular.renderers import OpenApiYamlRenderer
+from jsonschema import Draft202012Validator
 from rest_framework.test import APIClient
 
 from agent_service import intake, queue
@@ -444,6 +446,79 @@ def test_platform_outage_inactive_execution_and_late_completion(harness):
     Run.objects.filter(pk=run.pk).update(next_action_at=timezone.now())
     worker.process(*queue.claim())
     assert Run.objects.get(pk=accepted["id"]).reply == "late reply"
+
+
+def test_production_writer_uses_published_prompts_and_the_preserved_draft(harness, settings):
+    platform, manage, runner = harness
+    versions = settings.AGENT_ROLE_REGISTRY["screenwriter"]
+    versions.update({"episode-script-draft-v2": SCHEMA, "episode-script-revision-v2": SCHEMA,
+                     "series-plan-draft-v1": SCHEMA})
+    skill = manage.post(f"{MANAGE}/skills", {"name": "Formatting", "content": "Mounted rule"}, format="json").json()
+    agent_id = create_agent(manage, [skill["id"]])
+    seen = []
+
+    class Spy(FixedAdapter):
+        def submit(self, key, phase, payload, timeout):
+            seen.append(payload)
+            return super().submit(key, phase, payload, timeout)
+
+    worker = Worker(platform, adapters=Spy)
+    body = request(agent_id, platform, sessionName="Episode 1")
+    draft = post_run(runner, {**body, "stepVersion": "episode-script-draft-v2"})
+    assert worker.tick()
+    revision = post_run(runner, {
+        **body, "stepKey": "revise", "stepVersion": "episode-script-revision-v2",
+        "prompt": '根据第 1 轮的原稿处理审核意见。\n{"draftTurn":1,"review":"补齐钥匙去向"}', "preserveTurns": [1],
+    })
+    assert revision["sessionId"] == draft["sessionId"]
+    assert worker.tick()
+    assert "nextEpisodeHandoff" in seen[0]["systemPrompt"]
+    assert "定向改稿" in seen[1]["systemPrompt"]
+    assert "Fixed reply" not in seen[1]["prompt"]
+    assert seen[1]["history"][0]["reply"] == "Fixed reply"
+    assert all(payload["skills"] == [] and "## 生产协作规则" in payload["systemPrompt"] for payload in seen)
+    assert Attempt.objects.get(run_id=revision["id"], phase="answer").manifest["productionPromptVersion"] == "screenwriter-v1"
+    planning = post_run(runner, request(agent_id, platform, stepVersion="series-plan-draft-v1"))
+    planning_prompt = Run.objects.get(pk=planning["id"]).snapshot["systemPrompt"]
+    assert "## 全剧规划" in planning_prompt
+    assert "## 分集剧本" not in planning_prompt
+
+
+def test_production_script_review_uses_read_only_contract(harness, settings):
+    platform, manage, runner = harness
+    contract_path = Path(__file__).resolve().parents[3] / "contracts/script-review-v2.schema.json"
+    review_contract = json.loads(contract_path.read_text(encoding="utf-8"))
+    settings.AGENT_ROLE_REGISTRY = {
+        **settings.AGENT_ROLE_REGISTRY, "script_reviewer": {"episode-script-review-v3": review_contract},
+    }
+    issue = {
+        "location": "Episode 1, scene 2", "description": "Mei identifies someone she has not seen",
+        "severity": "major", "evidence": "Mei: I saw your mother.",
+        "impact": "The reveal contradicts the earlier scene", "suggestion": "Use what Mei actually saw",
+        "acceptance": "Mei does not know the person's identity", "afterExample": "Mei: Someone boarded.",
+    }
+    review = {"decision": "REVISE", "suggestions": [], "requiredChanges": [issue]}
+    settings.AGENT_MODEL_REGISTRY["fixed"]["response"] = review
+    skill = manage.post(f"{MANAGE}/skills", {"name": "Old rules", "content": "Mounted rule"}, format="json").json()
+    agent_id = create_agent(manage, [skill["id"]])
+    body = {**request(agent_id, platform, sessionName="Episode 1 review"), "role": "script_reviewer",
+            "stepVersion": "episode-script-review-v3"}
+    accepted = post_run(runner, body)
+    worker = Worker(platform)
+    assert worker.tick()
+    saved = Run.objects.get(pk=accepted["id"])
+    assert saved.result["data"] == review
+    assert saved.snapshot["skills"] == []
+    assert "## 分集剧本审核" in saved.snapshot["systemPrompt"]
+    assert "## 生产协作规则" in saved.snapshot["systemPrompt"]
+    assert saved.attempts.get(phase="answer").manifest["productionPromptVersion"] == "script-reviewer-v1"
+
+    validator = Draft202012Validator(review_contract)
+    assert validator.is_valid(review)
+    assert validator.is_valid({**review, "decision": "REJECT", "requiredChanges": [{**issue, "severity": "critical"}]})
+    assert validator.is_valid({"decision": "PASS", "suggestions": [{**issue, "severity": "minor"}], "requiredChanges": []})
+    assert not validator.is_valid({**review, "draft": {"script": "Overwritten"}})
+    assert not validator.is_valid({**review, "requiredChanges": [{k: v for k, v in issue.items() if k != "afterExample"}]})
 
 
 def test_summary_records_sources_and_preserves_original_history(harness, settings):

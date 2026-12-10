@@ -1,7 +1,9 @@
 """Structured production after series planning."""
 
 from graph import Graph, failed, first
-from series_plan import ASSET_KEY, REVIEW, REVISION_PROMPT, TEXT, TITLE, data, items, prompt, record, reviewed_draft
+from series_plan import (
+    ASSET_KEY, REVIEW, REVIEW_V2, REVISION_PROMPT, TEXT, TITLE, data, items, prompt, record, reviewed_draft,
+)
 
 IDENTIFIER = {"type": "string", "maxLength": 100, "pattern": r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"}
 ASSET = record(assetKey=ASSET_KEY, kind={"enum": ["character", "scene", "prop"]},
@@ -44,7 +46,9 @@ ROLE_VERSIONS = {
         "episode-script-draft-v2": SCRIPT_WITH_HANDOFF,
         "episode-script-revision-v2": SCRIPT_REVISION_WITH_HANDOFF,
     },
-    "script_reviewer": {"episode-script-review-v1": REVIEW, "episode-script-review-v2": REVIEW},
+    "script_reviewer": {
+        "episode-script-review-v1": REVIEW, "episode-script-review-v2": REVIEW, "episode-script-review-v3": REVIEW_V2,
+    },
     "director": {"episode-breakdown-v1": BREAKDOWN, "episode-breakdown-v2": BREAKDOWN_V2},
 }
 
@@ -61,7 +65,7 @@ def episode_script(agent_ids=None):
         "依据平台固定的分集大纲、全剧设定、人物、素材和上一集承接要点 previousEpisodeHandoff（如有），"
         "审核分集剧本及同一稿的 nextEpisodeHandoff。核对本集承接和下集要点，"
         "将矛盾或遗漏的必需承接事实列为必改项。",
-        version="v2",
+        review_version="episode-script-review-v3", version="v2",
         revision_instruction=REVISION_PROMPT + "返工时参考平台固定的 previousEpisodeHandoff（如有），"
         "提交与改稿对应的 nextEpisodeHandoff。",
     )

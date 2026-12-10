@@ -9,7 +9,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from . import registry
+from . import registry, screenwriter, script_reviewer
 from .errors import AgentError, conflict
 from .configuration import current_config, current_skills
 from .models import Agent, ExecutionFence, Pool, RequestReceipt, Run, Session
@@ -18,6 +18,7 @@ from .redact import redact
 
 
 REPLAY_RETENTION = timedelta(days=7)
+PRODUCTION_PROMPTS = {"screenwriter": screenwriter, "script_reviewer": script_reviewer}
 
 
 def scope_for(data):
@@ -115,7 +116,11 @@ def accept(data, caller, platform=None):
                 raise ValidationError({"role": ["Image review requires a visual model and an authorized candidate upload."]})
             if views := fixed_input.get("imageReviewViews"):
                 role_schema = registry.restrict_image_review_views(role_schema, views)
-        skills = current_skills(config.skill_ids, lock=True)
+        prompt_definition = PRODUCTION_PROMPTS.get(data["role"])
+        production_prompt = prompt_definition.system_prompt(data["stepVersion"]) if prompt_definition else None
+        system_prompt = config.prompt if production_prompt is None else production_prompt
+        skill_ids = config.skill_ids if production_prompt is None else []
+        skills = current_skills(skill_ids, lock=True) if skill_ids else {}
         prompt = redact(data["prompt"])
         if "sessionName" in data:
             if redact(data["sessionName"]) != data["sessionName"]:
@@ -132,7 +137,7 @@ def accept(data, caller, platform=None):
         )
         logged_skills = [
             {"id": key, "version": skills[key].version, "name": redact(skills[key].name),
-             "content": redact(skills[key].content)} for key in config.skill_ids
+             "content": redact(skills[key].content)} for key in skill_ids
         ]
         now = timezone.now()
         run = Run.objects.create(
@@ -141,7 +146,8 @@ def accept(data, caller, platform=None):
                 "scope": scope, "prompt": prompt, "inputRefs": data["inputRefs"],
                 "fixedInput": redact(fixed_input), "preserveTurns": data["preserveTurns"],
                 "role": data["role"], "stepVersion": data["stepVersion"], "schema": role_schema,
-                "configVersion": config.version, "systemPrompt": redact(config.prompt),
+                "configVersion": config.version, "systemPrompt": redact(system_prompt),
+                **({"productionPromptVersion": prompt_definition.PROMPT_VERSION} if production_prompt is not None else {}),
                 "skills": logged_skills, "model": model, "tools": [],
             },
         )

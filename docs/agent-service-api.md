@@ -28,6 +28,14 @@
 
 ## 模型和岗位配置
 
+生产编剧的全剧规划和分集编剧步骤内置公共生产规则、编剧规则和步骤指令。使用原有编剧 Agent 绑定、启停和模型配置，接单快照固定实际系统提示词及其发布版本。登记为生产编剧的步骤使用发布规则，管理端的自由提示词和挂载技能适用于其余兼容步骤。分集 v2 沿用随稿交付的承接要点。岗位输出契约和已接单的运行快照继续有效。
+
+编剧改稿沿用初稿会话。新版 n8n 工作流用 `draftTurn` 标出初稿轮次，以 `preserveTurns` 保留完整原文，改稿请求只携带指令、轮次和审核意见。审核和复审继续使用同一审核会话。
+
+剧本审核的发布步骤为 `series-plan-review-v2` 和 `episode-script-review-v3`。部署时用 T08 的 `generate.py --roles-env` 刷新岗位注册，再启用新版工作流。旧工作流仍可使用原审核契约。新版使用固定的审核提示词，每条意见包含位置、问题描述、严重程度、修改前原文、实际影响、修改建议、验收条件和局部改后示例。审核输出只允许意见字段，详见[审核结果契约](../contracts/script-review-v2.schema.json)。
+
+`PASS` 直接采用编剧稿，可附不触发返工的建议。`REVISE` 允许一次定向改稿，由同一审核会话复核。新版复审请求携带完整改稿及 `reviewTurn`，并由 `preserveTurns` 保留初审轮次中的原稿和意见。`REJECT` 表示需要上游决定，以 `script_review_rejected` 阻塞。复审继续要求返工时以 `script_review_limit` 阻塞。只有编剧的初稿或完整改稿可被采用。
+
 关键素材审核使用 `image_reviewer/global-image-review-v1`，分镜图审核使用 `image_reviewer/shot-image-review-v1`。Agent 在接单时固定当前候选的上传 ID，通过 `agent-input-reads` 申请限时只读 URL 并读取该候选字节。该接口分别用 `uploadId` 读取当前原生图片执行的候选，用 `versionId` 读取执行已固定的参考版本，请求提供其中一个。
 
 候选图就绪后，平台在 `agent-context` 的 `fixedInput.imageReviewViews` 中给出本轮候选视图及 `all`。Agent 接单时将该集合纳入输出 Schema，并用同一份快照向模型提供要求和校验结果。审核意见的 `view` 必须在该集合中，后续返工只使用校验通过的结果。缺少此字段的旧平台仍按注册的岗位 Schema 校验。

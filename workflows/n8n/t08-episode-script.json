@@ -445,7 +445,7 @@
     },
     {
       "parameters": {
-        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"reviewer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for reviewer.\");\n}\nconst prompt = \"依据平台固定的分集大纲、全剧设定、人物、素材和上一集承接要点 previousEpisodeHandoff（如有），审核分集剧本及同一稿的 nextEpisodeHandoff。核对本集承接和下集要点，将矛盾或遗漏的必需承接事实列为必改项。decision 只能为通过、建议修改、定向返工。将可选意见放进 suggestions、必改项放进 requiredChanges。每条意见填写 location、evidence、impact、acceptance。通过时两个数组为空。\" + '\\n' + JSON.stringify({ draft: $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/reviewer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-script.review\", role: \"script_reviewer\", stepVersion: \"episode-script-review-v2\", preserveTurns: [], inputRefs: [] } }];"
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"reviewer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for reviewer.\");\n}\nconst prompt = \"依据平台固定的分集大纲、全剧设定、人物、素材和上一集承接要点 previousEpisodeHandoff（如有），审核分集剧本及同一稿的 nextEpisodeHandoff。核对本集承接和下集要点，将矛盾或遗漏的必需承接事实列为必改项。\" + '\\n' + JSON.stringify({ draft: $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/reviewer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-script.review\", role: \"script_reviewer\", stepVersion: \"episode-script-review-v3\", preserveTurns: [], inputRefs: [] } }];"
       },
       "id": "84a3ca0f-be0a-5c1d-bf50-c163196860ea",
       "name": "剧本初审 · prepare",
@@ -615,7 +615,7 @@
           "conditions": [
             {
               "id": "a679a0b2-3ee7-523a-8ee5-9aafa443fc73",
-              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"episode-script-review-v2\" }}",
+              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"episode-script-review-v3\" }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -674,7 +674,7 @@
           "conditions": [
             {
               "id": "671f0e84-3d9c-58ab-b18f-4978e008b440",
-              "leftValue": "={{ $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.result.data.decision === '通过' }}",
+              "leftValue": "={{ $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.result.data.decision === 'PASS' }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -694,6 +694,39 @@
       "position": [
         2420,
         400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "caa2c888-5278-5ae6-a444-bbb0b8d5cdce",
+              "leftValue": "={{ $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.result.data.decision === 'REVISE' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0669a276-22fb-527e-8210-8c28c055be83",
+      "name": "初审可定向返工",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
+        600
       ]
     },
     {
@@ -748,7 +781,7 @@
     },
     {
       "parameters": {
-        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"writer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for writer.\");\n}\nconst prompt = \"逐条回应审核意见，在 rationale 中说明取舍。若仅有可选建议且全部保留原稿，返回 action=retain。有改动时返回 action=revise 和完整 draft。有必改项时必须提交改稿。返工时参考平台固定的 previousEpisodeHandoff（如有），提交与改稿对应的 nextEpisodeHandoff。\" + '\\n' + JSON.stringify({ draft: $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.result.data, review: $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/writer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-script.revise\", role: \"screenwriter\", stepVersion: \"episode-script-revision-v2\", preserveTurns: [$(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.turnNo], inputRefs: [] } }];"
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"writer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for writer.\");\n}\nconst prompt = \"逐条回应审核意见，在 rationale 中说明取舍。若仅有可选建议且全部保留原稿，返回 action=retain。有改动时返回 action=revise 和完整 draft。有必改项时必须提交改稿。返工时参考平台固定的 previousEpisodeHandoff（如有），提交与改稿对应的 nextEpisodeHandoff。以本会话 draftTurn 指定轮次的完整回复为原稿。\" + '\\n' + JSON.stringify({ draftTurn: $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.turnNo, review: $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/writer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-script.revise\", role: \"screenwriter\", stepVersion: \"episode-script-revision-v2\", preserveTurns: [$(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.turnNo], inputRefs: [] } }];"
       },
       "id": "a509192d-d42b-5230-91cd-cd804e7a139a",
       "name": "编剧返工 · prepare",
@@ -1001,39 +1034,6 @@
     },
     {
       "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "typeValidation": "strict",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "fc9b4ba3-b403-52d0-a970-7cfa2f5609b1",
-              "leftValue": "={{ $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.result.data.decision === '建议修改' }}",
-              "rightValue": "",
-              "operator": {
-                "type": "boolean",
-                "operation": "true",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "options": {}
-      },
-      "id": "aa0881e8-42e0-5846-a2da-4d64dbf1afa0",
-      "name": "仅有可选建议",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        2640,
-        800
-      ]
-    },
-    {
-      "parameters": {
         "method": "GET",
         "url": "=http://api:8000/internal/v1/executions/{{ $('Dispatch').first().json.body.executionId }}/status",
         "options": {
@@ -1084,7 +1084,7 @@
     },
     {
       "parameters": {
-        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"reviewer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for reviewer.\");\n}\nconst prompt = \"依据平台固定的分集大纲、全剧设定、人物、素材和上一集承接要点 previousEpisodeHandoff（如有），审核分集剧本及同一稿的 nextEpisodeHandoff。核对本集承接和下集要点，将矛盾或遗漏的必需承接事实列为必改项。decision 只能为通过、建议修改、定向返工。将可选意见放进 suggestions、必改项放进 requiredChanges。每条意见填写 location、evidence、impact、acceptance。通过时两个数组为空。复核改稿及此前意见。\" + '\\n' + JSON.stringify({ original: $(\"\\u7f16\\u5267\\u521d\\u7a3f \\u00b7 output\").first().json.result.data, priorReview: $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.result.data, revision: $(\"\\u7f16\\u5267\\u8fd4\\u5de5 \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/reviewer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-script.recheck\", role: \"script_reviewer\", stepVersion: \"episode-script-review-v2\", preserveTurns: [$(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.turnNo], inputRefs: [] } }];"
+        "jsCode": "if ($input.first().json.active !== true || !(Date.now() < Date.parse($('Dispatch').first().json.body.deadlineAt))) return [];\nconst { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nconst agentId = $(\"Agent configuration\").first().json[\"reviewer\"];\nif (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(agentId)) {\n  throw new Error(\"Configure an Agent ID for reviewer.\");\n}\nconst prompt = \"依据平台固定的分集大纲、全剧设定、人物、素材和上一集承接要点 previousEpisodeHandoff（如有），审核分集剧本及同一稿的 nextEpisodeHandoff。核对本集承接和下集要点，将矛盾或遗漏的必需承接事实列为必改项。按本会话 reviewTurn 指定轮次的初稿及意见复审改稿。\" + '\\n' + JSON.stringify({ reviewTurn: $(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.turnNo, revision: $(\"\\u7f16\\u5267\\u8fd4\\u5de5 \\u00b7 output\").first().json.result.data });\nconst sessionName = executionId + \"/reviewer\";\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, deadlineAt: $('Dispatch').first().json.body.deadlineAt, agentId, sessionName, prompt, stepKey: \"episode-script.recheck\", role: \"script_reviewer\", stepVersion: \"episode-script-review-v3\", preserveTurns: [$(\"\\u5267\\u672c\\u521d\\u5ba1 \\u00b7 output\").first().json.turnNo], inputRefs: [] } }];"
       },
       "id": "a9aaf8be-b9f9-5318-b972-8acb00b32f61",
       "name": "剧本复审 · prepare",
@@ -1254,7 +1254,7 @@
           "conditions": [
             {
               "id": "1be701c8-78c8-5512-a430-21f521b32c19",
-              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"episode-script-review-v2\" }}",
+              "leftValue": "={{ $json.status === 'succeeded' && $json.result?.schemaVersion === \"episode-script-review-v3\" }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -1313,7 +1313,7 @@
           "conditions": [
             {
               "id": "967334c2-bad4-5210-a3fa-22ed61701109",
-              "leftValue": "={{ $(\"\\u5267\\u672c\\u590d\\u5ba1 \\u00b7 output\").first().json.result.data.decision === '通过' }}",
+              "leftValue": "={{ $(\"\\u5267\\u672c\\u590d\\u5ba1 \\u00b7 output\").first().json.result.data.decision === 'PASS' }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -1333,6 +1333,39 @@
       "position": [
         2420,
         1200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "dc1f7aa7-a46f-5516-8021-54bb17a05ab8",
+              "leftValue": "={{ $(\"\\u5267\\u672c\\u590d\\u5ba1 \\u00b7 output\").first().json.result.data.decision === 'REJECT' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4a50ae38-9aa6-5646-96f4-b7a51bc6ab43",
+      "name": "复审拒绝",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
+        1400
       ]
     },
     {
@@ -1378,13 +1411,26 @@
       "parameters": {
         "jsCode": "const { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, outcome: 'failed', errorCode: \"script_review_limit\", message: \"The draft still requires changes after one revision.\" } }];"
       },
-      "id": "d6b8e4a6-5858-53c4-a732-f4f0b265121d",
-      "name": "审核退回",
+      "id": "7cd1475f-28a6-50f6-9a42-1c4bc969bc59",
+      "name": "返工未通过",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
         2860,
         1000
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { projectId, taskId, executionId, schemaVersion } = $('Dispatch').first().json.body;\nreturn [{ json: { ...{ projectId, taskId, executionId, schemaVersion }, outcome: 'failed', errorCode: \"script_review_rejected\", message: \"Script review requires an upstream decision.\" } }];"
+      },
+      "id": "b41cf8c8-3011-55e7-9ea4-1b820ae769f8",
+      "name": "审核阻塞",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        1400
       ]
     },
     {
@@ -1705,7 +1751,25 @@
         ],
         [
           {
+            "node": "初审可定向返工",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "初审可定向返工": {
+      "main": [
+        [
+          {
             "node": "编剧返工 · platform status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "审核阻塞",
             "type": "main",
             "index": 0
           }
@@ -1840,7 +1904,7 @@
       "main": [
         [
           {
-            "node": "仅有可选建议",
+            "node": "返工未通过",
             "type": "main",
             "index": 0
           }
@@ -1978,35 +2042,6 @@
         ]
       ]
     },
-    "采用初稿": {
-      "main": [
-        [
-          {
-            "node": "已采用的规划",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "仅有可选建议": {
-      "main": [
-        [
-          {
-            "node": "采用初稿",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "审核退回",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "复审通过": {
       "main": [
         [
@@ -2018,7 +2053,18 @@
         ],
         [
           {
-            "node": "审核退回",
+            "node": "复审拒绝",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "采用初稿": {
+      "main": [
+        [
+          {
+            "node": "已采用的规划",
             "type": "main",
             "index": 0
           }
@@ -2036,7 +2082,36 @@
         ]
       ]
     },
-    "审核退回": {
+    "复审拒绝": {
+      "main": [
+        [
+          {
+            "node": "审核阻塞",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "返工未通过",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "返工未通过": {
+      "main": [
+        [
+          {
+            "node": "Submit result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "审核阻塞": {
       "main": [
         [
           {
