@@ -75,7 +75,7 @@ class NativePipeline(Pipeline):
         self.storage = PrivateObjects()
         self.dialogue, self.auditions, self.response, self.cut = dialogue, auditions, response, cut
         self.audition_requests = Counter()
-        self.posts, self.polls, self.downloads, self.edit_inputs = [], [], [], []
+        self.posts, self.polls, self.downloads = [], [], []
         self.generated = b""
         image = BytesIO()
         Image.new("RGB", (320, 320), (0, 0, 255)).save(image, format="PNG")
@@ -143,7 +143,7 @@ class NativePipeline(Pipeline):
 
     def complete_external(self, request, inputs):
         task_type = request.task_type
-        assert task_type not in ("shot_dialogue", "shot_sound", "shot_video")
+        assert task_type not in ("shot_dialogue", "shot_sound", "shot_video", "episode_edit")
         outcome = fake_result(task_type, inputs)
         if task_type == "episode_breakdown":
             shot = {
@@ -157,16 +157,10 @@ class NativePipeline(Pipeline):
                     following["sourceOutMs"] = self.cut
                 shots.append(following)
             outcome = Completed({"data": {"shots": shots, "assets": []}, "outputs": []})
-        elif task_type == "episode_edit":
-            self.edit_inputs.append(inputs)
         execution = Task.objects.get(pk=request.task_id).current_execution
         for descriptor in outcome.output["outputs"]:
-            if task_type in ("scene_asset", "shot_image"):
-                data, mime = self.first_frame, "image/png"
-            else:
-                data, mime = b"fixture delivery", {
-                    "video": "video/mp4", "subtitles": "text/vtt", "timeline": "application/json",
-                }[descriptor["kind"]]
+            assert task_type in ("scene_asset", "shot_image")
+            data, mime = self.first_frame, "image/png"
             upload = ExecutionUpload.objects.create(
                 id=descriptor["uploadId"], execution=execution, slot=descriptor["slot"], bucket="test-media",
                 object_key=descriptor["uploadId"], size_bytes=len(data), content_type=mime,
@@ -302,11 +296,36 @@ def test_fixed_voices_and_continuation_at_project_entry(cut, settings, monkeypat
     with Image.open(BytesIO(raw)) as image:
         red, green, blue = image.getpixel((10, 10))
         assert red > 200 and green < 20 and blue < 20
-    [edit] = pipeline.edit_inputs
-    assert edit["shots"][1]["handoff"]["outMs"] == 4000
-    assert all(not shot["sound"] and not shot["dialogue"] and "nativeAudio" in shot for shot in edit["shots"])
+    [edit] = Task.objects.filter(task_type="episode_edit")
+    assert edit.input["shots"][1]["handoff"]["outMs"] == 4000
+    assert all(not shot["sound"] and not shot["dialogue"] and "nativeAudio" in shot for shot in edit.input["shots"])
     versions = api.get(f"/api/v1/projects/{project.pk}/tasks/{first.pk}/outputs").json()["versions"]
     assert versions[0]["adopted"] and versions[0]["contentType"] == "video/mp4"
+
+
+def test_native_episode_completes_edit_placeholder_without_delivery(settings, monkeypatch, django_user_model):
+    monkeypatch.setattr("production.shot_video_workflow.which", lambda executable: executable)
+    monkeypatch.setattr("production.shot_video_workflow._duration", lambda path: 4000)
+    pipeline = NativePipeline(settings, monkeypatch)
+    pipeline.generated = b"mock Seedance video"
+    project, root = create_project(IDEA)
+    pipeline.scheduler.set_enabled(project.pk, True)
+    pipeline.tick_until(lambda: Task.objects.filter(pk=root.pk, state=TaskState.COMPLETED).exists())
+
+    edit = Task.objects.get(schedule_id=project.pk, task_type="episode_edit")
+    assert edit.state == TaskState.COMPLETED and edit.definition_version == "2"
+    assert edit.completion_reason == "剪辑与合成待开发，当前只生成分镜视频。"
+    assert edit.output == {}
+    assert not edit.current_execution.dispatches.filter(kind=DispatchKind.WORKFLOW).exists()
+    assert not edit.current_execution.uploads.exists()
+    root.refresh_from_db()
+    assert root.output["episodes"] == [{"episodeNumber": 1}]
+
+    api = APIClient()
+    api.force_login(django_user_model.objects.create_user(username="producer"))
+    [episode] = api.get(f"/api/v1/projects/{project.pk}/episodes").json()["results"]
+    assert episode["state"] == "completed" and not episode["delivered"]
+    assert Shot.objects.get(episode__project=project).video["video"]["versionId"]
 
 
 @pytest.mark.parametrize("problem", ["unknown", "missing_voice", "silent", "failed"])

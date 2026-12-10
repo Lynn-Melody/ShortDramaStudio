@@ -17,11 +17,11 @@ HTTP 调用和本地 n8n 样例见[工作流接入](workflow-integration.md)。
 | `shot_image` | `shot_image` |
 | `shot_audio` | `shot_dialogue`、`shot_sound` |
 | `shot_video` | `shot_video` |
-| `episode_edit` | `episode_edit` |
+| `episode_edit` | `episode_edit`（第 1 版） |
 
 `characters` 可随全剧规划返回并传入分集剧本。人物配置由 `name` 和 `profile` 组成。分集新增素材按 `episodeNumber` 标记范围，全剧素材省略该字段。分集结构化通过已有的 `assetKey` 引用可复用素材，`data.assets` 只声明项目中尚无的素材键。
 
-分集剧本的采用结果将 `nextEpisodeHandoff` 和 `script` 一起保存在任务产出中。分集交付后，批次将该要点作为下一集剧本输入的 `previousEpisodeHandoff`，编剧与审核读取同一份固定输入。这两个字段最长 2000 字符。首集无此输入。上一集的旧版采用稿缺少要点，或明确没有待承接事项时，也省略此字段。
+分集剧本的采用结果将 `nextEpisodeHandoff` 和 `script` 一起保存在任务产出中。该集制作任务完成后，批次将该要点作为下一集剧本输入的 `previousEpisodeHandoff`，编剧与审核读取同一份固定输入。这两个字段最长 2000 字符。首集无此输入。上一集的旧版采用稿缺少要点，或明确没有待承接事项时，也省略此字段。
 
 分轨流程中，无对白时分镜对话任务在本地直接完成。有对白时，配音按顺序提供逐句时长与时间戳。视频目标时长取分镜预计值与最后一句对白结束时间加 250 毫秒中的较大值，上限为 v1 支持的 24 小时。视频 `lipSync` 只含口型驱动配音，合成 `shots[].dialogue` 包含全部配音版本和时间戳。音效即使没有提示也会走 `shot_audio`，返回空的 `data.takes` 和 `outputs`。
 
@@ -51,7 +51,9 @@ Worker 使用火山方舟北京地域的 Seedance 2.5 标准版，以 `generate_
 
 管理执行在发起请求前登记供应商请求意图，接单后立即登记 `seedance-video` 作业。Worker 重启后通过这一作业 ID 查询，状态为 queued 或 running 时继续同一执行，输出上传成功后可从原私有槽位恢复。接单结果不明确时进入供应商核查，禁止自动重复提交。查询失败、作业终态和文件校验失败通过既有工作台执行信息呈现。核查人需在方舟查询作业，确认前一执行的请求及作业均已停止，再以既有供应商核查接口确认和重试。Worker 只从 `STUDIO_SEEDANCE_RESULT_HOSTS` 所列域名及其子域下载 HTTPS 结果，默认 volces.com。下载不附 API 凭据。 [查询视频生成任务](https://docs.volcengine.com/docs/ark/get-video-generation-task-api?lang=zh)
 
-完成时登记验证过视频轨、音轨和实测时长的原始 MP4。合成固定输入沿用 video 素材引用，使用 `nativeAudio.hasDialogue` 标记视频已含原声及是否有未定时对白，`dialogue` 和 `sound` 数组为空。剪辑工具应直接保留这一视频的音轨。上一镜 `nativeAudio.hasDialogue` 为 true 时，续拍必须使用整镜尾部。现有本地 T08 媒体联调工具只生成合成交付占位件。
+完成时登记验证过视频轨、音轨和实测时长的原始 MP4。合成固定输入沿用 video 素材引用，使用 `nativeAudio.hasDialogue` 标记视频已含原声及是否有未定时对白，`dialogue` 和 `sound` 数组为空。剪辑工具应直接保留这一视频的音轨。上一镜 `nativeAudio.hasDialogue` 为 true 时，续拍必须使用整镜尾部。
+
+带声直出项目在全部分镜就绪后创建第 2 版 `episode_edit`。该平台任务保留合成输入，直接完成并在工作台显示「剪辑与合成待开发，当前只生成分镜视频。」该集交付状态继续由 `Episode.deliveries` 判断，任务完成后仍未交付整集成片、字幕和时间轴。分轨项目以及已创建的第 1 版剪辑任务沿用外部流程，T08 联调工具的外部流程只生成合成交付占位件。
 
 ## 平台原生分集剧本
 
@@ -137,6 +139,6 @@ Worker 复用已有的图片工具和签名上传接口。普通镜请求的 `ta
 | `episode_script` | 写入 `Episode.script` |
 | `episode_breakdown` | 按镜序创建 `episode.shots`，分镜说明与场景稳定键保存在 `Shot.spec` |
 | `shot_image`、`shot_dialogue`、`shot_video`、`shot_sound` | 分别写入 `Shot.image`、`Shot.dialogue`、`Shot.video`、`Shot.sound` |
-| `episode_edit` | 将三类已采用引用写入 `Episode.deliveries` |
+| `episode_edit` 第 1 版 | 将三类已采用引用写入 `Episode.deliveries` |
 
 项目规划返回前，界面可用 Idea 的首行显示临时名称。任务状态和进度从根任务读取，任务树及执行历史按 `schedule_id` 查询。参见 [T01 调度接入说明](scheduler-integration.md)。公开接口见 [T05 工作台 API 接入](workbench-api.md)。

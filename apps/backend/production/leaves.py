@@ -150,3 +150,14 @@ class ShotSound(WorkflowLeaf):
 
 class EpisodeEdit(WorkflowLeaf):
     task_type = "episode_edit"
+
+
+class EpisodeEditPlaceholder(BaseTask):
+    task_type = "episode_edit"
+    definition_version = "2"
+
+    def on_init(self):
+        v1.validate_leaf_input(self.task_type, self.input)
+
+    def on_processing(self):
+        return self.finish(reason="剪辑与合成待开发，当前只生成分镜视频。")

@@ -197,7 +197,8 @@ class MakeEpisode(ProductionTask):
                 shot_input.update(nativeVideoModel=model, voices=self.input["voices"], visualGuide=guide)
             return self.wait_for_stage("shots", AllShots, shot_input)
         if self.cur_step == 5:
-            return self.wait_for_stage("edit", leaves.EpisodeEdit, {
+            edit_task = leaves.EpisodeEditPlaceholder if self.input.get("nativeVideoModel") else leaves.EpisodeEdit
+            return self.wait_for_stage("edit", edit_task, {
                 **scope, "title": self.input["episode"]["title"], "shots": self.child_output("shots")["shots"],
             })
         output = {
