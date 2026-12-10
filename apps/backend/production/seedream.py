@@ -18,6 +18,11 @@ SEEDREAM_CONTENT_TYPE = "image/jpeg"
 SEEDREAM_MAX_REFERENCES = 10
 SEEDREAM_READ_TIMEOUT_SECONDS = 90
 MAX_RESPONSE_BYTES = 4 * ((MAX_REVIEW_IMAGE_BYTES + 2) // 3) + 64 * 1024
+# Seedream 5.5 accepts "WxH" with 921600–8294400 total pixels and a 1/16–16 aspect ratio.
+# Full-body character views are portrait, so the figure and its small details use the whole frame.
+# Other views keep the 2K tier and take their shape from the prompt.
+PORTRAIT_SIZE = "1584x2816"
+SEEDREAM_SIZES = {"front": PORTRAIT_SIZE, "side": PORTRAIT_SIZE, "back": PORTRAIT_SIZE}
 logger = logging.getLogger(__name__)
 
 
@@ -32,7 +37,7 @@ def seedream_image(deadline_at, fixed, plan, *, request_id):
     body = {
         "model": SEEDREAM_MODEL,
         "prompt": "\n\n".join(prompt),
-        "size": "2K",
+        "size": SEEDREAM_SIZES.get(plan.get("view"), "2K"),
         "output_format": "jpeg",
         "background": "opaque",
         "response_format": "b64_json",

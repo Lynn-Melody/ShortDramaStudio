@@ -13,7 +13,7 @@ from production.character_voice import advance_character_voice
 from production.episode_breakdown_workflow import episode_breakdown_step
 from production.episode_script_workflow import episode_script_step
 from production.global_visual_workflow import advance_global_visual_asset
-from production.series_plan_workflow import AgentStep, story_step, visual_step
+from production.series_plan_workflow import ART_REVIEW_POLICY, AgentStep, story_step, visual_step
 from production.shot_image_workflow import advance_shot_image
 from production.shot_video_workflow import advance_native_shot_video
 from scheduler.tasks import Failed
@@ -66,12 +66,17 @@ def advance_workflow(request, inputs, checkpoint):
         return Failed("agent_workflow_unknown")
     prefix, bindings, decide = workflow
     results = checkpoint.get("results", {})
-    fixed = {}
+    # Review policies travel with the checkpoint so retries keep the same contract.
+    fixed = {key: checkpoint[key] for key in ("artReview",) if key in checkpoint}
     if request.name in ("series_story", "episode_script"):
         # Keep the contract of an execution that still has receipts from before the upgrade.
         if not checkpoint or checkpoint.get("publishedScriptReview"):
             fixed["publishedScriptReview"] = True
-        step = decide(results, published_review=bool(fixed))
+        step = decide(results, published_review=fixed.get("publishedScriptReview", False))
+    elif request.name == "series_visual_plan":
+        if not checkpoint:
+            fixed["artReview"] = ART_REVIEW_POLICY
+        step = visual_step(results, inputs, fixed.get("artReview"))
     else:
         step = decide(results)
     if not isinstance(step, AgentStep):
@@ -85,8 +90,10 @@ def advance_workflow(request, inputs, checkpoint):
             prompt += (" 给有台词的角色填写 voiceDescription，用至少二十个字符描述常态声线、口音、音高和说话节奏。"
                        "无台词人物省略 voiceDescription，各人物 name 保持唯一。")
         if request.name == "series_visual_plan" and inputs.get("imageReviewer"):
-            prompt += (" 为场景描述入口、通道、关键陈设的相对位置及必须可见的剧情区域。"
-                       "若关键区域确实需要补拍反向视角，在场景中额外填写 reverseViewPrompt，描述必须看见的区域。")
+            prompt += (" 素材描述是跨镜复用的空场或单件设定参考，只写固定外观和空间布局，"
+                       "不写人物站位、动作、单镜光效、用户未要求的数值和审图条件。"
+                       "为场景描述入口、通道、关键陈设和常态光源的相对位置。"
+                       "若剧情用到的固定区域在全貌中被遮挡，在场景中额外填写 reverseViewPrompt，描述需要补看的方向和区域。")
         if request.name == "episode_breakdown" and "nativeSpeakers" in inputs:
             prompt += (" 每句 dialogue.speaker 必须逐字使用下列固定人物名字。"
                        "旁白或画外音也要按实际说话人物标注。上一镜有对白时续拍应省略 sourceOutMs。"

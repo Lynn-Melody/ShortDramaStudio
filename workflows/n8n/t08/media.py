@@ -43,9 +43,10 @@ SHOT_COMPOSITION = record(
 )
 
 
-def image_review(views):
+def image_review(views, *, cited=False):
+    fields = {"criterion": {**TEXT, "maxLength": 240}} if cited else {}
     issue = record(
-        view={"enum": views}, location={**TEXT, "maxLength": 250}, evidence={**TEXT, "maxLength": 600},
+        view={"enum": views}, **fields, location={**TEXT, "maxLength": 250}, evidence={**TEXT, "maxLength": 600},
         acceptance={**TEXT, "maxLength": 600},
     )
     return {"type": "object", "oneOf": [
@@ -68,6 +69,8 @@ ROLE_VERSIONS = {
     },
     "image_reviewer": {
         "global-image-review-v1": image_review(["front", "side", "back", "overview", "reverse", "prop", "all"]),
+        # Each issue cites the approved check it fails, or a defect the platform lists in the prompt.
+        "global-image-review-v2": image_review(["front", "side", "back", "overview", "reverse", "prop", "all"], cited=True),
         "shot-image-review-v1": image_review(["frame", "all"]),
     },
 }

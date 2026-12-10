@@ -10,6 +10,7 @@ from django.utils import timezone
 from jsonschema import Draft202012Validator
 from rest_framework.test import APIClient
 
+from production.series_plan_workflow import art_plan_findings
 from production.services import create_project
 from scheduler.models import Dispatch, DispatchKind, Task, TaskState
 from scheduler.service import PROVIDER_CHECK
@@ -59,6 +60,8 @@ class AgentRuntime:
         self.art_fails = True
         self.drop_response = True
         self.revision = {"action": "revise", "rationale": "Give Mei a reason.", "draft": {**STORY, "title": "Final Train"}}
+        self.art = VISUAL
+        self.art_revision = None
 
     def request(self, method, url, *, params, json, headers, **options):
         assert headers["Authorization"] == "Bearer test-agent-runtime"
@@ -82,14 +85,15 @@ class AgentRuntime:
             assert json == previous
             return httpx.Response(200, json=run)
         step = json["stepKey"].split(".")[-1]
-        result = {"draft": STORY, "review": CHANGES, "revise": self.revision, "recheck": APPROVED, "art": VISUAL}[step]
+        result = {"draft": STORY, "review": CHANGES, "revise": self.revision, "recheck": APPROVED, "art": self.art,
+                  "art-revise": self.art_revision}[step]
         failed = step == "art" and self.art_fails
         if failed:
             reservation = self.platform.post(context_url, {**scope, "executionId": str(execution_id)}, format="json")
             assert reservation.status_code == 200 and reservation.json()["active"]
         run = {
             "id": str(uuid4()), "agentId": json["agentId"], "sessionId": str(uuid4()), "turnId": str(uuid4()),
-            "turnNo": 2 if step in ("revise", "recheck") else 1,
+            "turnNo": 2 if step in ("revise", "recheck", "art-revise") else 1,
             "status": "failed" if failed else "succeeded", "deadlineAt": json["deadlineAt"], "error": None,
             "result": None if failed else {"schemaVersion": json["stepVersion"], "data": result},
         }
@@ -201,3 +205,50 @@ def test_story_checkpoint_from_before_upgrade_keeps_its_review_version(monkeypat
     updated = advance_workflow(request, {"agentBindings": {"reviewer": str(uuid4())}}, checkpoint)
     assert sent[0]["stepVersion"] == "series-plan-review-v1"
     assert "publishedScriptReview" not in updated
+
+
+def test_art_plan_findings_flag_one_shot_specs_but_keep_the_idea():
+    idea = "A 9:16 drama about a yellow paper plane. The station sign is exactly 2m wide."
+    plan = {"characters": [{"name": "Mei", "profile": "Conductor"}]}
+    art = {
+        "visualGuide": "Warm amber #FFD9A1 against cool shadows.",
+        "assets": [
+            {"assetKey": "scene:platform", "kind": "scene", "title": "Platform",
+             "description": "A 2m station sign. Mei stands 1.1m from the switch, measurable at pixel level."},
+            {"assetKey": "prop:plane", "kind": "prop", "title": "Plane",
+             "description": "A yellow paper plane shown from three angles: 三角度 layout, wingspan ~12cm."},
+            {"assetKey": "character:mei", "kind": "character", "title": "Mei",
+             "description": "Mei wears a navy coat."},
+        ],
+    }
+    findings = {(item["target"], item["text"]) for item in art_plan_findings(idea, plan, art)}
+    assert findings == {
+        ("visualGuide", "#FFD9A1"), ("scene:platform", "1.1m"), ("scene:platform", "Mei"),
+        ("prop:plane", "12cm"), ("prop:plane", "三角度"),
+    }
+    assert art_plan_findings(idea, plan, {"visualGuide": "Warm light.", "assets": art["assets"][2:]}) == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_art_plan_with_one_shot_specs_is_revised_once_in_the_same_session(settings, monkeypatch):
+    agent = AgentRuntime(settings, monkeypatch)
+    agent.art_fails = False
+    scene = {"assetKey": "scene:train", "kind": "scene", "title": "Night train",
+             "description": "Mei stands by the door, 1.1m from the window."}
+    agent.art = {"visualGuide": "Warm carriages #FFD700.", "assets": [scene]}
+    agent.art_revision = {"visualGuide": "Warm yellow carriages.", "assets": [
+        {**scene, "description": "An empty carriage with the door beside a window."},
+    ]}
+    project, _ = create_project(IDEA)
+    agent.scheduler.set_enabled(project.pk, True)
+    agent.drive(lambda: Task.objects.filter(task_type="global_assets").exists())
+
+    assert agent.steps()[-2:] == ["series-plan.art", "series-plan.art-revise"]
+    art_request, revise_request = [request for request, _ in agent.receipts.values()][-2:]
+    assert revise_request["sessionName"] == art_request["sessionName"]
+    assert revise_request["stepVersion"] == "series-plan-art-v1" and revise_request["preserveTurns"] == [1]
+    findings = {(item["target"], item["text"]) for item in json.loads(revise_request["prompt"].split("\n", 1)[1])["findings"]}
+    assert findings == {("visualGuide", "#FFD700"), ("scene:train", "1.1m"), ("scene:train", "Mei")}
+    project.refresh_from_db()
+    assert project.plan["visualGuide"] == "Warm yellow carriages."
+    assert Task.objects.get(task_type="global_assets").input["assets"] == agent.art_revision["assets"]

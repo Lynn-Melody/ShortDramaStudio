@@ -78,13 +78,23 @@ class PlatformClient:
             image, size = self._read_image(execution, scope, source, min(MAX_REVIEW_IMAGE_BYTES, budget), run.deadline)
             budget -= size
             images.append(image)
+        # Full-size views of a composite candidate are extras: skip any that no longer fit the byte budget.
+        for item in run.snapshot["fixedInput"].get("imageReviewViewUploads") or ():
+            read = self._read_image(execution, scope, {"uploadId": item["uploadId"]},
+                                    min(MAX_REVIEW_IMAGE_BYTES, budget), run.deadline, optional=True)
+            if read is not None:
+                image, size = read
+                budget -= size
+                images.append(image)
         return images
 
-    def _read_image(self, execution, scope, source, limit, deadline):
+    def _read_image(self, execution, scope, source, limit, deadline, *, optional=False):
         def remaining():
             return min(4, (deadline - timezone.now()).total_seconds())
 
         if remaining() <= 0 or limit <= 0:
+            if optional and remaining() > 0:
+                return None
             raise PlatformUnavailable
         response = self._request("POST", execution, "agent-input-reads",
                                  {**scope, **source, "executionId": str(execution)}, timeout=remaining())
@@ -96,6 +106,8 @@ class PlatformClient:
             size = grant["sizeBytes"]
             expiry = parse_datetime(grant["expiresAt"])
             endpoint = urlsplit(grant["url"])
+            if optional and type(grant.get("sizeBytes")) is int and grant["sizeBytes"] > limit:
+                return None
             if (grant.get("method") != "GET" or not all(grant.get(k) == v for k, v in source.items())
                     or endpoint.scheme not in ("https", "http") or not endpoint.hostname
                     or endpoint.username or endpoint.password or endpoint.fragment

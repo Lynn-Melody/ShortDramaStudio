@@ -36,9 +36,9 @@
 
 `PASS` 直接采用编剧稿，可附不触发返工的建议。`REVISE` 允许一次定向改稿，由同一审核会话复核。新版复审请求携带完整改稿及 `reviewTurn`，并由 `preserveTurns` 保留初审轮次中的原稿和意见。`REJECT` 表示需要上游决定，以 `script_review_rejected` 阻塞。复审继续要求返工时以 `script_review_limit` 阻塞。只有编剧的初稿或完整改稿可被采用。
 
-关键素材审核使用 `image_reviewer/global-image-review-v1`，分镜图审核使用 `image_reviewer/shot-image-review-v1`。Agent 在接单时固定当前候选的上传 ID，通过 `agent-input-reads` 申请限时只读 URL 并读取该候选字节。该接口分别用 `uploadId` 读取当前原生图片执行的候选，用 `versionId` 读取执行已固定的参考版本，请求提供其中一个。
+关键素材审核使用 `image_reviewer/global-image-review-v1`。启用提示词审核的新执行改用 `global-image-review-v2`，每条意见增加必填的 `criterion`。分镜图审核使用 `image_reviewer/shot-image-review-v1`。Agent 在接单时固定当前候选的上传 ID，通过 `agent-input-reads` 申请限时只读 URL 并读取该候选字节。该接口分别用 `uploadId` 读取当前原生图片执行的候选，用 `versionId` 读取执行已固定的参考版本，请求提供其中一个。
 
-候选图就绪后，平台在 `agent-context` 的 `fixedInput.imageReviewViews` 中给出本轮候选视图及 `all`。Agent 接单时将该集合纳入输出 Schema，并用同一份快照向模型提供要求和校验结果。审核意见的 `view` 必须在该集合中，后续返工只使用校验通过的结果。缺少此字段的旧平台仍按注册的岗位 Schema 校验。
+候选图就绪后，平台在 `agent-context` 的 `fixedInput.imageReviewViews` 中给出本轮候选视图及 `all`。Agent 接单时将该集合纳入输出 Schema，并用同一份快照向模型提供要求和校验结果。审核意见的 `view` 必须在该集合中，后续返工只使用校验通过的结果。关键素材的候选由多个视图拼成时，`fixedInput.imageReviewViewUploads` 按拼版顺序列出各视图原图的 `view` 和 `uploadId`，平台允许为这些上传签发同样的只读授权。Agent 先读取候选和固定参考版本，再在剩余字节额度内依次附上这些原图，额度不足的原图跳过，不会使运行失败。缺少此字段的旧平台仍按注册的岗位 Schema 校验。
 
 关键素材提示词编写使用 `image_producer/asset-prompt-v1`。新执行的独立审核使用 `image_prompt_reviewer/asset-prompt-review-v2`，返工意见必须引用当前稿中该视图的原文。平台验证引用后将意见发回同一执行的编写会话，复审续用同一执行的审核会话。编写和审核各有自己的会话。已开始的旧执行沿用原岗位版本和会话方式。启用提示词审核的成图任务在 `fixedInput.imageReviewChecks` 中接收已批准的逐视图验收项。
 
