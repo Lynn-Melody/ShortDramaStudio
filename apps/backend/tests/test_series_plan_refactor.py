@@ -285,3 +285,28 @@ def test_visual_plan_replays_the_pre_upgrade_art_request(monkeypatch):
     monkeypatch.setattr("studio.agent_workflows._request", replay)
     inputs = {"agentBindings": {"artDirector": str(uuid4())}, "imageReviewer": str(uuid4())}
     assert advance_workflow(request, inputs, {})["runId"] == accepted_id
+
+
+def test_episode_breakdown_replays_the_pre_upgrade_director_request(monkeypatch):
+    request = WorkflowRequest("episode_breakdown", uuid4(), uuid4(), "episode_breakdown", "2", uuid4(), timezone.now())
+    expected = (
+        "根据固定的采用剧本、视觉规范和素材，按演出顺序拆成 shots。"
+        "每镜 description 写清动作从什么画面开始、主要可见动作和结束状态。"
+        "每镜 estimatedDurationMs 不得超过固定输入 maxShotDurationMs。"
+        "预计超限就在原台词的自然停顿或动作落定处拆分，再逐镜估时。"
+        "每镜填写 sceneId、assetKeys、dialogue、sound 和 transition。"
+        "第一镜和普通切镜填 cut，只有从上一段实际画面接拍时填 continue。"
+        "需要从上一镜较早剪辑点接拍时填写 sourceOutMs，保留上一镜的对白。"
+        "沿用已有素材的 assetKey，在 assets 中只列本集必须新增的素材。"
+        "人物出现需要单独保留的新造型时，为该造型分配新 assetKey。"
+        "若新增场景的剧情必用区域在全貌中被遮挡，可用 reverseViewPrompt 写明需要补拍的方向与区域。"
+    )
+    accepted_id = str(uuid4())
+
+    def replay(method, path, request, *, data):
+        assert method == "POST" and data["stepKey"] == "episode-breakdown.plan"
+        assert data["prompt"] == expected
+        return {"id": accepted_id}
+
+    monkeypatch.setattr("studio.agent_workflows._request", replay)
+    assert advance_workflow(request, {"episodeBreakdownAgents": {"director": str(uuid4())}}, {})["runId"] == accepted_id

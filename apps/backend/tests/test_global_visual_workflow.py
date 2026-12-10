@@ -675,12 +675,15 @@ def test_recheck_blocks_unresolved_text_that_the_previous_change_told_the_writer
 
 
 @pytest.mark.django_db(transaction=True)
-def test_prompt_recheck_preserves_a_new_issue_caused_by_deleting_a_negation(settings, monkeypatch, tmp_path):
+@pytest.mark.parametrize("earlier_text", ["", "The stand is painted with stripes. "])
+def test_prompt_recheck_preserves_a_new_issue_caused_by_deleting_a_negation(
+    earlier_text, settings, monkeypatch, tmp_path,
+):
     runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
     runtime.schedule("prop", prompt_agents=runtime.prompt_agents)
-    original = "Paper plane with no stripes, wingspan 12cm."
-    defective = "Paper plane with stripes."
-    fixed = "Paper plane with no stripes."
+    original = earlier_text + "Paper plane with no stripes, wingspan 12cm."
+    defective = earlier_text + "Paper plane with stripes."
+    fixed = earlier_text + "Paper plane with no stripes."
     runtime.prompt_results[:] = [
         draft(original, view="prop"),
         {"decision": "revise", "issues": [prompt_issue("wingspan 12cm", "Remove the measurement.", view="prop")]},

@@ -419,15 +419,27 @@ def _touches_revision(quote, current, previous):
             changed.update(index for index in range(start, end) if not current[index].isspace())
         elif tag == "delete":
             deletions.add(start)
+    fragments = _quote_fragments(quote)
+    # Each fragment must leave space for the rest of the ordered quote.
+    latest_ends = []
+    end = len(current)
+    for fragment in reversed(fragments):
+        latest_ends.append(end)
+        end = current.rfind(fragment, 0, end)
+        if end < 0:
+            return False
+
+    edits = changed | deletions
     cursor = 0
-    for fragment in _quote_fragments(quote):
-        start = current.find(fragment, cursor)
+    for fragment, end in zip(fragments, reversed(latest_ends), strict=True):
+        start = current.find(fragment, cursor, end)
         if start < 0:
             return False
-        span = range(start, start + len(fragment))
-        if changed.intersection(span) or deletions.intersection(span):
-            return True
         cursor = start + len(fragment)
+        while start >= 0:
+            if edits.intersection(range(start, start + len(fragment))):
+                return True
+            start = current.find(fragment, start + 1, end)
     return False
 
 
