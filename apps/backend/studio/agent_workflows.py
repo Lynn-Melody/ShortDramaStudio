@@ -66,7 +66,14 @@ def advance_workflow(request, inputs, checkpoint):
         return Failed("agent_workflow_unknown")
     prefix, bindings, decide = workflow
     results = checkpoint.get("results", {})
-    step = decide(results)
+    fixed = {}
+    if request.name in ("series_story", "episode_script"):
+        # Keep the contract of an execution that still has receipts from before the upgrade.
+        if not checkpoint or checkpoint.get("publishedScriptReview"):
+            fixed["publishedScriptReview"] = True
+        step = decide(results, published_review=bool(fixed))
+    else:
+        step = decide(results)
     if not isinstance(step, AgentStep):
         return step
 
@@ -91,7 +98,7 @@ def advance_workflow(request, inputs, checkpoint):
             "prompt": prompt, "preserveTurns": list(step.preserve),
         }
         run = _request("POST", AGENT_RUNS_PATH, request, data=data)
-        return {"results": results, "runId": str(run["id"])}
+        return {**fixed, "results": results, "runId": str(run["id"])}
 
     run = _request("GET", f"{AGENT_RUNS_PATH}/{checkpoint['runId']}", request, params=scope)
     if run["status"] in ("failed", "expired"):
@@ -101,4 +108,4 @@ def advance_workflow(request, inputs, checkpoint):
     if run["result"] is None or run["result"]["schemaVersion"] != step.version:
         return Failed("agent_step_failed", f"Agent step {step.key} returned an unexpected result contract.")
     result = {"turnNo": run["turnNo"], "data": run["result"]["data"]}
-    return {"results": {**results, step.key: result}}
+    return {**fixed, "results": {**results, step.key: result}}

@@ -57,9 +57,11 @@ Worker 使用火山方舟北京地域的 Seedance 2.5 标准版，以 `generate_
 
 ## 平台原生分集剧本
 
+新启动的全剧和分集编审执行使用内置审核契约 `series-plan-review-v2` 和 `episode-script-review-v3`。在途执行从检查点沿用原审核契约。
+
 部署 API 时设置 `STUDIO_EPISODE_SCRIPT_AGENTS`，用 JSON 对象的 `writer` 和 `reviewer` 键绑定两个已启用 Agent 的 UUID。此配置可独立于原生全剧规划启用。平台在创建项目时固定分集编审绑定。同一项目 UUID 的重放沿用原绑定，未绑定的项目继续使用 `episode_script` n8n 工作流。
 
-Worker 沿用上述 Agent 服务 URL 和运行令牌。Agent 服务可通过 `python workflows/n8n/t08/generate.py --roles-env <path>` 注册 `episode-script-draft-v2`、`episode-script-review-v2` 和 `episode-script-revision-v2`。平台以既有 v1 Agent HTTP 协议提交这些岗位步骤，持久化步骤结果和运行编号。编剧改稿与审核复审各自续用原会话。仅有可选意见时可说明理由保留初稿。有必改项却保留初稿，或复审仍有待处理意见时，以 `script_review_limit` 阻塞该分集。通过时，正文及同一份稿件的承接要点一起采用。
+Worker 沿用上述 Agent 服务 URL 和运行令牌。Agent 服务可通过 `python workflows/n8n/t08/generate.py --roles-env <path>` 注册 `episode-script-draft-v2`、`episode-script-review-v3` 和 `episode-script-revision-v2`。平台以既有 v1 Agent HTTP 协议提交这些岗位步骤，持久化步骤结果和运行编号。编剧改稿与审核复审各自续用原会话。新版审核返回 `PASS` 时直接采用，随附的可选意见供编剧参考。有必改项却保留初稿，或复审仍有待处理意见时，以 `script_review_limit` 阻塞该分集。通过时，正文及同一份稿件的承接要点一起采用。
 
 ## 平台原生分集剧本结构化
 

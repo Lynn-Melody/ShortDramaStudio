@@ -5,9 +5,10 @@ from scheduler.tasks import Completed, Failed
 from .series_plan_workflow import REVISION, reviewed_draft_step
 
 
-def episode_script_step(results):
+def episode_script_step(results, *, published_review=False):
     outcome = reviewed_draft_step(
         results, contract="episode-script", version="v2",
+        published_review_version="episode-script-review-v3" if published_review else None,
         draft_instruction=(
             "依据平台固定的分集大纲、全剧设定、人物、素材及上一集承接要点 previousEpisodeHandoff（如有），"
             "提交本集分场正文 script 和下集承接要点 nextEpisodeHandoff。"

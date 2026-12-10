@@ -325,7 +325,7 @@ def test_native_episode_completes_without_n8n_or_episode_delivery(settings, monk
             "assetKeys": ["station"], "dialogue": [], "sound": [CUE], "transition": "cut"}
     responses = {
         "episode-script-draft-v2": {"script": DIRECTOR, "nextEpisodeHandoff": ""},
-        "episode-script-review-v2": APPROVED,
+        "episode-script-review-v3": APPROVED,
         "episode-breakdown-v2": {"shots": [shot], "assets": []},
         "global-image-review-v1": review,
         "shot-image-review-v1": review,

@@ -180,8 +180,9 @@ class EpisodeScriptRuntime:
     revised = {"script": "Mei boards with her pass.", "nextEpisodeHandoff": "Mei holds the pass. The attendant did not see her leave."}
     next_draft = {"script": "Mei examines her pass on the train.", "nextEpisodeHandoff": ""}
     issue = {"location": "Station", "evidence": "Mei leaves the pass.", "impact": "The next scene needs it.",
-             "acceptance": "Have Mei keep the pass."}
-    changes = {"decision": "定向返工", "suggestions": [], "requiredChanges": [issue]}
+             "description": "The pass is left behind.", "severity": "major", "suggestion": "Keep the pass.",
+             "acceptance": "Have Mei keep the pass.", "afterExample": "Mei pockets her pass."}
+    changes = {"decision": "REVISE", "suggestions": [], "requiredChanges": [issue]}
 
     def __init__(self, settings, monkeypatch, *, reject_revision=False):
         self.bindings = {role: str(uuid4()) for role in ("writer", "reviewer")}
@@ -221,11 +222,11 @@ class EpisodeScriptRuntime:
         result = {
             "draft": self.first_draft if first_episode else self.next_draft,
             "review": self.changes if first_episode else {
-                "decision": "建议修改", "suggestions": [self.issue], "requiredChanges": [],
+                "decision": "PASS", "suggestions": [{**self.issue, "severity": "minor"}], "requiredChanges": [],
             },
             "revise": {"action": "revise", "rationale": "Keep the pass.", "draft": self.revised} if first_episode
             else {"action": "retain", "rationale": "The pass is already present."},
-            "recheck": self.changes if self.reject_revision else {"decision": "通过", "suggestions": [], "requiredChanges": []},
+            "recheck": self.changes if self.reject_revision else {"decision": "PASS", "suggestions": [], "requiredChanges": []},
         }[step]
         run = {
             "id": str(uuid4()), "agentId": json["agentId"], "sessionId": str(uuid4()), "turnId": str(uuid4()),
@@ -260,8 +261,8 @@ def test_native_episode_script_hands_off_only_the_adopted_draft(settings, monkey
     assert first.output == agent.revised and second.output == agent.next_draft
     records = list(agent.receipts.values())
     assert [request["stepVersion"] for request, _, _ in records] == [
-        "episode-script-draft-v2", "episode-script-review-v2", "episode-script-revision-v2", "episode-script-review-v2",
-        "episode-script-draft-v2", "episode-script-review-v2", "episode-script-revision-v2",
+        "episode-script-draft-v2", "episode-script-review-v3", "episode-script-revision-v2", "episode-script-review-v3",
+        "episode-script-draft-v2", "episode-script-review-v3",
     ]
     assert records[2][0]["sessionName"] == records[0][0]["sessionName"]
     assert records[3][0]["sessionName"] == records[1][0]["sessionName"]
@@ -273,7 +274,7 @@ def test_native_episode_script_hands_off_only_the_adopted_draft(settings, monkey
     pipeline.drive_managed_until(lambda: bool(pipeline.requests("episode_script")))
     [(request, inputs)] = pipeline.requests("episode_script")
     assert request.schedule_id == legacy.pk and "previousEpisodeHandoff" not in inputs
-    assert len(agent.receipts) == 7
+    assert len(agent.receipts) == 6
 
 
 def test_native_episode_script_recheck_blocks_downstream(settings, monkeypatch):

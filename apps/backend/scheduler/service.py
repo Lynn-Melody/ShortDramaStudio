@@ -755,6 +755,17 @@ class Scheduler:
             )
 
     @transaction.atomic
+    def settle_provider_requests(self, execution_id, *, jobs):
+        """Record that a current workflow finished its registered provider requests."""
+        execution = self._locked_execution(execution_id)
+        if (not self._current(execution) or execution.state != ExecutionState.ACCEPTED
+                or execution.workflow_accepted_at is None or execution.deadline_at <= _clock()
+                or jobs != execution.provider_jobs):
+            raise StateConflict("Provider jobs no longer match the current execution")
+        execution.provider_jobs_checked_at = _clock()
+        execution.save(update_fields=["provider_jobs_checked_at"])
+
+    @transaction.atomic
     def confirm_provider_jobs_inactive(self, execution_id, *, jobs):
         """Confirm that the workflow and exact provider-job snapshot cannot still produce results."""
         execution = self._locked_execution(execution_id)

@@ -16,6 +16,7 @@ from media.uploads import execution_upload_grant
 from media.workflow_outputs import prepare_workflow_outputs
 from scheduler.locks import decision_lock
 from scheduler.models import Execution, ExecutionState, Schedule, Task
+from scheduler.service import StateConflict
 from scheduler.tasks import Completed, Failed
 from scheduler.worker import DeliveryError, configured_scheduler
 
@@ -77,7 +78,7 @@ def _staged_audition(execution, prefix):
     return None
 
 
-def _stage_candidate(execution, asset, candidates):
+def _stage_candidate(scheduler, execution, asset, candidates):
     number = len(candidates) + 1
     prefix = f"audition-{number}-"
     try:
@@ -85,6 +86,15 @@ def _stage_candidate(execution, asset, candidates):
         if staged:
             slot, upload_id = staged
         else:
+            step = f"audition-{number}"
+            execution.refresh_from_db(fields=["provider_jobs"])
+            if step in execution.provider_jobs:
+                raise DeliveryError("voice_design_submit_unknown", retryable=False)
+            if not settings.MINIMAX_API_KEY:
+                raise DeliveryError("voice_design_not_configured", retryable=False)
+            if not scheduler.reserve_provider_request(execution.pk):
+                raise DeliveryError("voice_execution_inactive", retryable=False)
+            scheduler.register_provider_job(execution.pk, step, "minimax-voice", str(uuid5(execution.pk, step)))
             audio = _design_voice(asset["description"])
             fingerprint = sha256(audio).hexdigest()[:16]
             if any(candidate["slot"].endswith(f"-{fingerprint}") for candidate in candidates):
@@ -95,7 +105,11 @@ def _stage_candidate(execution, asset, candidates):
             if response.status_code != 412:
                 response.raise_for_status()
             upload_id = grant["uploadId"]
-    except (StorageUnavailable, UploadConflict, httpx.HTTPError) as exc:
+    except StateConflict as exc:
+        raise DeliveryError("voice_execution_inactive", retryable=False) from exc
+    except (StorageUnavailable, httpx.HTTPError) as exc:
+        raise DeliveryError("voice_audition_upload_failed") from exc
+    except UploadConflict as exc:
         raise DeliveryError("voice_audition_upload_failed", retryable=False) from exc
     asset_key = f"production:voice:{uuid5(execution.task.schedule_id, asset['title'])}"
     return {
@@ -114,6 +128,7 @@ def _publish_candidates(scheduler, execution, outputs):
         if not scheduler.workflow_is_current(execution.pk):
             raise DeliveryError("voice_execution_inactive", retryable=False)
         record(execution, {"outputs": outputs})
+        scheduler.settle_provider_requests(execution.pk, jobs=execution.provider_jobs)
 
 
 def advance_character_voice(request, inputs, checkpoint):
@@ -130,7 +145,7 @@ def advance_character_voice(request, inputs, checkpoint):
                     raise DeliveryError("voice_storage_not_configured", retryable=False)
                 candidates = checkpoint.get("candidates", [])
                 if len(candidates) < AUDITIONS_PER_ROUND:
-                    candidate = _stage_candidate(execution, inputs["asset"], candidates)
+                    candidate = _stage_candidate(scheduler, execution, inputs["asset"], candidates)
                     return {"candidates": [*candidates, candidate]}
                 _publish_candidates(scheduler, execution, candidates)
         return {"auditionsReady": True}

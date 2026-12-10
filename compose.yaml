@@ -113,11 +113,6 @@ services:
 
   worker:
     <<: *backend
-    image: short-drama-studio-render:dev
-    build:
-      context: .
-      dockerfile: infra/python.Dockerfile
-      target: render
     command: ["python", "apps/backend/manage.py", "run_scheduler"]
     environment:
       <<: [*studio-env, *s3-env]

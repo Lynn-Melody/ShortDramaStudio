@@ -2,6 +2,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from botocore.exceptions import ClientError
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -12,6 +13,7 @@ from production.models import Project
 from production.services import create_project
 from production.tasks import GlobalAssets
 from scheduler.models import Dispatch, DispatchKind, Task, TaskState
+from scheduler.service import PROVIDER_CHECK
 from scheduler.worker import DeliveryError, Worker, configured_scheduler
 from studio.agent_workflows import advance_workflow
 
@@ -20,7 +22,10 @@ VOICE = {"title": "林乔", "description": "三十岁的普通话女声，中低
 
 
 @pytest.mark.django_db(transaction=True)
-def test_voice_candidates_wait_for_selection_and_retry_with_a_fresh_batch(settings, monkeypatch, django_user_model):
+@pytest.mark.parametrize("first_upload", ["success", "lost_response", "no_object"])
+def test_voice_candidates_wait_for_selection_and_retry_with_a_fresh_batch(
+    first_upload, settings, monkeypatch, django_user_model,
+):
     settings.MINIMAX_API_KEY = "test-key"
     settings.STUDIO_MEDIA_BUCKET = "test-media"
     stored = {}
@@ -29,6 +34,8 @@ def test_voice_candidates_wait_for_selection_and_retry_with_a_fresh_batch(settin
     class Storage:
         def head_object(self, Bucket, Key):
             assert Bucket == "test-media"
+            if Key not in stored:
+                raise ClientError({"ResponseMetadata": {"HTTPStatusCode": 404}}, "HeadObject")
             saved = stored[Key]
             return {"ContentLength": len(saved), "ContentType": "audio/mpeg", "ETag": '"test"'}
 
@@ -48,7 +55,11 @@ def test_voice_candidates_wait_for_selection_and_retry_with_a_fresh_batch(settin
 
     def put(url, *, content, headers, **options):
         assert headers["Content-Type"] == "audio/mpeg"
+        if first_upload == "no_object":
+            raise httpx.ReadTimeout("The audition could not be uploaded")
         stored[url.removeprefix("http://objects/")] = content
+        if first_upload == "lost_response" and len(provider_calls) == 1:
+            raise httpx.ReadTimeout("The upload completed but the response was lost")
         return httpx.Response(200, request=httpx.Request("PUT", url))
 
     monkeypatch.setattr(httpx, "post", design)
@@ -77,13 +88,21 @@ def test_voice_candidates_wait_for_selection_and_retry_with_a_fresh_batch(settin
                    managed_prepare_outputs=prepare_workflow_outputs).tick()
         pytest.fail("Voice workflow did not reach its expected state")
 
+    if first_upload == "no_object":
+        tick_until(lambda: Task.objects.filter(parent=root, blocked_reason=PROVIDER_CHECK).exists())
+        task = Task.objects.get(parent=root)
+        assert task.current_execution.result["error_code"] == "voice_design_submit_unknown"
+        assert len(provider_calls) == 1 and not stored
+        return
+
     tick_until(lambda: len(stored) == 1)
     assert len(provider_calls) == 1 and AssetVersion.objects.count() == 0
     dispatch = Dispatch.objects.get(kind=DispatchKind.MANAGED, payload__name="character_voice")
-    assert len(dispatch.payload["checkpoint"]["candidates"]) == 1
-    # Simulate a worker losing its checkpoint after the private upload succeeded.
-    dispatch.payload["checkpoint"] = {}
-    dispatch.save(update_fields=["payload"])
+    if first_upload == "success":
+        assert len(dispatch.payload["checkpoint"]["candidates"]) == 1
+        # Simulate a worker losing its checkpoint after the private upload succeeded.
+        dispatch.payload["checkpoint"] = {}
+        dispatch.save(update_fields=["payload"])
     tick_until(lambda: AssetVersion.objects.count() == 2)
     assert len(provider_calls) == 2 and len(stored) == 2
     voice = Task.objects.get(parent=root)

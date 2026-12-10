@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 from importlib import import_module
 from pathlib import Path
@@ -13,7 +14,7 @@ from production.services import create_project
 from scheduler.models import Dispatch, DispatchKind, Task, TaskState
 from scheduler.service import PROVIDER_CHECK
 from scheduler.tasks import Failed
-from scheduler.worker import Worker, configured_scheduler
+from scheduler.worker import WorkflowRequest, Worker, configured_scheduler
 from studio.agent_workflows import advance_workflow
 
 
@@ -22,10 +23,11 @@ STORY = {"title": "Night Service", "world": "A night train returns after twenty 
          "characters": [{"name": "Mei", "profile": "Conductor"}],
          "episodes": [{"title": "Last Train", "outline": "Mei boards the train."}]}
 VISUAL = {"visualGuide": "Cool light and warm carriages.", "assets": []}
-ISSUE = {"location": "Episode 1", "evidence": "Mei boards the train.", "impact": "Her decision lacks a cause.",
-         "acceptance": "Show what compels her to board."}
-APPROVED = {"decision": "通过", "suggestions": [], "requiredChanges": []}
-CHANGES = {"decision": "定向返工", "suggestions": [], "requiredChanges": [ISSUE]}
+ISSUE = {"location": "Episode 1", "description": "No choice in the climax", "severity": "major",
+         "evidence": "No choices", "impact": "No turn", "suggestion": "Give Mei a choice",
+         "acceptance": "Add a choice", "afterExample": "Mei chooses to stay"}
+APPROVED = {"decision": "PASS", "suggestions": [], "requiredChanges": []}
+CHANGES = {"decision": "REVISE", "suggestions": [], "requiredChanges": [ISSUE]}
 
 
 @pytest.mark.parametrize("has_voice", [False, True])
@@ -139,6 +141,9 @@ def test_story_is_fixed_and_art_retries_without_replaying_it(settings, monkeypat
     assert requests[2]["sessionName"] == requests[0]["sessionName"]
     assert requests[3]["sessionName"] == requests[1]["sessionName"]
     assert requests[2]["preserveTurns"] == requests[3]["preserveTurns"] == [1]
+    assert requests[1]["stepVersion"] == requests[3]["stepVersion"] == "series-plan-review-v2"
+    assert json.loads(requests[2]["prompt"].split("\n", 1)[1])["draftTurn"] == 1
+    assert json.loads(requests[3]["prompt"].split("\n", 1)[1])["reviewTurn"] == 1
     assert story.attempt_count == 1
 
     agent.scheduler.confirm_provider_jobs_inactive(execution.id, jobs={})
@@ -181,3 +186,18 @@ def test_existing_projects_keep_their_definition_and_bindings(settings, monkeypa
     while worker.tick():
         pass
     assert [(item.name, item.definition_version) for item in dispatches] == [("series_plan", "1")]
+
+
+def test_story_checkpoint_from_before_upgrade_keeps_its_review_version(monkeypatch):
+    request = WorkflowRequest("series_story", uuid4(), uuid4(), "series_story", "1", uuid4(), timezone.now())
+    sent = []
+
+    def submit(method, path, request, *, data):
+        sent.append(data)
+        return {"id": str(uuid4())}
+
+    monkeypatch.setattr("studio.agent_workflows._request", submit)
+    checkpoint = {"results": {"draft": {"turnNo": 1, "data": STORY}}}
+    updated = advance_workflow(request, {"agentBindings": {"reviewer": str(uuid4())}}, checkpoint)
+    assert sent[0]["stepVersion"] == "series-plan-review-v1"
+    assert "publishedScriptReview" not in updated
