@@ -2,10 +2,11 @@ import json
 import shutil
 import subprocess
 import wave
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from collections import Counter
 from contextlib import nullcontext
 from io import BytesIO
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -17,15 +18,17 @@ from rest_framework.test import APIClient
 from media.models import AssetVersion, ExecutionUpload
 from media.workflow_outputs import prepare_workflow_outputs
 from production.models import CharacterVoiceDecision, Shot
+from production.seedream import SEEDREAM_URL
 from production.services import create_project
 from production.shot_video_workflow import TASKS_URL
 from scheduler.models import Dispatch, DispatchKind, Task, TaskState
 from scheduler.service import PROVIDER_CHECK
 from scheduler.tasks import Completed
 from scheduler.worker import Worker
+from studio import agent_workflows
 from studio.agent_workflows import advance_workflow
 from test_production import CUE, LINE, SCENE, VOICEOVER, Pipeline, fake_result
-from test_series_plan_refactor import IDEA, STORY, VISUAL, AgentRuntime
+from test_series_plan_refactor import APPROVED, IDEA, STORY, VISUAL, AgentRuntime
 
 
 MODEL = "doubao-seedance-2-5-260628"
@@ -303,11 +306,60 @@ def test_fixed_voices_and_continuation_at_project_entry(cut, settings, monkeypat
     assert versions[0]["adopted"] and versions[0]["contentType"] == "video/mp4"
 
 
-def test_native_episode_completes_edit_placeholder_without_delivery(settings, monkeypatch, django_user_model):
+def test_native_episode_completes_without_n8n_or_episode_delivery(settings, monkeypatch, django_user_model):
     monkeypatch.setattr("production.shot_video_workflow.which", lambda executable: executable)
     monkeypatch.setattr("production.shot_video_workflow._duration", lambda path: 4000)
     pipeline = NativePipeline(settings, monkeypatch)
     pipeline.generated = b"mock Seedance video"
+    monkeypatch.setattr(pipeline, "accept", None)
+    settings.EPISODE_SCRIPT_AGENTS = {role: str(uuid4()) for role in ("writer", "reviewer")}
+    settings.EPISODE_BREAKDOWN_AGENTS = {"director": str(uuid4())}
+    settings.GLOBAL_IMAGE_REVIEWER = str(uuid4())
+    settings.SHOT_IMAGE_AGENTS = {"director": str(uuid4())}
+    settings.SEEDREAM_IMAGES = True
+    settings.SEEDREAM_API_KEY = settings.SEEDANCE_API_KEY
+    agent_request = agent_workflows._request
+    runs = {}
+    review = {"decision": "pass", "issues": []}
+    shot = {"sceneId": "station", "description": DIRECTOR, "estimatedDurationMs": 4000,
+            "assetKeys": ["station"], "dialogue": [], "sound": [CUE], "transition": "cut"}
+    responses = {
+        "episode-script-draft-v2": {"script": DIRECTOR, "nextEpisodeHandoff": ""},
+        "episode-script-review-v2": APPROVED,
+        "episode-breakdown-v2": {"shots": [shot], "assets": []},
+        "global-image-review-v1": review,
+        "shot-image-review-v1": review,
+    }
+
+    def agent(method, path, request, *, params=None, data=None):
+        if request.name in ("series_story", "series_visual_plan"):
+            return agent_request(method, path, request, params=params, data=data)
+        if method == "GET":
+            return runs[path.rsplit("/", 1)[-1]]
+        version = data["stepVersion"]
+        if version == "shot-composition-v2":
+            scene = AssetVersion.objects.get(asset__asset_key="station")
+            output = {"prompt": DIRECTOR, "references": [
+                {"assetKey": "station", "versionId": str(scene.pk), "view": "whole"},
+            ]}
+        else:
+            output = responses[version]
+        run_id = str(uuid4())
+        runs[run_id] = {"status": "succeeded", "turnNo": 1, "result": {"schemaVersion": version, "data": output}}
+        return {"id": run_id}
+
+    jpeg = BytesIO()
+    Image.new("RGB", (320, 320), "blue").save(jpeg, format="JPEG")
+    images = []
+
+    def stream(method, url, **kwargs):
+        if url != SEEDREAM_URL:
+            return pipeline.download(method, url, **kwargs)
+        images.append(kwargs["json"])
+        return nullcontext(httpx.Response(200, json={"data": [{"b64_json": b64encode(jpeg.getvalue()).decode()}]}))
+
+    monkeypatch.setattr(agent_workflows, "_request", agent)
+    monkeypatch.setattr(httpx, "stream", stream)
     project, root = create_project(IDEA)
     pipeline.scheduler.set_enabled(project.pk, True)
     pipeline.tick_until(lambda: Task.objects.filter(pk=root.pk, state=TaskState.COMPLETED).exists())
@@ -316,7 +368,7 @@ def test_native_episode_completes_edit_placeholder_without_delivery(settings, mo
     assert edit.state == TaskState.COMPLETED and edit.definition_version == "2"
     assert edit.completion_reason == "剪辑与合成待开发，当前只生成分镜视频。"
     assert edit.output == {}
-    assert not edit.current_execution.dispatches.filter(kind=DispatchKind.WORKFLOW).exists()
+    assert not Dispatch.objects.filter(execution__task__schedule_id=project.pk, kind=DispatchKind.WORKFLOW).exists()
     assert not edit.current_execution.uploads.exists()
     root.refresh_from_db()
     assert root.output["episodes"] == [{"episodeNumber": 1}]
@@ -326,6 +378,7 @@ def test_native_episode_completes_edit_placeholder_without_delivery(settings, mo
     [episode] = api.get(f"/api/v1/projects/{project.pk}/episodes").json()["results"]
     assert episode["state"] == "completed" and not episode["delivered"]
     assert Shot.objects.get(episode__project=project).video["video"]["versionId"]
+    assert len(images) == 2 and len(images[1]["image"]) == 1
 
 
 @pytest.mark.parametrize("problem", ["unknown", "missing_voice", "silent", "failed"])

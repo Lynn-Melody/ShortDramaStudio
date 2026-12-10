@@ -18,15 +18,14 @@ docker compose ps
 | React 工作台 | http://127.0.0.1:5173 |
 | Django API | http://127.0.0.1:8000/api/v1/health |
 | Django Admin | http://127.0.0.1:8000/admin/ |
-| n8n 编辑器 | http://127.0.0.1:5678 |
 | MinIO 控制台 | http://127.0.0.1:9001 |
 | PostgreSQL | 127.0.0.1:5432 |
 
-首次启动会构建固定版本的 MinIO 社区版，创建平台、Agent 和 n8n 各自的数据库与角色、运行 Django 迁移并初始化私有开发桶。用 `docker compose exec api python apps/backend/manage.py createsuperuser` 创建 Admin 账号。n8n 账号在编辑器中创建。Agent 和 FFmpeg 服务通过 Compose 内网访问。
+首次启动会构建固定版本的 MinIO 社区版，创建平台和 Agent 的数据库与角色、运行 Django 迁移并初始化私有开发桶。用 `docker compose exec api python apps/backend/manage.py createsuperuser` 创建 Admin 账号。Agent 和 FFmpeg 服务通过 Compose 内网访问。
 
-React 工作台用 Django 账号登录，提供项目列表与创建、任务树与进度、暂停继续、重试和素材库，公开 API 见 [T05 工作台 API 接入](docs/workbench-api.md)。Agent 的管理、运行、模型配置和恢复见 [T07 Agent 服务接入](docs/agent-service-api.md)。Worker 与渲染服务提供启动检查或健康接口。[n8n 工作流目录](workflows/n8n/README.md)说明导入和内部服务地址。
+React 工作台用 Django 账号登录，提供项目列表与创建、任务树与进度、暂停继续、重试和素材库，公开 API 见 [T05 工作台 API 接入](docs/workbench-api.md)。Agent 的管理、运行、模型配置和恢复见 [T07 Agent 服务接入](docs/agent-service-api.md)。根目录 Compose 启动平台原生服务，创建原生项目所需的模型和 Agent 绑定见[生产后端接入](docs/production-integration.md)。仍需执行旧 n8n 任务的项目使用[旧工作流兼容配置](workflows/n8n/README.md)。
 
-`docker compose down` 停止服务并保留数据库、对象和 n8n 数据。数据库角色和密码在数据卷首次初始化时写入，已有卷上的角色密码需通过 PostgreSQL 更新。
+`docker compose down` 停止默认服务并保留数据库和对象。数据库角色和密码在数据卷首次初始化时写入，已有卷上的角色密码需通过 PostgreSQL 更新。
 
 ## 本地安装与验证
 

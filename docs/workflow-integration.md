@@ -14,7 +14,7 @@ n8n 的首个业务动作是调用平台 `accept`。取得接收状态后，通�
 
 以 `/internal/v1/executions/{executionId}` 为公共路径。POST 和 PUT 在 JSON 体提供 `projectId`、`taskId`、`executionId`、`schemaVersion`。GET 将项目、任务及版本放在查询参数中，执行 ID 取路径。版本为字符串 `"1"`。身份格式或版本无效返回 400，路径执行与项目或任务无法匹配时返回 404。
 
-API 环境设置 `STUDIO_WORKFLOW_SERVICE_TOKEN`，n8n 的出站 HTTP 节点使用 `Authorization: Bearer <token>`。独立核查身份使用 `STUDIO_WORKFLOW_VERIFIER_TOKEN`。在部署环境为两者及 Webhook 使用不同的机密，凭据通过运行环境或 n8n Credentials 注入。缺少凭据时对应入口拒绝请求。Compose 将 API 和 Worker 各自所需的配置从 `.env` 注入。
+API 环境设置 `STUDIO_WORKFLOW_SERVICE_TOKEN`，n8n 的出站 HTTP 节点使用 `Authorization: Bearer <token>`。独立核查身份使用 `STUDIO_WORKFLOW_VERIFIER_TOKEN`。在部署环境为两者及 Webhook 使用不同的机密，凭据通过运行环境或 n8n Credentials 注入。缺少凭据时对应入口拒绝请求。Compose 中 Worker 的 n8n 配置通过[旧工作流兼容配置](../workflows/n8n/README.md)从 `.env` 注入。
 
 | 方法与路径 | 调用方式 |
 | --- | --- |
