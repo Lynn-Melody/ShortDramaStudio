@@ -1,0 +1,46 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["decision", "suggestions", "requiredChanges"],
+  "properties": {
+    "decision": {"enum": ["PASS", "REVISE", "REJECT"]},
+    "suggestions": {"type": "array", "items": {"$ref": "#/$defs/minor"}},
+    "requiredChanges": {"type": "array"}
+  },
+  "oneOf": [
+    {"properties": {"decision": {"const": "PASS"}, "requiredChanges": {"maxItems": 0}}},
+    {
+      "properties": {
+        "decision": {"const": "REVISE"},
+        "requiredChanges": {"minItems": 1, "items": {"$ref": "#/$defs/major"}}
+      }
+    },
+    {
+      "properties": {
+        "decision": {"const": "REJECT"},
+        "requiredChanges": {"minItems": 1, "items": {"$ref": "#/$defs/critical"}}
+      }
+    }
+  ],
+  "$defs": {
+    "text": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["location", "description", "severity", "evidence", "impact", "suggestion", "acceptance", "afterExample"],
+      "properties": {
+        "location": {"$ref": "#/$defs/text"},
+        "description": {"$ref": "#/$defs/text"},
+        "severity": {"enum": ["minor", "major", "critical"]},
+        "evidence": {"$ref": "#/$defs/text"},
+        "impact": {"$ref": "#/$defs/text"},
+        "suggestion": {"$ref": "#/$defs/text"},
+        "acceptance": {"$ref": "#/$defs/text"},
+        "afterExample": {"$ref": "#/$defs/text"}
+      }
+    },
+    "minor": {"allOf": [{"$ref": "#/$defs/issue"}, {"properties": {"severity": {"const": "minor"}}}]},
+    "major": {"allOf": [{"$ref": "#/$defs/issue"}, {"properties": {"severity": {"const": "major"}}}]},
+    "critical": {"allOf": [{"$ref": "#/$defs/issue"}, {"properties": {"severity": {"const": "critical"}}}]}
+  }
+}

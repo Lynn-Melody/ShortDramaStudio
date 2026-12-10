@@ -9,7 +9,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from . import registry, screenwriter
+from . import registry, screenwriter, script_reviewer
 from .errors import AgentError, conflict
 from .configuration import current_config, current_skills
 from .models import Agent, ExecutionFence, Pool, RequestReceipt, Run, Session
@@ -18,6 +18,7 @@ from .redact import redact
 
 
 REPLAY_RETENTION = timedelta(days=7)
+PRODUCTION_PROMPTS = {"screenwriter": screenwriter, "script_reviewer": script_reviewer}
 
 
 def scope_for(data):
@@ -109,7 +110,8 @@ def accept(data, caller, platform=None):
         role_schema = registry.role(data["role"], data["stepVersion"]) if data["role"] in registry.ROLES else None
         if role_schema is None:
             raise ValidationError({"role": ["No output contract is registered for this role and step version."]})
-        production_prompt = screenwriter.system_prompt(data["stepVersion"]) if data["role"] == "screenwriter" else None
+        prompt_definition = PRODUCTION_PROMPTS.get(data["role"])
+        production_prompt = prompt_definition.system_prompt(data["stepVersion"]) if prompt_definition else None
         system_prompt = config.prompt if production_prompt is None else production_prompt
         skill_ids = config.skill_ids if production_prompt is None else []
         skills = current_skills(skill_ids, lock=True) if skill_ids else {}
@@ -139,7 +141,7 @@ def accept(data, caller, platform=None):
                 "fixedInput": redact(permitted["fixedInput"]), "preserveTurns": data["preserveTurns"],
                 "role": data["role"], "stepVersion": data["stepVersion"], "schema": role_schema,
                 "configVersion": config.version, "systemPrompt": redact(system_prompt),
-                **({"productionPromptVersion": screenwriter.PROMPT_VERSION} if production_prompt is not None else {}),
+                **({"productionPromptVersion": prompt_definition.PROMPT_VERSION} if production_prompt is not None else {}),
                 "skills": logged_skills, "model": model, "tools": [],
             },
         )

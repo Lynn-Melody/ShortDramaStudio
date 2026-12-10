@@ -31,7 +31,7 @@ def fixed_models(case):
     plan = tasks["series_plan"]["result"]["data"]
     art = {key: plan[key] for key in ("visualGuide", "assets")}
     draft = {key: value for key, value in plan.items() if key not in art}
-    approved = {"decision": "通过", "suggestions": [], "requiredChanges": []}
+    approved = {"decision": "PASS", "suggestions": [], "requiredChanges": []}
     if case == "invalid":
         draft = {"title": "Incomplete planning output"}
     if case == "full":

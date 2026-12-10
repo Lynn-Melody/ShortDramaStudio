@@ -1,7 +1,7 @@
 """Structured production after series planning."""
 
 from graph import Graph, failed, first
-from series_plan import ASSET_KEY, REVIEW, TEXT, TITLE, data, items, prompt, record, reviewed_draft
+from series_plan import ASSET_KEY, REVIEW, REVIEW_V2, TEXT, TITLE, data, items, prompt, record, reviewed_draft
 
 IDENTIFIER = {"type": "string", "maxLength": 100, "pattern": r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"}
 ASSET = record(assetKey=ASSET_KEY, kind={"enum": ["character", "scene", "prop"]},
@@ -22,7 +22,7 @@ SHOT = record(
 BREAKDOWN = record(shots=items(SHOT, 1), assets=items(ASSET))
 ROLE_VERSIONS = {
     "screenwriter": {"episode-script-draft-v1": SCRIPT, "episode-script-revision-v1": SCRIPT_REVISION},
-    "script_reviewer": {"episode-script-review-v1": REVIEW},
+    "script_reviewer": {"episode-script-review-v1": REVIEW, "episode-script-review-v3": REVIEW_V2},
     "director": {"episode-breakdown-v1": BREAKDOWN},
 }
 
@@ -35,6 +35,7 @@ def episode_script(agent_ids=None):
         graph, entry, "episode-script",
         "依据固定的分集大纲、全剧设定、人物和素材，按短剧编剧岗位约定返回本集分场正文 script。",
         "依据平台固定的分集大纲、全剧设定、人物和素材审核分集剧本。",
+        review_version="episode-script-review-v3",
     )
     graph.complete(adopted, "组装分集剧本结果", "$input.first().json", (3300, 400))
     next(node for node in graph.nodes if node["name"] == graph.result)["position"] = [3520, 650]
