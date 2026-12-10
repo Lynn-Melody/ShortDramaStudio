@@ -20,6 +20,7 @@ from agent_service.adapters import Evidence, FixedAdapter
 from agent_service.models import Attempt, Run, Summary
 from agent_service.platform import PlatformClient, PlatformUnavailable
 from agent_service.worker import Worker
+from contracts.agent_platform_v1 import MAX_REVIEW_IMAGE_BYTES
 from contracts.agent_run_v1 import AgentRunRequest
 from contracts.production_v1 import validated
 
@@ -137,6 +138,43 @@ def test_image_reviewer_reads_the_authorized_upload_and_passes_actual_bytes(harn
     saved = Run.objects.get(pk=run["id"])
     assert saved.status == "succeeded"
     assert "base64" not in str(saved.snapshot) and read_url not in str(saved.snapshot)
+
+
+def test_image_reviewer_adds_full_size_views_within_the_byte_budget(harness, settings, monkeypatch):
+    platform, manage, runner = harness
+    settings.AGENT_ROLE_REGISTRY["image_reviewer"] = {"1": SCHEMA}
+    settings.AGENT_MODEL_REGISTRY["fixed"]["capabilities"] = ["text", "image"]
+    agent = create_agent(manage)
+    body = request(agent, platform, role="image_reviewer")
+    candidate, front, side = (str(uuid4()) for _ in range(3))
+    views = [{"view": "front", "uploadId": front}, {"view": "side", "uploadId": side}]
+    monkeypatch.setattr(PlatformClient, "context", lambda self, *args, **kwargs: {
+        **platform.context(*args, **kwargs),
+        "fixedInput": {"candidateUploadId": candidate, "imageReviewViewUploads": views},
+    })
+    sizes = {candidate: 10, front: 5, side: MAX_REVIEW_IMAGE_BYTES + 1}
+    reads = []
+
+    def platform_request(self, method, execution_id, resource, payload, **options):
+        reads.append(payload["uploadId"])
+        upload = payload["uploadId"]
+        return httpx.Response(200, json={"uploadId": upload, "method": "GET", "url": f"http://objects:9000/{upload}",
+                                        "contentType": "image/jpeg", "sizeBytes": sizes[upload],
+                                        "expiresAt": platform.deadline.isoformat()})
+
+    monkeypatch.setattr(PlatformClient, "_request", platform_request)
+    monkeypatch.setattr("agent_service.platform.exchange", lambda method, url, *, deadline, max_bytes: httpx.Response(
+        200, content=b"x" * max_bytes))
+
+    class Inspector(FixedAdapter):
+        def submit(self, key, phase, payload, deadline):
+            assert [image["uploadId"] for image in payload["inputImages"]] == [candidate, front]
+            return super().submit(key, phase, payload, deadline)
+
+    run = post_run(runner, body)
+    assert Worker(adapters=Inspector).tick()
+    assert reads == [candidate, front, side]
+    assert Run.objects.get(pk=run["id"]).status == "succeeded"
 
 
 @pytest.mark.parametrize(("views", "returned_view", "status"), [

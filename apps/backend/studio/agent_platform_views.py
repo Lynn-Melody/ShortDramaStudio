@@ -10,6 +10,7 @@ from contracts import workflow_v1 as v1
 from contracts.production_v1 import ASSET_PROMPT_REVIEW_V2, validated
 from media.models import AssetVersion, ExecutionUpload
 from media.storage import sign_preview
+from production.global_visual_workflow import GLOBAL_IMAGE_REVIEW_V2
 from production.models import Project
 from scheduler.models import DispatchKind
 from scheduler.worker import configured_scheduler
@@ -19,6 +20,13 @@ from .workflow_views import ERRORS, WorkflowConflict, WorkflowView
 
 
 IMAGE_REVIEW_WORKFLOWS = ("global_visual_asset", "shot_image")
+SHEET_ORDER = ("front", "side", "back", "overview", "reverse", "prop")
+
+
+def review_uploads(fixed):
+    """Uploads the current image reviewer may read: the candidate and the full-size views it was built from."""
+    uploads = {fixed["candidateUploadId"]} if fixed.get("candidateUploadId") else set()
+    return uploads | {item["uploadId"] for item in fixed.get("imageReviewViewUploads", ())}
 
 
 def input_refs(fixed):
@@ -58,11 +66,19 @@ class AgentExecutionView(WorkflowView):
                     fixed["asset"] = {key: fixed["asset"][key] for key in ("assetKey", "kind", "title")}
                 if approved:
                     fixed["imageReviewChecks"] = {view: value["checks"] for view, value in approved.items()}
+                    if checkpoint.get("imageReviewVersion") == GLOBAL_IMAGE_REVIEW_V2:
+                        fixed["imageReviewPrompts"] = {view: value["prompt"] for view, value in approved.items()}
                 else:
                     fixed["idea"] = Project.objects.values_list("idea", flat=True).get(pk=execution.task.schedule_id)
             if candidate := checkpoint.get("candidateUploadId"):
                 views = ["frame"] if dispatch.payload["name"] == "shot_image" else sorted(checkpoint.get("views", {}))
                 fixed = {**fixed, "candidateUploadId": candidate, "imageReviewViews": [*views, "all"]}
+                generated = checkpoint.get("views", {})
+                if dispatch.payload["name"] == "global_visual_asset" and len(generated) > 1:
+                    # The composite shrinks every view; small identifying details are judged on the originals.
+                    fixed["imageReviewViewUploads"] = [
+                        {"view": view, "uploadId": generated[view]} for view in SHEET_ORDER if view in generated
+                    ]
         return execution, fixed
 
     def active(self, execution):
@@ -97,13 +113,10 @@ class AgentInputReads(AgentExecutionView):
     def post(self, request, executionId):
         data = validated(schema.AgentInputReadRequest, request.data)
         execution, fixed = self.accepted(executionId, data)
-        candidate = None
+        review_upload = None
         if "uploadId" in data:
-            candidate = execution.dispatches.filter(
-                kind=DispatchKind.MANAGED, payload__name__in=IMAGE_REVIEW_WORKFLOWS,
-                payload__checkpoint__candidateUploadId=data["uploadId"],
-            )
-            if not candidate.exists():
+            review_upload = str(data["uploadId"])
+            if review_upload not in review_uploads(fixed):
                 raise NotFound()
             upload = get_object_or_404(ExecutionUpload, pk=data["uploadId"], execution=execution)
             identity = {"uploadId": upload.pk}
@@ -113,7 +126,9 @@ class AgentInputReads(AgentExecutionView):
         if not self.active(execution):
             raise WorkflowConflict("Execution can no longer read fixed inputs.")
         url, expires_at = sign_preview(upload, deadline_at=execution.deadline_at)
-        if not self.active(execution) or (candidate is not None and not candidate.exists()):
+        if not self.active(execution) or (
+            review_upload is not None and review_upload not in review_uploads(self.accepted(executionId, data)[1])
+        ):
             raise WorkflowConflict("Execution can no longer read fixed inputs.")
         return Response(schema.AgentInputReadGrant({
             **identity, "method": "GET", "url": url, "expiresAt": expires_at,

@@ -3,6 +3,7 @@
 import json
 import re
 from base64 import b64encode
+from difflib import SequenceMatcher
 from contextlib import closing
 from io import BytesIO
 from uuid import uuid5
@@ -44,6 +45,30 @@ REVIEW_CRITERIA = {
     "prop": "核对道具形状、材质、比例以及剧情要求能辨认的细节。",
 }
 ASSET_PROMPT_REVIEW_POLICY = "fixed-idea"
+# Adds Idea precedence for upstream conflicts. Executions keep the policy they started with.
+ASSET_PROMPT_IDEA_PRECEDENCE = "idea-precedence"
+# Adds platform-scoped rechecks and a second pre-image revision on top of Idea precedence.
+ASSET_PROMPT_SCOPED_RECHECK = "scoped-recheck"
+FIXED_IDEA_POLICIES = (ASSET_PROMPT_REVIEW_POLICY, ASSET_PROMPT_IDEA_PRECEDENCE, ASSET_PROMPT_SCOPED_RECHECK)
+IDEA_PRECEDENCE_POLICIES = (ASSET_PROMPT_IDEA_PRECEDENCE, ASSET_PROMPT_SCOPED_RECHECK)
+# Share of a quote covered by matching runs of at least three characters.
+RECHECK_MATCH = 0.8
+SCOPED_RECHECK = (
+    "复审只能提出两类意见：上一轮意见没有落实，quote 引用仍未改好的原文；或改稿新写入的文字有问题。"
+    "改稿未改动的原文，以及按你上一轮建议写入的文字，不再提出，平台会舍弃这类意见。"
+)
+IDEA_ATTRIBUTION = "说某条要求出自原始 Idea 时，必须能在固定输入的 idea 原文中找到；其余设计来自美术规划。"
+IDEA_PRECEDENCE_REVISION = (
+    "上一轮审核指出原始 Idea 与美术规划对同一特征互相矛盾。以原始 Idea 为准改写该特征，"
+    "删去美术规划中与之矛盾的描述，其余已确认内容保持不变。"
+)
+IDEA_PRECEDENCE_RECHECK = (
+    "上一轮的上游冲突已交由编写者按原始 Idea 为准改写。改稿符合原始 Idea 时，"
+    "不要因为它与美术规划不同再次返回 upstream_conflict。"
+)
+GLOBAL_IMAGE_REVIEW_V1 = "global-image-review-v1"
+GLOBAL_IMAGE_REVIEW_V2 = "global-image-review-v2"
+IMAGE_REVIEW_DEFECTS = ("画风不符", "画错对象", "缺少视图", "文字或水印", "结构崩坏")
 ASSET_PROMPT_SCOPE = (
     "只有原始 Idea 对这个素材明确要求、且能在当前静态视图中看到的特征可成为成图必验项。"
     "美术规划可指导画风、构图和连续性；它、历史稿件、已批准的提示词和成图反馈都不能新增必验项。"
@@ -344,6 +369,108 @@ def review_repair_issues(checkpoint, views):
     return issues
 
 
+def _unquoted(text):
+    pairs = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』", "`": "`"}
+    text = text.strip()
+    if len(text) >= 2 and pairs.get(text[0]) == text[-1]:
+        text = text[1:-1].strip()
+    return text
+
+
+def cited_image_review(review, approved):
+    """Keep only revise issues that cite an approved check of their view or a listed defect."""
+    checks = {view: {_unquoted(check) for check in item["checks"]} for view, item in approved.items()}
+    every = set().union(*checks.values())
+    issues = [
+        issue for issue in review.get("issues") or ()
+        if isinstance(issue, dict) and isinstance(issue.get("criterion"), str) and (
+            _unquoted(issue["criterion"]) in IMAGE_REVIEW_DEFECTS
+            or _unquoted(issue["criterion"]) in (every if issue.get("view") == "all" else checks.get(issue.get("view"), ()))
+        )
+    ]
+    # Issues outside the approved checks are not part of this asset's acceptance contract.
+    return {**review, "issues": issues} if issues else {"decision": "pass", "issues": []}
+
+
+def _quote_fragments(quote):
+    return [part.strip() for part in re.split(r"\.{3,}|…+", _unquoted(quote)) if part.strip()]
+
+
+def _covered(text, other):
+    """Share of text found in other as runs of at least three characters."""
+    blocks = SequenceMatcher(None, text, other, autojunk=False).get_matching_blocks()
+    return sum(block.size for block in blocks if block.size >= 3) / max(len(text), 1)
+
+
+def _normalized_quote(quote):
+    return re.sub(r"[\W_]+", "", "".join(_quote_fragments(quote)).casefold())
+
+
+def _view_text(item):
+    return "\n".join([item["prompt"], *item["checks"]])
+
+
+def _touches_revision(quote, current, previous):
+    """Whether the quoted span of the current text overlaps characters the writer changed."""
+    changed = set()
+    deletions = set()
+    for tag, _, _, start, end in SequenceMatcher(None, previous, current, autojunk=False).get_opcodes():
+        if tag in ("replace", "insert"):
+            changed.update(index for index in range(start, end) if not current[index].isspace())
+        elif tag == "delete":
+            deletions.add(start)
+    fragments = _quote_fragments(quote)
+    # Each fragment must leave space for the rest of the ordered quote.
+    latest_ends = []
+    end = len(current)
+    for fragment in reversed(fragments):
+        latest_ends.append(end)
+        end = current.rfind(fragment, 0, end)
+        if end < 0:
+            return False
+
+    edits = changed | deletions
+    cursor = 0
+    for fragment, end in zip(fragments, reversed(latest_ends), strict=True):
+        start = current.find(fragment, cursor, end)
+        if start < 0:
+            return False
+        cursor = start + len(fragment)
+        while start >= 0:
+            if edits.intersection(range(start, start + len(fragment))):
+                return True
+            start = current.find(fragment, start + 1, end)
+    return False
+
+
+def scoped_recheck_issues(issues, draft, previous_draft, prior_issues):
+    """Split recheck issues into ones about unresolved or newly written text, and ones about settled text."""
+    previous = {item["view"]: _view_text(item) for item in previous_draft["views"]}
+    current = {item["view"]: _view_text(item) for item in draft["views"]}
+    kept, dropped = [], []
+    for issue in issues:
+        quote = "".join(_quote_fragments(issue["quote"]))
+        prior = [item for item in prior_issues if item.get("view") == issue["view"]]
+        normalized = _normalized_quote(issue["quote"])
+        prior_quotes = [_normalized_quote(item["quote"]) for item in prior]
+        still_cites_original = any(
+            original and (original in normalized or _covered(normalized, original) >= RECHECK_MATCH)
+            for original in prior_quotes
+        )
+        changed = issue["view"] not in previous or _touches_revision(
+            issue["quote"], current[issue["view"]], previous[issue["view"]],
+        )
+        if still_cites_original:
+            kept.append(issue)
+        elif changed and any(_covered(quote, item.get("change", "")) >= RECHECK_MATCH for item in prior):
+            dropped.append({**issue, "dropReason": "implements_previous_change"})
+        elif changed:
+            kept.append(issue)
+        else:
+            dropped.append({**issue, "dropReason": "unchanged_text"})
+    return kept, dropped
+
+
 def _matches_prompt_quote(quote, texts):
     pairs = {'"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』", "`": "`"}
     if len(quote) >= 2 and pairs.get(quote[0]) == quote[-1]:
@@ -367,7 +494,10 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
     work = checkpoint.get("promptWork", {})
     review_version = checkpoint.get("promptReviewVersion", ASSET_PROMPT_REVIEW_V1)
     require_evidence = review_version == ASSET_PROMPT_REVIEW_V2
-    fixed_idea_review = checkpoint.get("promptReviewPolicy") == ASSET_PROMPT_REVIEW_POLICY
+    fixed_idea_review = checkpoint.get("promptReviewPolicy") in FIXED_IDEA_POLICIES
+    idea_precedence = checkpoint.get("promptReviewPolicy") in IDEA_PRECEDENCE_POLICIES
+    scoped_recheck = checkpoint.get("promptReviewPolicy") == ASSET_PROMPT_SCOPED_RECHECK
+    conflict_revision = idea_precedence and work.get("conflict", False)
     round_no, attempt = checkpoint.get("round", 0), work.get("attempt", 0)
     step = f"asset-prompt.{round_no}.{attempt}"
     agents = inputs["assetPromptAgents"]
@@ -387,16 +517,34 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
                 "成图返修以已批准稿为起点，保留符合要求的造型和构图，用明确、可见的描述修正实际缺陷。"
                 "改稿同时核对完整提示词和验收项，删掉超出原始 Idea 的硬性条件，不从历史稿补回。"
             )
+        if conflict_revision:
+            brief["upstreamConflict"] = True
+            revision += IDEA_PRECEDENCE_REVISION
+        writer_prompt = (
+            "为指定视图编写将原样发送给 Seedream 的完整提示词和静态图验收项。"
+            "原始 Idea 的要求优先。只处理 views 中的视图。"
+            "把美术规划里的精确色号、尺寸和局部高光写成可见的外观描述，除非原始 Idea 明确要求测量。"
+            "侧面和背面沿用正面参考，反向沿用主视角。"
+            "若有返工意见，将适用的改动写入完整提示词。" + revision + "\n" + json.dumps(brief, ensure_ascii=False)
+        )
+        if scoped_recheck:
+            writer_prompt = (
+                "为指定视图编写将原样发送给 Seedream 的完整提示词和静态图验收项。"
+                "原始 Idea 的要求优先。只处理 views 中的视图。"
+                "每个视图的提示词开头用文字写明原始 Idea 和 visualGuide 规定的画风、线条和色调，不能省略；"
+                "Seedream 只收到这条提示词，缺了画风就会画成别的风格。"
+                "美术规划里的色号改写成颜色名称，尺寸改写成相对比例或删去，单镜光效、亮边和审图说明删去，"
+                "除非原始 Idea 明确要求。参考图使用中性背景和均匀柔光。"
+                "侧面和背面沿用正面参考，反向沿用主视角。"
+                "每个视图写二到五条验收项，每条只核对一个静态图上看得见的特征。"
+                "若有返工意见，将适用的改动写入完整提示词。" + revision + "\n" + json.dumps(brief, ensure_ascii=False)
+            )
         progress = advance_image_agent(
             request, work, agent_request, result_key="draft", step_key=f"{step}.write", version="asset-prompt-v1",
             role="image_producer", agent_id=agents["writer"],
             session_name=f"{request.execution_id}/asset-prompt-writer" if require_evidence else None,
             failure=Failed("asset_prompt_writer_failed", "出图提示词编写未完成。"),
-            prompt="为指定视图编写将原样发送给 Seedream 的完整提示词和静态图验收项。"
-                   "原始 Idea 的要求优先。只处理 views 中的视图。"
-                   "把美术规划里的精确色号、尺寸和局部高光写成可见的外观描述，除非原始 Idea 明确要求测量。"
-                   "侧面和背面沿用正面参考，反向沿用主视角。"
-                   "若有返工意见，将适用的改动写入完整提示词。" + revision + "\n" + json.dumps(brief, ensure_ascii=False),
+            prompt=writer_prompt,
         )
         return progress if isinstance(progress, Failed) else {**checkpoint, "promptWork": progress}
     try:
@@ -426,16 +574,38 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
                 "若与上一轮意见冲突，必须指出原始 Idea 对该素材的具体要求为何需要恢复该条件。"
                 "必要视图和明显影响辨认的缺陷查完后，如只剩措辞偏好，返回 pass。"
             )
+            if conflict_revision:
+                continuity += IDEA_PRECEDENCE_RECHECK
+            if scoped_recheck:
+                continuity += (
+                    "上一轮没有提出、改稿也未改动的原文不再提出。"
+                    "imageReviewIssues 只用于检查改稿是否修正了成图缺陷，不作为新的验收要求。"
+                    + IDEA_ATTRIBUTION + (SCOPED_RECHECK if attempt else "")
+                )
+        review_prompt = (
+            "独立检查这组将原样发送给 Seedream 的提示词及验收项。"
+            "以固定 Idea、素材用途及本轮视图为准。原始 Idea 没要求的精确数值或额外角度是返工项。"
+            "逐条简短指出需要修改的文字，每条最多 600 个字符。"
+            "若要求必须先修改美术规划，返回 upstream_conflict。" + evidence + continuity + "\n"
+            + json.dumps(review_brief, ensure_ascii=False)
+        )
+        if scoped_recheck:
+            review_prompt = (
+                "独立检查这组将原样发送给 Seedream 的提示词及验收项。"
+                "以固定 Idea、素材用途及本轮视图为准。只拦下会让图片不能用、或让验收项无法从静态图判断的问题。"
+                "提示词没有写明原始 Idea 或 visualGuide 规定的画风时返回 revise。"
+                "原始 Idea 没要求的精确数值或额外角度是返工项；同义词、语序和措辞偏好不是返工项。"
+                "每轮最多三条，逐条简短指出需要修改的文字，每条最多 600 个字符。"
+                "只有原始 Idea 与美术规划对同一身份特征互相矛盾时返回 upstream_conflict；"
+                "规划写得过细属于可删改的内容。" + evidence + continuity + "\n"
+                + json.dumps(review_brief, ensure_ascii=False)
+            )
         progress = advance_image_agent(
             request, work, agent_request, result_key="review", step_key=f"{step}.review",
             version=review_version, role="image_prompt_reviewer", agent_id=agents["reviewer"],
             session_name=reviewer_session,
             failure=Failed("asset_prompt_reviewer_failed", "出图提示词审核未完成。"),
-            prompt="独立检查这组将原样发送给 Seedream 的提示词及验收项。"
-                   "以固定 Idea、素材用途及本轮视图为准。原始 Idea 没要求的精确数值或额外角度是返工项。"
-                   "逐条简短指出需要修改的文字，每条最多 600 个字符。"
-                   "若要求必须先修改美术规划，返回 upstream_conflict。" + evidence + continuity + "\n"
-                   + json.dumps(review_brief, ensure_ascii=False),
+            prompt=review_prompt,
         )
         return progress if isinstance(progress, Failed) else {**checkpoint, "promptWork": progress}
     try:
@@ -451,9 +621,24 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
         issues = [item for item in issues if _matches_prompt_quote(item["quote"], source.get(item["view"], ()))]
         if not issues:
             return Failed("unverified_asset_prompt_review", "提示词审核没有指出本轮稿件中可核对的返工依据。")
-    revision_limit = 2 if fixed_idea_review and round_no else 1
+    dropped = []
+    if scoped_recheck and review["decision"] == "revise" and attempt and work.get("previousDraft"):
+        issues, dropped = scoped_recheck_issues(issues, draft, work["previousDraft"], work.get("issues", []))
+        if not issues:
+            # Every remaining objection targets settled text, so the draft is the reviewed result.
+            approved = {**checkpoint.get("previousPrompts", {}), **{item["view"]: item for item in draft["views"]}}
+            return {**checkpoint, "approvedPrompts": approved, "promptWork": {**work, "droppedIssues": dropped}}
+    revision_limit = 2 if fixed_idea_review and (round_no or scoped_recheck) else 1
     if review["decision"] == "revise" and attempt < revision_limit:
-        return {**checkpoint, "promptWork": {"attempt": attempt + 1, "previousDraft": draft, "issues": issues}}
+        return {**checkpoint, "promptWork": {
+            "attempt": attempt + 1, "previousDraft": draft, "issues": issues,
+            **({"droppedIssues": dropped} if dropped else {}),
+        }}
+    if review["decision"] == "upstream_conflict" and idea_precedence and attempt < revision_limit:
+        # The Idea is the user's own requirement, so the writer can settle the conflict without a new plan.
+        return {**checkpoint, "promptWork": {
+            "attempt": attempt + 1, "previousDraft": draft, "issues": issues, "conflict": True,
+        }}
     reason = "asset_prompt_upstream_conflict" if review["decision"] == "upstream_conflict" else "asset_prompt_review_blocked"
     detail = "需要修改美术规划。" if review["decision"] == "upstream_conflict" else "生图提示词复审未通过。"
     changes = [item["change"] for item in issues] if require_evidence else issues
@@ -470,7 +655,8 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
         if not checkpoint:
             return {
                 "promptReviewVersion": ASSET_PROMPT_REVIEW_V2,
-                "promptReviewPolicy": ASSET_PROMPT_REVIEW_POLICY,
+                "promptReviewPolicy": ASSET_PROMPT_SCOPED_RECHECK,
+                "imageReviewVersion": GLOBAL_IMAGE_REVIEW_V2,
                 "promptReviewSession": f"{request.execution_id}/asset-prompt-reviewer",
             }
         remaining = {view: description for view, description in views.items() if view not in checkpoint.get("views", {})}
@@ -484,14 +670,30 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
                     return checkpoint
                 return {**checkpoint, "views": {**generated, view: upload}}
         return {**checkpoint, "candidateUploadId": _candidate(execution, checkpoint, views)}
+    image_review_version = checkpoint.get("imageReviewVersion", GLOBAL_IMAGE_REVIEW_V1)
+    cited_review = image_review_version == GLOBAL_IMAGE_REVIEW_V2 and "approvedPrompts" in checkpoint
     if "review" not in checkpoint:
         criteria = ("依据固定输入的 imageReviewChecks 审核候选。只采用其中经审核的可见验收项。"
                     if "approvedPrompts" in checkpoint else REVIEW_CRITERIA[asset["kind"]])
+        if cited_review:
+            criteria += (
+                "每条返工意见对应一条未满足的验收项，或列出的明显缺陷。"
+                "核对画风时，以固定输入 imageReviewPrompts 中对应视图的已审提示词为准。"
+                "acceptance 不得比原验收项更严格。"
+                "每条意见的 criterion 逐字填写该视图未满足的一条 imageReviewChecks，"
+                "或填写以下缺陷之一：" + "、".join(IMAGE_REVIEW_DEFECTS) + "。不对应任何一项的问题不要提出。"
+            )
+            if len(views) > 1:
+                criteria += ("审核输入可能附有各视图原图。按图片的上传编号与 imageReviewViewUploads 对照。"
+                             "拼版用于核对各栏一致性，若该视图原图已附，细节以对应原图为准。")
         return review_image(
-            request, checkpoint, agent_request, reviewer=inputs["imageReviewer"], version="global-image-review-v1",
+            request, checkpoint, agent_request, reviewer=inputs["imageReviewer"],
+            version=image_review_version if cited_review else GLOBAL_IMAGE_REVIEW_V1,
             prompt="请检查随请求提供的候选图片，按固定素材要求给出结论。" + criteria
                    + "允许返工的视图：" + ", ".join(views) + "，全部返工用 all。",
         )
+    if cited_review and checkpoint["review"].get("decision") == "revise":
+        checkpoint = {**checkpoint, "review": cited_image_review(checkpoint["review"], checkpoint["approvedPrompts"])}
     issues = review_repair_issues(checkpoint, views.keys())
     if isinstance(issues, Failed):
         return issues
@@ -506,8 +708,9 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
     if "overview" in replacements and "reverse" in views:
         replacements.add("reverse")
     return {
-        **{key: checkpoint[key] for key in ("promptReviewVersion", "promptReviewSession", "promptReviewPolicy")
-           if key in checkpoint},
+        **{key: checkpoint[key] for key in (
+            "promptReviewVersion", "promptReviewSession", "promptReviewPolicy", "imageReviewVersion",
+        ) if key in checkpoint},
         **({"previousPrompts": checkpoint["approvedPrompts"]} if "approvedPrompts" in checkpoint else {}),
         "round": 1, "repairIssues": issues,
         "repairViews": {view: upload for view, upload in checkpoint["views"].items() if view in replacements},

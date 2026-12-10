@@ -13,7 +13,7 @@ from production.character_voice import advance_character_voice
 from production.episode_breakdown_workflow import episode_breakdown_step
 from production.episode_script_workflow import episode_script_step
 from production.global_visual_workflow import advance_global_visual_asset
-from production.series_plan_workflow import AgentStep, story_step, visual_step
+from production.series_plan_workflow import ART_REVIEW_POLICY, AgentStep, story_step, visual_step
 from production.shot_image_workflow import advance_shot_image
 from production.shot_video_workflow import advance_native_shot_video
 from scheduler.tasks import Failed
@@ -66,12 +66,17 @@ def advance_workflow(request, inputs, checkpoint):
         return Failed("agent_workflow_unknown")
     prefix, bindings, decide = workflow
     results = checkpoint.get("results", {})
-    fixed = {}
+    # Review policies travel with the checkpoint so retries keep the same contract.
+    fixed = {key: checkpoint[key] for key in ("artReview",) if key in checkpoint}
     if request.name in ("series_story", "episode_script"):
         # Keep the contract of an execution that still has receipts from before the upgrade.
         if not checkpoint or checkpoint.get("publishedScriptReview"):
             fixed["publishedScriptReview"] = True
-        step = decide(results, published_review=bool(fixed))
+        step = decide(results, published_review=fixed.get("publishedScriptReview", False))
+    elif request.name == "series_visual_plan":
+        if not checkpoint:
+            fixed["artReview"] = ART_REVIEW_POLICY
+        step = visual_step(results, inputs, fixed.get("artReview"))
     else:
         step = decide(results)
     if not isinstance(step, AgentStep):

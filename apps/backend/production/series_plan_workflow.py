@@ -1,6 +1,7 @@
 """Business decisions for the managed story and visual planning phases."""
 
 import json
+import re
 from dataclasses import dataclass
 
 from scheduler.tasks import Completed, Failed
@@ -86,8 +87,76 @@ def story_step(results, *, published_review=False):
     )
 
 
-def visual_step(results):
+ART_VERSION = "series-plan-art-v1"
+# Fixed when a visual planning execution starts. Executions without it keep the unchecked hand-off.
+ART_REVIEW_POLICY = "reference-lint-v1"
+_HEX_COLOR = re.compile(r"#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![0-9A-Za-z])")
+_MEASUREMENT = re.compile(r"\d+(?:\.\d+)?\s*(?:cm|mm|px|厘米|毫米|公分|像素|米|m(?![a-zA-Z])|°|度|%)")
+_REVIEW_WORDING = ("验证", "测量", "像素级", "验收")
+_MULTI_ANGLE = ("三视图", "多角度", "三角度", "三个角度", "多个角度")
+ART_FINDINGS_LIMIT = 12
+
+
+def art_plan_findings(idea, plan, art):
+    """Return fragments that turn a reusable reference into a one-shot spec. Text from the Idea is kept."""
+    findings = []
+
+    def add(target, text, reason):
+        if text not in idea and len(findings) < ART_FINDINGS_LIMIT and (target, text) not in {
+            (item["target"], item["text"]) for item in findings
+        }:
+            findings.append({"target": target, "text": text, "reason": reason})
+
+    def scan(target, text):
+        for match in _HEX_COLOR.finditer(text):
+            add(target, match.group(), "色号改写成颜色名称。")
+        for match in _MEASUREMENT.finditer(text):
+            add(target, match.group(), "数值改写成相对比例或删去。")
+        for word in _REVIEW_WORDING:
+            if word in text:
+                add(target, word, "素材描述不写审图或测量条件。")
+
+    scan("visualGuide", art.get("visualGuide", ""))
+    names = [role["name"] for role in plan.get("characters", ()) if role.get("name")]
+    for asset in art.get("assets", ()):
+        target, description = asset.get("assetKey", ""), asset.get("description", "")
+        scan(target, description)
+        if asset.get("kind") == "scene":
+            for name in names:
+                if name in description:
+                    add(target, name, "场景参考图画空场，人物站位和动作写进分镜。")
+        if asset.get("kind") == "prop":
+            for word in _MULTI_ANGLE:
+                if word in description:
+                    add(target, word, "用户未要求多角度时，道具参考图用一个能看清特征的角度。")
+    return findings
+
+
+def visual_step(results, inputs=None, policy=None):
+    if "art-revise" in results:
+        revised = results["art-revise"]["data"]
+        original = results["art"]["data"]
+        identities = [
+            sorted((asset["assetKey"], asset["kind"], asset["title"]) for asset in plan["assets"])
+            for plan in (original, revised)
+        ]
+        if identities[0] != identities[1]:
+            return Failed("series_art_revision_inventory_changed", "美术返工改变了已规划的素材清单。")
+        return Completed(revised)
     if "art" in results:
-        return Completed(results["art"]["data"])
-    return AgentStep("art", "artDirector", "art_director", "series-plan-art-v1",
+        art = results["art"]["data"]
+        if policy != ART_REVIEW_POLICY or not (inputs or {}).get("idea"):
+            return Completed(art)
+        findings = art_plan_findings(inputs["idea"], inputs.get("plan", {}), art)
+        if not findings:
+            return Completed(art)
+        return AgentStep(
+            "art-revise", "artDirector", "art_director", ART_VERSION,
+            _prompt("平台检查发现以下片段会让跨镜复用的素材参考变成某一镜的规格，或无法从静态图验收。"
+                    "逐条改写或删去，target 为 visualGuide 或对应 assetKey。用户在 Idea 中写明的内容已排除。"
+                    "其余设计保持不变，沿用全部 assetKey、kind 和 title，交付完整的 visualGuide 和 assets。",
+                    findings=findings),
+            (results["art"]["turnNo"],),
+        )
+    return AgentStep("art", "artDirector", "art_director", ART_VERSION,
                      "依据固定输入中的 Idea 和已采用稿 plan，交付 visualGuide 和 assets。每个 assetKey 必须唯一。")

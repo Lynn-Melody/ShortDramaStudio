@@ -10,6 +10,7 @@ from django.utils import timezone
 from jsonschema import Draft202012Validator
 from rest_framework.test import APIClient
 
+from production.series_plan_workflow import art_plan_findings, visual_step
 from production.services import create_project
 from scheduler.models import Dispatch, DispatchKind, Task, TaskState
 from scheduler.service import PROVIDER_CHECK
@@ -59,6 +60,8 @@ class AgentRuntime:
         self.art_fails = True
         self.drop_response = True
         self.revision = {"action": "revise", "rationale": "Give Mei a reason.", "draft": {**STORY, "title": "Final Train"}}
+        self.art = VISUAL
+        self.art_revision = None
 
     def request(self, method, url, *, params, json, headers, **options):
         assert headers["Authorization"] == "Bearer test-agent-runtime"
@@ -82,14 +85,15 @@ class AgentRuntime:
             assert json == previous
             return httpx.Response(200, json=run)
         step = json["stepKey"].split(".")[-1]
-        result = {"draft": STORY, "review": CHANGES, "revise": self.revision, "recheck": APPROVED, "art": VISUAL}[step]
+        result = {"draft": STORY, "review": CHANGES, "revise": self.revision, "recheck": APPROVED, "art": self.art,
+                  "art-revise": self.art_revision}[step]
         failed = step == "art" and self.art_fails
         if failed:
             reservation = self.platform.post(context_url, {**scope, "executionId": str(execution_id)}, format="json")
             assert reservation.status_code == 200 and reservation.json()["active"]
         run = {
             "id": str(uuid4()), "agentId": json["agentId"], "sessionId": str(uuid4()), "turnId": str(uuid4()),
-            "turnNo": 2 if step in ("revise", "recheck") else 1,
+            "turnNo": 2 if step in ("revise", "recheck", "art-revise") else 1,
             "status": "failed" if failed else "succeeded", "deadlineAt": json["deadlineAt"], "error": None,
             "result": None if failed else {"schemaVersion": json["stepVersion"], "data": result},
         }
@@ -201,3 +205,108 @@ def test_story_checkpoint_from_before_upgrade_keeps_its_review_version(monkeypat
     updated = advance_workflow(request, {"agentBindings": {"reviewer": str(uuid4())}}, checkpoint)
     assert sent[0]["stepVersion"] == "series-plan-review-v1"
     assert "publishedScriptReview" not in updated
+
+
+def test_art_plan_findings_flag_one_shot_specs_but_keep_the_idea():
+    idea = "A 9:16 drama about a yellow paper plane. The station sign is exactly 2m wide."
+    plan = {"characters": [{"name": "Mei", "profile": "Conductor"}]}
+    art = {
+        "visualGuide": "Warm amber #FFD9A1 against cool shadows.",
+        "assets": [
+            {"assetKey": "scene:platform", "kind": "scene", "title": "Platform",
+             "description": "A 2m station sign. Mei stands 1.1m from the switch, measurable at pixel level."},
+            {"assetKey": "prop:plane", "kind": "prop", "title": "Plane",
+             "description": "A yellow paper plane shown from three angles: 三角度 layout, wingspan ~12cm."},
+            {"assetKey": "character:mei", "kind": "character", "title": "Mei",
+             "description": "Mei wears a navy coat."},
+        ],
+    }
+    findings = {(item["target"], item["text"]) for item in art_plan_findings(idea, plan, art)}
+    assert findings == {
+        ("visualGuide", "#FFD9A1"), ("scene:platform", "1.1m"), ("scene:platform", "Mei"),
+        ("prop:plane", "12cm"), ("prop:plane", "三角度"),
+    }
+    assert art_plan_findings(idea, plan, {"visualGuide": "Warm light.", "assets": art["assets"][2:]}) == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_art_plan_with_one_shot_specs_is_revised_once_in_the_same_session(settings, monkeypatch):
+    agent = AgentRuntime(settings, monkeypatch)
+    agent.art_fails = False
+    scene = {"assetKey": "scene:train", "kind": "scene", "title": "Night train",
+             "description": "Mei stands by the door, 1.1m from the window."}
+    agent.art = {"visualGuide": "Warm carriages #FFD700.", "assets": [scene]}
+    agent.art_revision = {"visualGuide": "Warm yellow carriages.", "assets": [
+        {**scene, "description": "An empty carriage with the door beside a window."},
+    ]}
+    project, _ = create_project(IDEA)
+    agent.scheduler.set_enabled(project.pk, True)
+    agent.drive(lambda: Task.objects.filter(task_type="global_assets").exists())
+
+    assert agent.steps()[-2:] == ["series-plan.art", "series-plan.art-revise"]
+    art_request, revise_request = [request for request, _ in agent.receipts.values()][-2:]
+    assert revise_request["sessionName"] == art_request["sessionName"]
+    assert revise_request["stepVersion"] == "series-plan-art-v1" and revise_request["preserveTurns"] == [1]
+    findings = {(item["target"], item["text"]) for item in json.loads(revise_request["prompt"].split("\n", 1)[1])["findings"]}
+    assert findings == {("visualGuide", "#FFD700"), ("scene:train", "1.1m"), ("scene:train", "Mei")}
+    project.refresh_from_db()
+    assert project.plan["visualGuide"] == "Warm yellow carriages."
+    assert Task.objects.get(task_type="global_assets").input["assets"] == agent.art_revision["assets"]
+
+
+@pytest.mark.parametrize("assets", [
+    [],
+    [{"assetKey": "prop:other", "kind": "prop", "title": "Clue", "description": "An old key."}],
+])
+def test_art_plan_revision_cannot_drop_or_rename_an_existing_asset(assets):
+    original = {"assetKey": "prop:clue", "kind": "prop", "title": "Clue", "description": "A 12cm key."}
+    result = visual_step({
+        "art": {"turnNo": 1, "data": {"visualGuide": "Neutral", "assets": [original]}},
+        "art-revise": {"turnNo": 2, "data": {"visualGuide": "Neutral", "assets": assets}},
+    })
+    assert isinstance(result, Failed) and result.error_code == "series_art_revision_inventory_changed"
+
+
+def test_visual_plan_replays_the_pre_upgrade_art_request(monkeypatch):
+    request = WorkflowRequest("series_visual_plan", uuid4(), uuid4(), "series_visual_plan", "1", uuid4(), timezone.now())
+    # Simulate the existing receipt for the first art request with the response lost before checkpointing.
+    expected = (
+        "依据固定输入中的 Idea 和已采用稿 plan，交付 visualGuide 和 assets。每个 assetKey 必须唯一。"
+        " 为场景描述入口、通道、关键陈设的相对位置及必须可见的剧情区域。"
+        "若关键区域确实需要补拍反向视角，在场景中额外填写 reverseViewPrompt，描述必须看见的区域。"
+    )
+    accepted_id = str(uuid4())
+
+    def replay(method, path, request, *, data):
+        assert method == "POST" and data["stepKey"] == "series-plan.art"
+        assert data["prompt"] == expected
+        return {"id": accepted_id}
+
+    monkeypatch.setattr("studio.agent_workflows._request", replay)
+    inputs = {"agentBindings": {"artDirector": str(uuid4())}, "imageReviewer": str(uuid4())}
+    assert advance_workflow(request, inputs, {})["runId"] == accepted_id
+
+
+def test_episode_breakdown_replays_the_pre_upgrade_director_request(monkeypatch):
+    request = WorkflowRequest("episode_breakdown", uuid4(), uuid4(), "episode_breakdown", "2", uuid4(), timezone.now())
+    expected = (
+        "根据固定的采用剧本、视觉规范和素材，按演出顺序拆成 shots。"
+        "每镜 description 写清动作从什么画面开始、主要可见动作和结束状态。"
+        "每镜 estimatedDurationMs 不得超过固定输入 maxShotDurationMs。"
+        "预计超限就在原台词的自然停顿或动作落定处拆分，再逐镜估时。"
+        "每镜填写 sceneId、assetKeys、dialogue、sound 和 transition。"
+        "第一镜和普通切镜填 cut，只有从上一段实际画面接拍时填 continue。"
+        "需要从上一镜较早剪辑点接拍时填写 sourceOutMs，保留上一镜的对白。"
+        "沿用已有素材的 assetKey，在 assets 中只列本集必须新增的素材。"
+        "人物出现需要单独保留的新造型时，为该造型分配新 assetKey。"
+        "若新增场景的剧情必用区域在全貌中被遮挡，可用 reverseViewPrompt 写明需要补拍的方向与区域。"
+    )
+    accepted_id = str(uuid4())
+
+    def replay(method, path, request, *, data):
+        assert method == "POST" and data["stepKey"] == "episode-breakdown.plan"
+        assert data["prompt"] == expected
+        return {"id": accepted_id}
+
+    monkeypatch.setattr("studio.agent_workflows._request", replay)
+    assert advance_workflow(request, {"episodeBreakdownAgents": {"director": str(uuid4())}}, {})["runId"] == accepted_id
