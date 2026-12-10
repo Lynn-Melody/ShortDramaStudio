@@ -51,16 +51,12 @@ VISUAL_ASSET_V2 = {
     **ART["properties"]["assets"]["items"],
     "properties": {**ART["properties"]["assets"]["items"]["properties"], "characterId": CHARACTER_ID},
     "allOf": [
-        {"if": {"properties": {"kind": {"const": "character"}}}, "else": {"not": {"required": ["characterId"]}}},
+        {"if": {"properties": {"kind": {"const": "character"}}},
+         "then": {"required": ["characterId"]}, "else": {"not": {"required": ["characterId"]}}},
         {"if": {"properties": {"kind": {"const": "scene"}}}, "else": {"not": {"required": ["reverseViewPrompt"]}}},
     ],
 }
-ART_V2_ASSET = {
-    **VISUAL_ASSET_V2,
-    "allOf": [*VISUAL_ASSET_V2["allOf"],
-              {"if": {"properties": {"kind": {"const": "character"}}}, "then": {"required": ["characterId"]}}],
-}
-ART_V2 = record(visualGuide=TEXT, characterDesigns=items(CHARACTER_DESIGN), assets=items(ART_V2_ASSET))
+ART_V2 = record(visualGuide=TEXT, characterDesigns=items(CHARACTER_DESIGN), assets=items(VISUAL_ASSET_V2))
 
 ROLE_VERSIONS = {
     "screenwriter": {"series-plan-draft-v1": DRAFT, "series-plan-revision-v1": REVISION},

@@ -5,7 +5,9 @@ from uuid import uuid4
 import pytest
 from django.utils import timezone
 from jsonschema import Draft202012Validator
+from rest_framework.exceptions import ValidationError
 
+from contracts.production_v1 import validate_leaf_success
 from media.models import AssetVersion
 from media.workflow_outputs import prepare_workflow_outputs
 from production.models import Project
@@ -177,3 +179,26 @@ def test_director_v2_allows_reverse_view_prompt_for_scene_assets_only(monkeypatc
     assert not legacy.is_valid(STATION)
     assert current.is_valid(STATION) and current.is_valid(UNIFORM)
     assert not current.is_valid({**RAINCOAT, "reverseViewPrompt": STATION["reverseViewPrompt"]})
+
+
+def test_director_v3_requires_new_character_assets_to_identify_their_character(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "workflows/n8n/t08"))
+    director = import_module("episodes").ROLE_VERSIONS["director"]
+    schema = Draft202012Validator(director["episode-breakdown-v3"])
+    inputs = {"episodeNumber": 2, "script": "Mei returns.", "visualGuide": "Warm interiors.", "assets": [STATION]}
+    shots = [{
+        "sceneId": "station", "description": "Mei returns.", "estimatedDurationMs": 1000,
+        "assetKeys": [RAINCOAT["assetKey"]], "dialogue": [], "sound": [], "transition": "cut",
+    }]
+    data = {"shots": shots, "assets": [RAINCOAT]}
+    output = {"data": data, "outputs": []}
+    assert Draft202012Validator(director["episode-breakdown-v2"]).is_valid(data)
+    assert validate_leaf_success("episode_breakdown", inputs, output) == output
+    current = {**inputs, "characterDesigns": []}
+    assert not schema.is_valid(data)
+    with pytest.raises(ValidationError, match="characterId"):
+        validate_leaf_success("episode_breakdown", current, output)
+
+    identified = {**data, "assets": [{**RAINCOAT, "characterId": "mei"}]}
+    schema.validate(identified)
+    assert validate_leaf_success("episode_breakdown", current, {**output, "data": identified})["data"] == identified

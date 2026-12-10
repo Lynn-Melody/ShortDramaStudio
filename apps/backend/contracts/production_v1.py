@@ -578,6 +578,8 @@ def _validate_breakdown(data, inputs):
         key = asset["assetKey"]
         if key in known:
             raise ValidationError({key: "Existing assets must be referenced by key only."})
+        if "characterDesigns" in inputs and asset["kind"] == "character" and "characterId" not in asset:
+            raise ValidationError({key: "New character assets must provide characterId."})
         known[key] = asset
     max_duration = inputs.get("maxShotDurationMs")
     for number, shot in enumerate(data["shots"], 1):

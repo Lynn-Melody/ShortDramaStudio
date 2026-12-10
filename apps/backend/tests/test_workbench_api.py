@@ -25,6 +25,7 @@ from scheduler.service import PROVIDER_CHECK
 from scheduler.tasks import Failed
 from scheduler.worker import Worker, configured_scheduler
 from test_production import IDEA, fake_result
+from test_series_plan_refactor import DESIGN
 
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -242,7 +243,12 @@ def test_create_start_inspect_pause_and_resume_real_production(api):
     assert [ancestor["id"] for ancestor in child["path"]] == [root]
     assert child["nodes"][0]["childTotal"] == child["nodes"][0]["childCount"] == 3
     assert get(api, project_path(pid, "/task-tree"), status=400, view="subtree")["rootTaskId"]
-    examples = {"projectDetail": paused, "taskTree": tree, "taskDetail": root_detail}
+    assert "characterDesigns" not in paused["plan"]
+    stored_plan = Project.objects.values_list("plan", flat=True).get(pk=pid)
+    Project.objects.filter(pk=pid).update(plan={**stored_plan, "characterDesigns": [DESIGN]})
+    planned = get(api, project_path(pid))
+    assert planned["plan"]["characterDesigns"] == [DESIGN]
+    examples = {"projectDetail": planned, "taskTree": tree, "taskDetail": root_detail}
 
     # Stop while the first episode is being edited to read the current episode library.
     edit = studio.run(until=lambda request, payload: request.task_type == "episode_edit")

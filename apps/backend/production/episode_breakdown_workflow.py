@@ -20,5 +20,6 @@ def episode_breakdown_step(results, *, visual_designs=False):
         "沿用已有素材的 assetKey，在 assets 中只列本集必须新增的素材。"
         "人物出现需要单独保留的新造型时，为该造型分配新 assetKey。"
         "若新增场景的剧情必用区域在全貌中被遮挡，可用 reverseViewPrompt 写明需要补拍的方向与区域。"
-        + ("已有角色的新造型沿用该人物在固定 characterDesigns 或 assets 中的 characterId。" if visual_designs else ""),
+        + ("新增人物素材必须填写 characterId。已有角色的新造型沿用该人物在固定 characterDesigns 或 assets 中的 ID，"
+           "本集首次出现的人物分配独立 ID，同一人物的不同造型使用同一 ID。" if visual_designs else ""),
     )
