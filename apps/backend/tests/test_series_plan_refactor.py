@@ -10,7 +10,7 @@ from django.utils import timezone
 from jsonschema import Draft202012Validator
 from rest_framework.test import APIClient
 
-from production.series_plan_workflow import art_plan_findings
+from production.series_plan_workflow import art_plan_findings, visual_step
 from production.services import create_project
 from scheduler.models import Dispatch, DispatchKind, Task, TaskState
 from scheduler.service import PROVIDER_CHECK
@@ -252,3 +252,36 @@ def test_art_plan_with_one_shot_specs_is_revised_once_in_the_same_session(settin
     project.refresh_from_db()
     assert project.plan["visualGuide"] == "Warm yellow carriages."
     assert Task.objects.get(task_type="global_assets").input["assets"] == agent.art_revision["assets"]
+
+
+@pytest.mark.parametrize("assets", [
+    [],
+    [{"assetKey": "prop:other", "kind": "prop", "title": "Clue", "description": "An old key."}],
+])
+def test_art_plan_revision_cannot_drop_or_rename_an_existing_asset(assets):
+    original = {"assetKey": "prop:clue", "kind": "prop", "title": "Clue", "description": "A 12cm key."}
+    result = visual_step({
+        "art": {"turnNo": 1, "data": {"visualGuide": "Neutral", "assets": [original]}},
+        "art-revise": {"turnNo": 2, "data": {"visualGuide": "Neutral", "assets": assets}},
+    })
+    assert isinstance(result, Failed) and result.error_code == "series_art_revision_inventory_changed"
+
+
+def test_visual_plan_replays_the_pre_upgrade_art_request(monkeypatch):
+    request = WorkflowRequest("series_visual_plan", uuid4(), uuid4(), "series_visual_plan", "1", uuid4(), timezone.now())
+    # Simulate the existing receipt for the first art request with the response lost before checkpointing.
+    expected = (
+        "依据固定输入中的 Idea 和已采用稿 plan，交付 visualGuide 和 assets。每个 assetKey 必须唯一。"
+        " 为场景描述入口、通道、关键陈设的相对位置及必须可见的剧情区域。"
+        "若关键区域确实需要补拍反向视角，在场景中额外填写 reverseViewPrompt，描述必须看见的区域。"
+    )
+    accepted_id = str(uuid4())
+
+    def replay(method, path, request, *, data):
+        assert method == "POST" and data["stepKey"] == "series-plan.art"
+        assert data["prompt"] == expected
+        return {"id": accepted_id}
+
+    monkeypatch.setattr("studio.agent_workflows._request", replay)
+    inputs = {"agentBindings": {"artDirector": str(uuid4())}, "imageReviewer": str(uuid4())}
+    assert advance_workflow(request, inputs, {})["runId"] == accepted_id

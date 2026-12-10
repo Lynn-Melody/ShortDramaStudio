@@ -502,6 +502,7 @@ def test_prompt_review_groups_all_views_of_an_asset(kind, views, has_reference, 
     assert runtime.sizes == (["1584x2816"] * 3 if kind == "character" else ["2K"])
     [(_, fixed)] = runtime.review_inputs
     assert set(fixed["imageReviewChecks"]) == set(views)
+    assert fixed["imageReviewPrompts"] == dict(zip(views, prompts, strict=True))
     assert [item["view"] for item in fixed.get("imageReviewViewUploads", [])] == (views if len(views) > 1 else [])
 
 
@@ -671,3 +672,25 @@ def test_recheck_blocks_unresolved_text_that_the_previous_change_told_the_writer
     assert task.current_execution.result["error_code"] == "asset_prompt_review_blocked"
     assert all(event[0] != "seedream" for event in runtime.events)
     assert runtime.prompt_results == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_prompt_recheck_preserves_a_new_issue_caused_by_deleting_a_negation(settings, monkeypatch, tmp_path):
+    runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
+    runtime.schedule("prop", prompt_agents=runtime.prompt_agents)
+    original = "Paper plane with no stripes, wingspan 12cm."
+    defective = "Paper plane with stripes."
+    fixed = "Paper plane with no stripes."
+    runtime.prompt_results[:] = [
+        draft(original, view="prop"),
+        {"decision": "revise", "issues": [prompt_issue("wingspan 12cm", "Remove the measurement.", view="prop")]},
+        draft(defective, view="prop"),
+        {"decision": "revise", "issues": [prompt_issue("with stripes", "Restore the plain paper.", view="prop")]},
+        draft(fixed, view="prop"), PASS,
+    ]
+    runtime.programmed_reviews[:] = [PASS]
+
+    runtime.drive(ExecutionState.SUCCEEDED, task_type="prop_asset")
+
+    assert "Restore the plain paper." in runtime.prompt_requests[4]
+    assert [entry[1] for entry in runtime.events if entry[0] == "seedream"] == [fixed]

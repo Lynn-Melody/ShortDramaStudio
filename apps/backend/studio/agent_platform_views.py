@@ -10,6 +10,7 @@ from contracts import workflow_v1 as v1
 from contracts.production_v1 import ASSET_PROMPT_REVIEW_V2, validated
 from media.models import AssetVersion, ExecutionUpload
 from media.storage import sign_preview
+from production.global_visual_workflow import GLOBAL_IMAGE_REVIEW_V2
 from production.models import Project
 from scheduler.models import DispatchKind
 from scheduler.worker import configured_scheduler
@@ -65,6 +66,8 @@ class AgentExecutionView(WorkflowView):
                     fixed["asset"] = {key: fixed["asset"][key] for key in ("assetKey", "kind", "title")}
                 if approved:
                     fixed["imageReviewChecks"] = {view: value["checks"] for view, value in approved.items()}
+                    if checkpoint.get("imageReviewVersion") == GLOBAL_IMAGE_REVIEW_V2:
+                        fixed["imageReviewPrompts"] = {view: value["prompt"] for view, value in approved.items()}
                 else:
                     fixed["idea"] = Project.objects.values_list("idea", flat=True).get(pk=execution.task.schedule_id)
             if candidate := checkpoint.get("candidateUploadId"):

@@ -413,15 +413,19 @@ def _view_text(item):
 def _touches_revision(quote, current, previous):
     """Whether the quoted span of the current text overlaps characters the writer changed."""
     changed = set()
+    deletions = set()
     for tag, _, _, start, end in SequenceMatcher(None, previous, current, autojunk=False).get_opcodes():
         if tag in ("replace", "insert"):
             changed.update(index for index in range(start, end) if not current[index].isspace())
+        elif tag == "delete":
+            deletions.add(start)
     cursor = 0
     for fragment in _quote_fragments(quote):
         start = current.find(fragment, cursor)
         if start < 0:
             return False
-        if changed.intersection(range(start, start + len(fragment))):
+        span = range(start, start + len(fragment))
+        if changed.intersection(span) or deletions.intersection(span):
             return True
         cursor = start + len(fragment)
     return False
@@ -504,20 +508,31 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
         if conflict_revision:
             brief["upstreamConflict"] = True
             revision += IDEA_PRECEDENCE_REVISION
+        writer_prompt = (
+            "为指定视图编写将原样发送给 Seedream 的完整提示词和静态图验收项。"
+            "原始 Idea 的要求优先。只处理 views 中的视图。"
+            "把美术规划里的精确色号、尺寸和局部高光写成可见的外观描述，除非原始 Idea 明确要求测量。"
+            "侧面和背面沿用正面参考，反向沿用主视角。"
+            "若有返工意见，将适用的改动写入完整提示词。" + revision + "\n" + json.dumps(brief, ensure_ascii=False)
+        )
+        if scoped_recheck:
+            writer_prompt = (
+                "为指定视图编写将原样发送给 Seedream 的完整提示词和静态图验收项。"
+                "原始 Idea 的要求优先。只处理 views 中的视图。"
+                "每个视图的提示词开头用文字写明原始 Idea 和 visualGuide 规定的画风、线条和色调，不能省略；"
+                "Seedream 只收到这条提示词，缺了画风就会画成别的风格。"
+                "美术规划里的色号改写成颜色名称，尺寸改写成相对比例或删去，单镜光效、亮边和审图说明删去，"
+                "除非原始 Idea 明确要求。参考图使用中性背景和均匀柔光。"
+                "侧面和背面沿用正面参考，反向沿用主视角。"
+                "每个视图写二到五条验收项，每条只核对一个静态图上看得见的特征。"
+                "若有返工意见，将适用的改动写入完整提示词。" + revision + "\n" + json.dumps(brief, ensure_ascii=False)
+            )
         progress = advance_image_agent(
             request, work, agent_request, result_key="draft", step_key=f"{step}.write", version="asset-prompt-v1",
             role="image_producer", agent_id=agents["writer"],
             session_name=f"{request.execution_id}/asset-prompt-writer" if require_evidence else None,
             failure=Failed("asset_prompt_writer_failed", "出图提示词编写未完成。"),
-            prompt="为指定视图编写将原样发送给 Seedream 的完整提示词和静态图验收项。"
-                   "原始 Idea 的要求优先。只处理 views 中的视图。"
-                   "每个视图的提示词开头用文字写明原始 Idea 和 visualGuide 规定的画风、线条和色调，不能省略；"
-                   "Seedream 只收到这条提示词，缺了画风就会画成别的风格。"
-                   "美术规划里的色号改写成颜色名称，尺寸改写成相对比例或删去，单镜光效、亮边和审图说明删去，"
-                   "除非原始 Idea 明确要求。参考图使用中性背景和均匀柔光。"
-                   "侧面和背面沿用正面参考，反向沿用主视角。"
-                   "每个视图写二到五条验收项，每条只核对一个静态图上看得见的特征。"
-                   "若有返工意见，将适用的改动写入完整提示词。" + revision + "\n" + json.dumps(brief, ensure_ascii=False),
+            prompt=writer_prompt,
         )
         return progress if isinstance(progress, Failed) else {**checkpoint, "promptWork": progress}
     try:
@@ -542,8 +557,6 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
             review_brief["previousPromptReviewIssues"] = work.get("issues", [])
             continuity = ASSET_PROMPT_SCOPE + (
                 "复审时逐条核对本次提供的上一轮意见，接受能生成同一画面效果的等义表达。"
-                "上一轮没有提出、改稿也未改动的原文不再提出。"
-                "imageReviewIssues 只用于检查改稿是否修正了成图缺陷，不作为新的验收要求。"
                 "只在当前稿仍有影响成图或验收的实质缺陷时返回 revise。"
                 "不得要求换同义词，也不得恢复上一轮要求删除的条件；"
                 "若与上一轮意见冲突，必须指出原始 Idea 对该素材的具体要求为何需要恢复该条件。"
@@ -552,20 +565,35 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
             if conflict_revision:
                 continuity += IDEA_PRECEDENCE_RECHECK
             if scoped_recheck:
-                continuity += IDEA_ATTRIBUTION + (SCOPED_RECHECK if attempt else "")
+                continuity += (
+                    "上一轮没有提出、改稿也未改动的原文不再提出。"
+                    "imageReviewIssues 只用于检查改稿是否修正了成图缺陷，不作为新的验收要求。"
+                    + IDEA_ATTRIBUTION + (SCOPED_RECHECK if attempt else "")
+                )
+        review_prompt = (
+            "独立检查这组将原样发送给 Seedream 的提示词及验收项。"
+            "以固定 Idea、素材用途及本轮视图为准。原始 Idea 没要求的精确数值或额外角度是返工项。"
+            "逐条简短指出需要修改的文字，每条最多 600 个字符。"
+            "若要求必须先修改美术规划，返回 upstream_conflict。" + evidence + continuity + "\n"
+            + json.dumps(review_brief, ensure_ascii=False)
+        )
+        if scoped_recheck:
+            review_prompt = (
+                "独立检查这组将原样发送给 Seedream 的提示词及验收项。"
+                "以固定 Idea、素材用途及本轮视图为准。只拦下会让图片不能用、或让验收项无法从静态图判断的问题。"
+                "提示词没有写明原始 Idea 或 visualGuide 规定的画风时返回 revise。"
+                "原始 Idea 没要求的精确数值或额外角度是返工项；同义词、语序和措辞偏好不是返工项。"
+                "每轮最多三条，逐条简短指出需要修改的文字，每条最多 600 个字符。"
+                "只有原始 Idea 与美术规划对同一身份特征互相矛盾时返回 upstream_conflict；"
+                "规划写得过细属于可删改的内容。" + evidence + continuity + "\n"
+                + json.dumps(review_brief, ensure_ascii=False)
+            )
         progress = advance_image_agent(
             request, work, agent_request, result_key="review", step_key=f"{step}.review",
             version=review_version, role="image_prompt_reviewer", agent_id=agents["reviewer"],
             session_name=reviewer_session,
             failure=Failed("asset_prompt_reviewer_failed", "出图提示词审核未完成。"),
-            prompt="独立检查这组将原样发送给 Seedream 的提示词及验收项。"
-                   "以固定 Idea、素材用途及本轮视图为准。只拦下会让图片不能用、或让验收项无法从静态图判断的问题。"
-                   "提示词没有写明原始 Idea 或 visualGuide 规定的画风时返回 revise。"
-                   "原始 Idea 没要求的精确数值或额外角度是返工项；同义词、语序和措辞偏好不是返工项。"
-                   "每轮最多三条，逐条简短指出需要修改的文字，每条最多 600 个字符。"
-                   "只有原始 Idea 与美术规划对同一身份特征互相矛盾时返回 upstream_conflict；"
-                   "规划写得过细属于可删改的内容。" + evidence + continuity + "\n"
-                   + json.dumps(review_brief, ensure_ascii=False),
+            prompt=review_prompt,
         )
         return progress if isinstance(progress, Failed) else {**checkpoint, "promptWork": progress}
     try:
@@ -634,15 +662,18 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
     cited_review = image_review_version == GLOBAL_IMAGE_REVIEW_V2 and "approvedPrompts" in checkpoint
     if "review" not in checkpoint:
         criteria = ("依据固定输入的 imageReviewChecks 审核候选。只采用其中经审核的可见验收项。"
-                    "每条返工意见对应一条未满足的验收项，或画风不符、画错对象、缺少视图、文字水印、结构明显崩坏等缺陷；"
-                    "acceptance 不得比原验收项更严格。"
                     if "approvedPrompts" in checkpoint else REVIEW_CRITERIA[asset["kind"]])
         if cited_review:
-            criteria += ("每条意见的 criterion 逐字填写该视图未满足的一条 imageReviewChecks，"
-                         "或填写以下缺陷之一：" + "、".join(IMAGE_REVIEW_DEFECTS) + "。不对应任何一项的问题不要提出。")
-        if len(views) > 1:
-            criteria += ("候选拼版之后按 imageReviewViewUploads 的顺序附有各视图原图。"
-                         "拼版用于核对各栏一致性，手部、配饰、刻痕等细节以对应原图为准。")
+            criteria += (
+                "每条返工意见对应一条未满足的验收项，或列出的明显缺陷。"
+                "核对画风时，以固定输入 imageReviewPrompts 中对应视图的已审提示词为准。"
+                "acceptance 不得比原验收项更严格。"
+                "每条意见的 criterion 逐字填写该视图未满足的一条 imageReviewChecks，"
+                "或填写以下缺陷之一：" + "、".join(IMAGE_REVIEW_DEFECTS) + "。不对应任何一项的问题不要提出。"
+            )
+            if len(views) > 1:
+                criteria += ("审核输入可能附有各视图原图。按图片的上传编号与 imageReviewViewUploads 对照。"
+                             "拼版用于核对各栏一致性，若该视图原图已附，细节以对应原图为准。")
         return review_image(
             request, checkpoint, agent_request, reviewer=inputs["imageReviewer"],
             version=image_review_version if cited_review else GLOBAL_IMAGE_REVIEW_V1,

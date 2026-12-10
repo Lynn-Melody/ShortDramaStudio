@@ -134,7 +134,15 @@ def art_plan_findings(idea, plan, art):
 
 def visual_step(results, inputs=None, policy=None):
     if "art-revise" in results:
-        return Completed(results["art-revise"]["data"])
+        revised = results["art-revise"]["data"]
+        original = results["art"]["data"]
+        identities = [
+            sorted((asset["assetKey"], asset["kind"], asset["title"]) for asset in plan["assets"])
+            for plan in (original, revised)
+        ]
+        if identities[0] != identities[1]:
+            return Failed("series_art_revision_inventory_changed", "美术返工改变了已规划的素材清单。")
+        return Completed(revised)
     if "art" in results:
         art = results["art"]["data"]
         if policy != ART_REVIEW_POLICY or not (inputs or {}).get("idea"):
