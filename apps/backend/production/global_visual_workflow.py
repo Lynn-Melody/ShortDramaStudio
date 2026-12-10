@@ -431,13 +431,16 @@ def scoped_recheck_issues(issues, draft, previous_draft, prior_issues):
     for issue in issues:
         quote = "".join(_quote_fragments(issue["quote"]))
         prior = [item for item in prior_issues if item.get("view") == issue["view"]]
-        if any(_covered(quote, item.get("change", "")) >= RECHECK_MATCH for item in prior):
-            dropped.append({**issue, "dropReason": "implements_previous_change"})
-        elif any(_covered(quote, "".join(_quote_fragments(item.get("quote", "")))) >= RECHECK_MATCH for item in prior):
-            kept.append(issue)
-        elif issue["view"] not in previous or _touches_revision(
+        prior_quotes = ["".join(_quote_fragments(item["quote"])) for item in prior]
+        still_cites_original = any(_covered(quote, original) >= RECHECK_MATCH for original in prior_quotes)
+        changed = issue["view"] not in previous or _touches_revision(
             issue["quote"], current[issue["view"]], previous[issue["view"]],
-        ):
+        )
+        if still_cites_original and not changed:
+            kept.append(issue)
+        elif changed and any(_covered(quote, item.get("change", "")) >= RECHECK_MATCH for item in prior):
+            dropped.append({**issue, "dropReason": "implements_previous_change"})
+        elif changed:
             kept.append(issue)
         else:
             dropped.append({**issue, "dropReason": "unchanged_text"})

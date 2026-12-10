@@ -643,3 +643,21 @@ def test_recheck_objections_to_settled_text_do_not_block_the_image(settings, mon
     checkpoint = Dispatch.objects.get(execution=task.current_execution, kind=DispatchKind.MANAGED).payload["checkpoint"]
     [dropped] = checkpoint["promptWork"]["droppedIssues"]
     assert dropped["quote"] == "a sharp nose" and dropped["dropReason"] == "unchanged_text"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_recheck_blocks_unchanged_text_that_the_previous_change_told_the_writer_to_remove(
+    settings, monkeypatch, tmp_path,
+):
+    runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
+    runtime.schedule("prop", prompt_agents=runtime.prompt_agents)
+    quote = "wingspan 12cm"
+    review = {"decision": "revise", "issues": [prompt_issue(quote, f"Remove '{quote}'.", view="prop")]}
+    for wording in ("Sharp nose", "Pointed nose", "A pointed nose"):
+        runtime.prompt_results.extend([draft(f"{wording}, {quote}.", view="prop"), review])
+
+    task = runtime.drive(ExecutionState.FAILED, task_type="prop_asset")
+
+    assert task.current_execution.result["error_code"] == "asset_prompt_review_blocked"
+    assert all(event[0] != "seedream" for event in runtime.events)
+    assert runtime.prompt_results == []
