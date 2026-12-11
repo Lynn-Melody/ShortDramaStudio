@@ -56,6 +56,15 @@ def test_sourced_breakdown_requires_real_paragraphs_and_dialogue():
         validate_breakdown_sources([{**shot, "sourceParagraphs": [1]}], source)
 
 
+def test_sourced_breakdown_cannot_splice_dialogue_across_an_uncited_paragraph():
+    original = SAMPLES["tasks"]["episode_breakdown"]["result"]["data"]["shots"][0]
+    line = {**original["dialogue"][0], "text": "Don't move."}
+    shot = validated(SourcedShotSpec, {**original, "sourceParagraphs": [1, 3], "dialogue": [line]})
+    with pytest.raises(ValidationError, match="dialogue outside"):
+        validate_breakdown_sources([shot], "Mei: Don't\nThe train rolls past.\nmove.")
+    validate_breakdown_sources([{**shot, "sourceParagraphs": [1, 2]}], "Mei: Don't\nmove.")
+
+
 def test_published_media_delivery_example():
     sample = json.loads((CONTRACTS_DIR / "media-v1.examples.json").read_text(encoding="utf-8"))
     assert sample["schemaVersion"] == VERSION

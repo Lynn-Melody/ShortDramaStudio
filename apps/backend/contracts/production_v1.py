@@ -1,5 +1,7 @@
 """Production workflow wire contract v1. All times are integer milliseconds."""
 
+from itertools import groupby
+
 from rest_framework import serializers as s
 from rest_framework.exceptions import ValidationError
 
@@ -653,9 +655,14 @@ def validate_breakdown_sources(shots, script):
         citations = shot["sourceParagraphs"]
         if any(index not in paragraphs for index in citations):
             raise ValidationError({"shots": f"Shot {number} refers to a missing script paragraph."})
-        source = " ".join(" ".join(paragraphs[index].split()) for index in citations)
+        # Adjacent source numbers share an offset from their position in the citation list.
+        source_blocks = []
+        for _, contiguous in groupby(enumerate(citations), key=lambda item: item[1] - item[0]):
+            block = " ".join(paragraphs[index] for _, index in contiguous)
+            source_blocks.append(" ".join(block.split()))
         for line in shot["dialogue"]:
-            if " ".join(line["text"].split()) not in source:
+            text = " ".join(line["text"].split())
+            if not any(text in block for block in source_blocks):
                 raise ValidationError({"shots": f"Shot {number} has dialogue outside its cited script text."})
 
 
