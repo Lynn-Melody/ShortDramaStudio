@@ -494,6 +494,9 @@ def test_professional_storyboard_delivers_two_episodes(settings, monkeypatch, tm
             left = width * {"side": 1, "back": 2}[ref["view"]]
             assert actual.tobytes() == sheet.crop((left, 0, left + width, sheet.height)).tobytes()
 
+    [repair] = [request for request in images if "Opening pose 1.1, draft 2." in request["prompt"]]
+    assert "最后一张参考图是需要修正的上一版候选" in repair["prompt"]
+    assert len(repair["image"]) == 2
     assert sum("Opening pose" in request["prompt"] for request in images) == 4
     assert len([shot for shot in shots_in_db if shot.image]) == 3
     root.refresh_from_db()

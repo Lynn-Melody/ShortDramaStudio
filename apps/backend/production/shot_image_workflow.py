@@ -138,7 +138,9 @@ def _generate_frame(request, execution, inputs, checkpoint, direction, selected)
         upload, raw, _ = read_execution_image(execution, previous)
         remaining -= len(raw)
         previous_reference = [{"view": "frame", "contentType": upload.content_type, "base64": b64encode(raw).decode()}]
-        if "shotDesignContext" not in inputs:
+        if "shotDesignContext" in inputs:
+            prompt += "\n最后一张参考图是需要修正的上一版候选。按本轮新提示修正画面，保留符合要求的部分。"
+        else:
             prompt += "\n只修正审核提出的问题，保持原首帧设计。\n" + json.dumps(checkpoint["repairIssues"], ensure_ascii=False)
     references = _media_references(selected, remaining) + previous_reference
     fixed = {key: inputs[key] for key in ("episodeNumber", "shotNumber", "shot", "visualGuide", "assets")}
