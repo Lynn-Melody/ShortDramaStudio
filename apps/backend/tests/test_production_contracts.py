@@ -6,7 +6,8 @@ import pytest
 from rest_framework.exceptions import ValidationError
 
 from contracts.production_v1 import (
-    AssetRef, LEAVES, NativeVideoInput, VERSION, validate_leaf_input, validate_leaf_success, validated,
+    AssetRef, LEAVES, NativeVideoInput, ShotDesign, SourcedShotSpec, VERSION, validate_breakdown_sources,
+    validate_leaf_input, validate_leaf_success, validated,
 )
 from contracts.workflow_v1 import ContinuationReadGrant, ExecutionIdentity, WorkflowCompleted, WorkflowUploadRequest
 
@@ -23,6 +24,36 @@ def test_published_v1_example(task_type):
     assert example["workflow"] == LEAVES[task_type][0]
     assert validate_leaf_input(task_type, example["input"]) == example["input"]
     assert validate_leaf_success(task_type, example["input"], example["result"]) == example["result"]
+
+
+def test_published_shot_design_example_matches_registered_schema(monkeypatch):
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    from jsonschema import Draft202012Validator
+
+    workflows = CONTRACTS_DIR.parent / "workflows/n8n/t08"
+    monkeypatch.syspath_prepend(str(workflows))
+    spec = spec_from_file_location("n8n_media", workflows / "media.py")
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    example = json.loads((CONTRACTS_DIR / "agent-v1.examples.json").read_text(encoding="utf-8"))["shotDesign"]
+    result = example["result"]
+    schema = module.ROLE_VERSIONS[example["role"]][example["stepVersion"]]
+    Draft202012Validator(schema).validate(result["data"])
+    assert validated(ShotDesign, result["data"]) == result["data"]
+
+
+def test_sourced_breakdown_requires_real_paragraphs_and_dialogue():
+    original = SAMPLES["tasks"]["episode_breakdown"]["result"]["data"]["shots"][0]
+    quote = " ".join(line["text"] for line in original["dialogue"])
+    assert quote
+    source = f"Action.\n\n{quote}"
+    shot = validated(SourcedShotSpec, {**original, "sourceParagraphs": [1, 2]})
+    validate_breakdown_sources([shot], source)
+    with pytest.raises(ValidationError, match="missing script paragraph"):
+        validate_breakdown_sources([{**shot, "sourceParagraphs": [3]}], source)
+    with pytest.raises(ValidationError, match="dialogue outside"):
+        validate_breakdown_sources([{**shot, "sourceParagraphs": [1]}], source)
 
 
 def test_published_media_delivery_example():

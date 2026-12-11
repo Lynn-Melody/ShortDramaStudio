@@ -88,6 +88,10 @@ def create_project(idea, *, project_id=None, definition_version=None, scheduler=
         breakdown = None
     if breakdown:
         inputs["episodeBreakdown"] = breakdown
+    if existing is None and breakdown and model and (shot_agents := inputs.get("shotImageAgents")):
+        if shot_agents["director"] == shot_agents["reviewer"]:
+            raise ImproperlyConfigured("The storyboard director must be distinct from the image reviewer")
+        inputs["shotImageAgents"] = {**shot_agents, "designVersion": v1.SHOT_DESIGN}
     scheduler = scheduler if scheduler is not None else configured_scheduler()
     root_class = scheduler.registry.resolve(ShortDrama.task_type, definition_version)
     schedule, root = scheduler.create_schedule(root_class, inputs, schedule_id=project_id)

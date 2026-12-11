@@ -15,6 +15,8 @@ NATIVE_VIDEO_MODEL = "doubao-seedance-2-5-260628"
 KINDS = ("character", "scene", "prop")
 ART_PLAN_V2 = "series-plan-art-v2"
 ART_ASSET_PROMPT_V1 = "art-asset-prompt-v1"
+SOURCED_BREAKDOWN = "episode-breakdown-v4"
+SHOT_DESIGN = "shot-design-v1"
 DELIVERY_KINDS = {"video": "video", "subtitles": "subtitles", "timeline": "timeline"}
 DATA_ONLY_LEAVES = ("series_plan", "episode_script", "episode_breakdown")
 
@@ -153,6 +155,20 @@ class ShotSpec(Object):
 
     def validate_sound(self, cues):
         return ordered_unique(cues, "cueId")
+
+
+class SourcedShotSpec(ShotSpec):
+    sourceParagraphs = s.ListField(child=positive(), allow_empty=False)
+
+    def validate_sourceParagraphs(self, paragraphs):
+        if sorted(set(paragraphs)) != paragraphs:
+            raise ValidationError("Script paragraph numbers must be unique and increasing.")
+        return paragraphs
+
+
+def script_paragraphs(script):
+    """Number nonblank lines in the adopted screenplay from one."""
+    return list(enumerate((line.strip() for line in script.splitlines() if line.strip()), 1))
 
 
 class EpisodeInput(Object):
@@ -335,6 +351,10 @@ class ShotImageInput(ShotInput):
     assets = AssetRef(many=True)
 
 
+class SourcedEpisodeBreakdownData(EpisodeBreakdownData):
+    shots = SourcedShotSpec(many=True, allow_empty=False)
+
+
 class ShotImageSelection(Object):
     assetKey = Identifier()
     versionId = UUID()
@@ -347,6 +367,34 @@ class ShotImageDirection(Object):
 
     def validate_references(self, references):
         return ordered_unique(references, "assetKey")
+
+
+class ShotDesign(ShotImageDirection):
+    references = ShotImageSelection(many=True, max_length=9)
+    shotSize = Text(max_length=200)
+    cameraAngle = Text(max_length=300)
+    blocking = Text(max_length=1000)
+    action = Text(max_length=1000)
+    expression = Text(max_length=1000)
+    background = Text(max_length=1000)
+    lightingMood = Text(max_length=1000)
+    cameraMovement = Text(max_length=1000)
+    videoPrompt = Text(max_length=10000)
+    continuityIn = Text(max_length=1000)
+    continuityOut = Text(max_length=1000)
+
+
+class ScriptParagraph(Object):
+    number = positive()
+    text = Text()
+
+
+class AdoptedShotDesign(ShotDesign):
+    shotId = Identifier()
+    scriptParagraphs = ScriptParagraph(many=True, allow_empty=False)
+    sceneId = Identifier()
+    characterIds = s.ListField(child=Identifier())
+    estimatedDurationMs = millis(minimum=1)
 
 
 class DialogueTaskInput(ShotInput):
@@ -429,6 +477,7 @@ class NativeVideoInput(VideoInput):
     lipSync = None
     nativeVideoModel = s.ChoiceField(choices=(NATIVE_VIDEO_MODEL,))
     visualGuide = Text()
+    shotDesign = AdoptedShotDesign(required=False)
     voices = SpeakerVoice(many=True, max_length=MAX_NATIVE_SPEAKERS)
     dialogue = Line(many=True)
     sound = Sound(many=True)
@@ -441,6 +490,12 @@ class NativeVideoInput(VideoInput):
             raise ValidationError("Voice references must cover the speaking roles in first dialogue order.")
         if len({voice["asset"]["versionId"] for voice in voices}) != len(voices):
             raise ValidationError("Each speaking role requires its own voice reference.")
+        if design := data.get("shotDesign"):
+            shot_id = production_asset_key(data["episodeNumber"], "design", shot_number=data["shotNumber"])
+            if (design["shotId"], design["sceneId"], design["estimatedDurationMs"]) != (
+                shot_id, data["sceneId"], data["targetDurationMs"],
+            ):
+                raise ValidationError({"shotDesign": "Design identity must match the fixed video scope."})
         return data
 
 
@@ -592,6 +647,18 @@ def _validate_breakdown(data, inputs):
             raise ValidationError("Each shot asset key must identify a declared asset.")
 
 
+def validate_breakdown_sources(shots, script):
+    paragraphs = dict(script_paragraphs(script))
+    for number, shot in enumerate(shots, 1):
+        citations = shot["sourceParagraphs"]
+        if any(index not in paragraphs for index in citations):
+            raise ValidationError({"shots": f"Shot {number} refers to a missing script paragraph."})
+        source = " ".join(" ".join(paragraphs[index].split()) for index in citations)
+        for line in shot["dialogue"]:
+            if " ".join(line["text"].split()) not in source:
+                raise ValidationError({"shots": f"Shot {number} has dialogue outside its cited script text."})
+
+
 def _validate_asset_keys(slots, expected):
     if {slot: item["assetKey"] for slot, item in slots.items()} != expected:
         raise ValidationError({"outputs": "Asset keys must match the output scope and role."})
@@ -616,9 +683,9 @@ def _validate_takes(data, inputs, slots, *, input_key, id_key):
             raise ValidationError("Dialogue takes must be chronological and non-overlapping.")
 
 
-def validate_leaf_success(task_type, inputs, value):
+def validate_leaf_success(task_type, inputs, value, *, data_serializer=None):
     output = validated(Success, value)
-    data = validated(LEAVES[task_type][2], output["data"])
+    data = validated(data_serializer or LEAVES[task_type][2], output["data"])
     slots = {item["slot"]: item for item in output["outputs"]}
 
     if task_type in DATA_ONLY_LEAVES:

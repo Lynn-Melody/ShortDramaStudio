@@ -49,7 +49,7 @@ Worker 使用 `STUDIO_AGENT_SERVICE_URL` 和 `STUDIO_AGENT_RUN_TOKEN` 连接 Age
 
 为新项目启用时，API 设置 `STUDIO_NATIVE_VIDEO_MODEL=doubao-seedance-2-5-260628`，并启用原生全剧规划和 `STUDIO_CHARACTER_VOICES=1`。Worker 设置 `STUDIO_SEEDANCE_API_KEY` 和试音服务凭据，并能运行 FFmpeg 和 FFprobe。Compose Worker 镜像内置两者。省略模型配置时，新项目走分轨流程。已创建项目及在途执行按各自快照运行。同一项目 UUID 的重放从原快照读取开关及模型。
 
-Worker 使用火山方舟北京地域的 Seedance 2.5 标准版，以 `generate_audio=true` 提交任务。模型收到原分镜画面要求与全剧视觉规范、结构化对白与音效。Worker 从项目私有存储内读取精确版本，把 PNG、JPEG 或 WebP 图片及 WAV 音色片段内联传入。图片需符合模型尺寸约束，宽和高为 300–6000 像素，宽高比为 0.4–2.5。续拍沿用同集上一镜的采用版视频与排他出点，由 FFmpeg 抽出并登记出点前的最后一帧，将该帧作为下一镜参考。请求的目标时长按预计时长向上取整，范围为 4–30 秒。含说话人的请求使用方舟全模态参考模式，在提示中指定首帧参考。无对白时使用专用首帧模式。 [创建视频生成任务](https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh) · [Seedance 2.5 提示词指南](https://docs.volcengine.com/docs/ark/seedance-2-5-prompt-guide?lang=zh)
+Worker 使用火山方舟北京地域的 Seedance 2.5 标准版，以 `generate_audio=true` 提交任务。模型收到原分镜画面要求与全剧视觉规范、结构化对白与音效。新版单镜还附采用的运动提示词和承接约束。Worker 从项目私有存储内读取精确版本，把 PNG、JPEG 或 WebP 图片及 WAV 音色片段内联传入。图片需符合模型尺寸约束，宽和高为 300–6000 像素，宽高比为 0.4–2.5。续拍沿用同集上一镜的采用版视频与排他出点，由 FFmpeg 抽出并登记出点前的最后一帧，将该帧作为下一镜参考。请求的目标时长按预计时长向上取整，范围为 4–30 秒。含说话人的请求使用方舟全模态参考模式，在提示中指定首帧参考。无对白时使用专用首帧模式。 [创建视频生成任务](https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh) · [Seedance 2.5 提示词指南](https://docs.volcengine.com/docs/ark/seedance-2-5-prompt-guide?lang=zh)
 
 首轮只接收用全剧规划中固定角色名标注的说话人，含旁白和画外音。启用原生分集结构化时，Worker 在导演提示中列出固定名字。平台按对白中角色首次出现的顺序编号，每个角色只给一段参考。声线必须是该角色已经采用的确切试音版本。缺少映射将阻塞该镜。Worker 将选择版解码为单声道 WAV，去除开头静音后截取最多 3 秒，每段至少 2 秒，最多 10 段、总计不超过 30 秒。声音由模型按提示中的角色与音频编号匹配。音色一致性、对白完整度与全模态模式的首帧衔接效果需以真实样片验收。方舟限制直接提交含真人脸的参考图和视频。 [Seedance 2.5 能力与规格](https://docs.volcengine.com/docs/ark/seedance-2-5?lang=zh)
 
@@ -135,7 +135,11 @@ Seedream 读取响应最多等待 90 秒，连接最多等待 5 秒，两者均�
 
 Worker 复用已有的图片工具和签名上传接口。普通镜请求的 `taskType` 为 `shot_image`，`plan.view` 为 `frame`，`plan.instructions` 是导演的提示词，`plan.references` 含本次选择的实际参考图。图片审核以 `shot-image-review-v1` 读取当前候选和本次使用的固定参考版本。单图上限为 8 MiB，审核的候选与参考合计上限为 16 MiB。审核通过后登记采用版本，可定向补做一次。
 
-续拍镜保留分镜图子任务位置，直接完成并记录首帧来源。它的实际交接帧仍在视频制作时从已采用的前镜视频提取。
+新建项目同时启用原生分集拆镜、原生分镜图和 Seedance 原生视频时，创建时固定采用 `episode-breakdown-v4` 和 `shot-design-v1`。分镜导演与图片审核使用不同的 Agent。已创建项目从自己的快照读取原绑定和契约。部署时先发布新版 Agent 与岗位注册，再开放新版项目创建。
+
+分集拆镜 v4 将采用剧本的非空行按原顺序从 1 编号，导演在每镜返回 `sourceParagraphs`。平台核对编号及该镜对白原文，再将固定镜头标识、段落原文、场景 ID、角色 ID 和时长写入单镜交付。可用造型与视角来自导演为本镜选定的资产及已采用的版本。分镜导演填写画面、表演、运镜、首帧与视频提示词。图片审核要求返工时，分镜导演在同一镜头会话引用原稿轮次，按审核意见改稿一次。普通镜出图使用该稿的 `prompt` 和裁出的采用参考图。
+
+续拍镜在分镜图阶段完成同一份设计，交付应承接的可见状态，`references` 留空。视频 Worker 从前镜实际采用版抽取交接帧，再使用该镜的 `videoPrompt`、`continuityIn` 和 `continuityOut`。普通镜使用采用首帧及对应设计。采用的设计随分镜图任务输出保存，视频任务创建时固定该设计。
 
 ## 项目与工作台（T05）
 
