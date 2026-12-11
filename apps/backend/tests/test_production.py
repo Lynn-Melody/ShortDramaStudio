@@ -299,7 +299,9 @@ def test_native_episode_breakdown_uses_fixed_director_and_duration_limit(setting
     settings.AGENT_RUN_TOKEN = "test-breakdown-runtime"
     settings.AGENT_PLATFORM_TOKEN = "test-breakdown-platform"
     project, root = create_project(IDEA)
-    assert root.input["episodeBreakdown"] == {"agents": {"director": director}, "maxShotDurationMs": limit}
+    assert root.input["episodeBreakdown"] == {
+        "agents": {"director": director}, "maxShotDurationMs": limit, "sessionByEpisode": True,
+    }
     settings.EPISODE_BREAKDOWN_AGENTS = {"director": str(uuid4())}
     settings.EPISODE_MAX_SHOT_DURATION_MS = 2000
     assert create_project(IDEA, project_id=project.pk)[1].input == root.input
@@ -323,6 +325,7 @@ def test_native_episode_breakdown_uses_fixed_director_and_duration_limit(setting
         assert json["agentId"] == director and json["stepKey"] == "episode-breakdown.plan"
         assert json["role"] == "director" and json["stepVersion"] == "episode-breakdown-v2"
         assert json["schemaVersion"] == v1.VERSION
+        assert json["sessionName"] == f"{project.pk}/director/{json['taskId']}"
         assert all(word in json["prompt"] for word in ("从什么画面开始", "主要可见动作", "结束状态", "maxShotDurationMs"))
         scope = {name: json[name] for name in ("projectId", "taskId", "schemaVersion")}
         context = platform.get(f'/internal/v1/executions/{json["executionId"]}/agent-context', scope)
@@ -379,6 +382,93 @@ def test_native_episode_breakdown_uses_fixed_director_and_duration_limit(setting
     pipeline.complete(request, inputs, result=result)
     assert Shot.objects.get(episode__project=legacy, number=1).spec["estimatedDurationMs"] > v1.DEFAULT_SHOT_DURATION_LIMIT_MS
     assert len(posts) == 2
+
+
+def test_director_hands_two_episodes_to_art_and_storyboards(settings, monkeypatch):
+    director = str(uuid4())
+    settings.EPISODE_BREAKDOWN_AGENTS = {"director": director}
+    settings.EPISODE_MAX_SHOT_DURATION_MS = 4000
+    settings.AGENT_SERVICE_URL = "http://agents:8010"
+    settings.AGENT_RUN_TOKEN = "test-director-runtime"
+    settings.AGENT_PLATFORM_TOKEN = "test-director-platform"
+    project, root = create_project(IDEA)
+    design = {
+        "characterId": "mei", "name": "Mei", "ageAppearance": "Adult", "face": "Oval face",
+        "hair": "Short black hair", "build": "Medium build", "wardrobe": "Grey jacket",
+        "palette": "Cool grey and black", "threeView": "Neutral and upright",
+        "expressions": ["Wary"], "poses": ["Reaching for the pass"],
+    }
+    costume = {**CHARACTER, "assetKey": "mei-uniform", "characterId": "mei", "description": "Dark conductor uniform"}
+    lines = {1: [LINE, VOICEOVER], 2: [{**LINE, "text": "Ready to go."}, VOICEOVER]}
+    scripts = {number: "\n".join(["INT. STATION - NIGHT", *(f"{line['speaker']}: {line['text']}" for line in dialogue)])
+               for number, dialogue in lines.items()}
+    calls, runs = {}, {}
+    platform = APIClient(HTTP_AUTHORIZATION="Bearer test-director-platform")
+
+    class DirectorPipeline(Pipeline):
+        def complete(self, request, inp, *, result=None):
+            if result is None and request.task_type in ("series_plan", "episode_script"):
+                result = fake_result(request.task_type, inp)
+                data = result.output["data"]
+                if request.task_type == "series_plan":
+                    data.update(characterDesigns=[design], assets=[SCENE, SECOND_SCENE, {**CHARACTER, "characterId": "mei"}])
+                else:
+                    data["script"] = scripts[inp["episodeNumber"]]
+            return super().complete(request, inp, result=result)
+
+    def agent_request(method, url, *, params, json, headers, **kwargs):
+        if method == "GET":
+            return httpx.Response(200, json=runs[url.rsplit("/", 1)[-1]])
+        assert headers["Authorization"] == "Bearer test-director-runtime"
+        assert (json["role"], json["stepVersion"], json["agentId"]) == ("director", "episode-breakdown-v3", director)
+        assert json["sessionName"] == f"{project.pk}/director/{json['taskId']}"
+        scope = {name: json[name] for name in ("projectId", "taskId", "schemaVersion")}
+        response = platform.get(f'/internal/v1/executions/{json["executionId"]}/agent-context', scope)
+        assert response.status_code == 200
+        fixed = response.json()["fixedInput"]
+        number = fixed["episodeNumber"]
+        assert fixed["script"] == scripts[number]
+        assert fixed["characterDesigns"] == [design]
+        assert fixed["maxShotDurationMs"] == 4000
+        assert "directorSessionByEpisode" not in fixed
+        calls[number] = json["sessionName"]
+        data = fake_result("episode_breakdown", fixed).output["data"]
+        first, second = data["shots"]
+        first.update(transition="cut", estimatedDurationMs=3500, dialogue=lines[number])
+        second.update(transition="continue" if number == 1 else "cut")
+        if number == 2:
+            data["assets"] = [costume]
+            for shot in data["shots"]:
+                shot["assetKeys"] = ["pass", costume["assetKey"]]
+        run = {
+            "id": str(uuid4()), "agentId": director, "sessionId": str(uuid4()), "turnId": str(uuid4()),
+            "turnNo": 1, "status": "succeeded", "deadlineAt": json["deadlineAt"], "error": None,
+            "result": {"schemaVersion": json["stepVersion"], "data": data},
+        }
+        runs[run["id"]] = run
+        return httpx.Response(202, json=run)
+
+    monkeypatch.setattr(httpx, "request", agent_request)
+    pipeline = DirectorPipeline()
+    pipeline.scheduler.set_enabled(project.pk, True)
+    pipeline.drive_managed_until(lambda: Task.objects.get(pk=root.pk).state == TaskState.COMPLETED)
+
+    shots = list(Shot.objects.filter(episode__project=project).order_by("episode__number", "number"))
+    assert len(shots) == 4
+    assert [shot.spec["transition"] for shot in shots] == ["cut", "continue", "cut", "cut"]
+    assert [shot.spec["dialogue"] for shot in shots] == [lines[1], [], lines[2], []]
+    assert all(shot.spec["estimatedDurationMs"] <= 4000 for shot in shots)
+    assert set(calls) == {1, 2} and calls[1] != calls[2]
+    [(costume_request, costume_input)] = [
+        call for call in pipeline.calls if call[0].task_type == "character_asset" and call[1].get("episodeNumber") == 2
+    ]
+    assert costume_input["asset"] == costume
+    second_episode_images = [inp for request, inp in pipeline.calls
+                             if request.task_type == "shot_image" and inp["episodeNumber"] == 2]
+    assert len(second_episode_images) == 2
+    selected = version_id(costume_request.execution_id, "chosen")
+    assert all(any(ref["assetKey"] == costume["assetKey"] and ref["versionId"] == selected for ref in inp["assets"])
+               for inp in second_episode_images)
 
 
 def test_project_creation_replay_and_rollback(monkeypatch):

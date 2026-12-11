@@ -60,9 +60,13 @@ def plan(run):
 
     required_turns.update(row["turnNo"] for row in history[-RECENT_TURNS:])
     recent = [row for row in history if row["turnNo"] in required_turns]
-    older = [row for row in history if row["turnNo"] not in required_turns]
     if not _fits({**base, "history": recent}, model):
-        raise ContextLimit
+        if snapshot["role"] != "director" or not snapshot.get("productionPromptVersion"):
+            raise ContextLimit
+        # A retry receives the complete fixed script. Earlier shot drafts can be summarized.
+        required_turns = set(snapshot["preserveTurns"])
+        recent = pinned
+    older = [row for row in history if row["turnNo"] not in required_turns]
     fallback = {**base, "history": recent}
     fallback_history = recent[:]
     for row in reversed(older):

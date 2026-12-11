@@ -315,7 +315,30 @@ def test_episode_breakdown_replays_the_pre_upgrade_director_request(monkeypatch)
     def replay(method, path, request, *, data):
         assert method == "POST" and data["stepKey"] == "episode-breakdown.plan"
         assert data["prompt"] == expected
+        assert data["sessionName"] == f"{request.execution_id}/director"
         return {"id": accepted_id}
 
     monkeypatch.setattr("studio.agent_workflows._request", replay)
     assert advance_workflow(request, {"episodeBreakdownAgents": {"director": str(uuid4())}}, {})["runId"] == accepted_id
+
+
+def test_director_session_follows_the_episode_task_across_executions(monkeypatch):
+    project, task, other_task = uuid4(), uuid4(), uuid4()
+    requests = []
+
+    def submit(method, path, request, *, data):
+        requests.append(data)
+        return {"id": str(uuid4())}
+
+    monkeypatch.setattr("studio.agent_workflows._request", submit)
+    inputs = {"episodeBreakdownAgents": {"director": str(uuid4())},
+              "directorSessionByEpisode": True, "characterDesigns": []}
+    for task_id in (task, task, other_task):
+        request = WorkflowRequest("episode_breakdown", project, task_id, "episode_breakdown", "1",
+                                  uuid4(), timezone.now())
+        advance_workflow(request, inputs, {})
+    assert [run["sessionName"] for run in requests] == [
+        f"{project}/director/{task}", f"{project}/director/{task}", f"{project}/director/{other_task}",
+    ]
+    assert len({run["executionId"] for run in requests}) == 3
+    assert all(run["stepVersion"] == "episode-breakdown-v3" for run in requests)
