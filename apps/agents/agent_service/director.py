@@ -21,9 +21,16 @@ IDENTITY = """## 角色身份
 本轮每项新增人物素材填写 characterId。已有角色的新造型沿用 characterDesigns 或已有素材中的 characterId，并使用新 assetKey；新角色使用独立的 characterId。同一角色的不同造型共用身份，镜头引用实际所需的造型。"""
 
 
+SOURCES = """## 采用剧本出处
+
+固定输入 scriptParagraphs 按原剧本顺序提供段落编号和原文。每镜填写 sourceParagraphs，引用本镜主动作、反应或对白依据的段落编号，由小到大排列。台词原文必须能从本镜引用的段落查到。同一段演出确需分镜时可由相邻镜头引用。"""
+
+
 def system_prompt(step_version):
     if step_version == "episode-breakdown-v2":
         return "\n\n".join((PRODUCTION_RULES, ROLE))
     if step_version == "episode-breakdown-v3":
         return "\n\n".join((PRODUCTION_RULES, ROLE, IDENTITY))
+    if step_version == "episode-breakdown-v4":
+        return "\n\n".join((PRODUCTION_RULES, ROLE, IDENTITY, SOURCES))
     return None

@@ -17,6 +17,34 @@
       }
     }
   },
+  "shotDesign": {
+    "role": "storyboard_director",
+    "stepVersion": "shot-design-v1",
+    "sessionName": "00000000-0000-4000-8000-000000000002/storyboard/2/1",
+    "stepKey": "shot-design.0",
+    "result": {
+      "schemaVersion": "shot-design-v1",
+      "data": {
+        "shotSize": "Medium close-up",
+        "cameraAngle": "Eye level, from behind Mei",
+        "blocking": "Mei faces the booth door, hand at the latch",
+        "action": "She closes the booth door",
+        "expression": "Her shoulders relax once the latch catches",
+        "background": "Station booth and south entrance",
+        "lightingMood": "Cool dusk, light spilling from the booth",
+        "cameraMovement": "Fixed frame centered on the latch and hand",
+        "prompt": "Eye-level medium close-up from behind Mei in a yellow raincoat, reaching for the open booth door.",
+        "videoPrompt": "Hold the camera as Mei pulls the door closed. Her shoulders relax at the click.",
+        "continuityIn": "Mei wears the yellow raincoat and faces the open booth door.",
+        "continuityOut": "The booth door is closed, Mei's hand still on the latch.",
+        "references": [{
+          "assetKey": "mei-raincoat",
+          "versionId": "00000000-0000-4000-8000-000000001002",
+          "view": "back"
+        }]
+      }
+    }
+  },
   "imageReview": {
     "candidateReadRequest": {
       "projectId": "00000000-0000-4000-8000-000000000002",

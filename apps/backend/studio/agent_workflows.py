@@ -80,7 +80,7 @@ def advance_workflow(request, inputs, checkpoint):
                 fixed["artPlanVersion"] = version
         step = visual_step(results, inputs, fixed.get("artReview"), version=fixed.get("artPlanVersion"))
     else:
-        step = decide(results, visual_designs="characterDesigns" in inputs)
+        step = decide(results, visual_designs="characterDesigns" in inputs, version=inputs.get("breakdownVersion"))
     if not isinstance(step, AgentStep):
         return step
 

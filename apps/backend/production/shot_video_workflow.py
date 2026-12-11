@@ -210,6 +210,12 @@ def _body(execution, inputs, checkpoint, directory):
         "分镜音效要求：" + dump(inputs["sound"]),
         "lip_sync 表示画内说话并与口型同步；voiceover 表示画外旁白；in_world 表示场景内声源。",
     ]
+    if design := inputs.get("shotDesign"):
+        prompt.extend((
+            "分镜导演的运动及表演设计（服从上述固定对白、音效和目标时长）：" + design["videoPrompt"],
+            "承接要求：" + design["continuityIn"],
+            "结束状态与下镜衔接：" + design["continuityOut"],
+        ))
     if not inputs["dialogue"]:
         prompt.append("本镜没有对白。")
     if handoff:

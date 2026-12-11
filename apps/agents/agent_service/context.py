@@ -61,9 +61,9 @@ def plan(run):
     required_turns.update(row["turnNo"] for row in history[-RECENT_TURNS:])
     recent = [row for row in history if row["turnNo"] in required_turns]
     if not _fits({**base, "history": recent}, model):
-        if snapshot["role"] != "director" or not snapshot.get("productionPromptVersion"):
+        if snapshot["role"] not in ("director", "storyboard_director") or not snapshot.get("productionPromptVersion"):
             raise ContextLimit
-        # A retry receives the complete fixed script. Earlier shot drafts can be summarized.
+        # Published shot workflows receive their authoritative inputs again. Compact unpinned drafts.
         required_turns = set(snapshot["preserveTurns"])
         recent = pinned
     older = [row for row in history if row["turnNo"] not in required_turns]

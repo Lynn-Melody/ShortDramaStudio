@@ -59,10 +59,17 @@ class EpisodeBreakdown(ManagedEpisodeLeaf):
 
     @property
     def workflow_metadata(self):
-        return (*super().workflow_metadata, "nativeSpeakers", "directorSessionByEpisode")
+        return (*super().workflow_metadata, "nativeSpeakers", "directorSessionByEpisode", "breakdownVersion")
 
     def on_workflow_result(self, result):
-        outcome = super().on_workflow_result(result)
+        if self.input.get("breakdownVersion") == v1.SOURCED_BREAKDOWN and isinstance(result, Completed):
+            output = v1.validate_leaf_success(
+                self.task_type, self.workflow_input(), result.output, data_serializer=v1.SourcedEpisodeBreakdownData,
+            )
+            v1.validate_breakdown_sources(output["data"]["shots"], self.input["script"])
+            outcome = self.finish(output)
+        else:
+            outcome = super().on_workflow_result(result)
         if self.binding_field in self.input and isinstance(outcome, Completed):
             if any("transition" not in shot for shot in outcome.output["data"]["shots"]):
                 raise ValidationError({"shots": "Each shot in a v2 episode breakdown must specify its transition."})
@@ -113,10 +120,29 @@ class ShotImage(ManagedEpisodeLeaf):
     task_type = "shot_image"
     binding_field = "shotImageAgents"
 
+    @property
+    def workflow_metadata(self):
+        return (*super().workflow_metadata, "shotDesignContext")
+
     def on_processing(self):
-        if self.binding_field in self.input and self.input["shot"].get("transition") == "continue":
+        if (self.binding_field in self.input and "shotDesignContext" not in self.input
+                and self.input["shot"].get("transition") == "continue"):
             return self.finish({"image": None}, reason="续拍首帧取自上一镜实际视频")
         return super().on_processing()
+
+    def on_workflow_result(self, result):
+        if "shotDesignContext" not in self.input or isinstance(result, Failed):
+            return super().on_workflow_result(result)
+        output = v1.validated(v1.Success, result.output)
+        design = v1.validated(v1.AdoptedShotDesign, output["data"].pop("design"))
+        if self.input["shot"]["transition"] == "continue":
+            if output["outputs"] or output["data"]:
+                raise ValidationError("A continuation design does not produce an image.")
+            reason = "续拍首帧取自上一镜实际视频"
+        else:
+            output = v1.validate_leaf_success(self.task_type, self.workflow_input(), output)
+            reason = ""
+        return self.finish({**output, "data": {**output["data"], "design": design}}, reason=reason)
 
 
 class ShotDialogue(WorkflowLeaf):

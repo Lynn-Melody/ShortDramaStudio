@@ -1,4 +1,7 @@
-from contracts.production_v1 import MAX_DURATION_MS, MAX_NATIVE_SPEAKERS, VERSION, minimum_handoff_out
+from contracts.production_v1 import (
+    MAX_DURATION_MS, MAX_NATIVE_SPEAKERS, SHOT_DESIGN, SOURCED_BREAKDOWN, VERSION,
+    minimum_handoff_out, production_asset_key, script_paragraphs,
+)
 from scheduler.tasks import BaseTask, PlanError
 
 from . import leaves
@@ -181,6 +184,8 @@ class MakeEpisode(ProductionTask):
             if config := self.input.get("episodeBreakdown"):
                 breakdown_input["episodeBreakdownAgents"] = config["agents"]
                 breakdown_input["maxShotDurationMs"] = config["maxShotDurationMs"]
+                if self.input.get("shotImageAgents", {}).get("designVersion") == SHOT_DESIGN:
+                    breakdown_input["breakdownVersion"] = SOURCED_BREAKDOWN
                 if config.get("sessionByEpisode"):
                     breakdown_input["directorSessionByEpisode"] = True
                 if "characterDesigns" in self.input:
@@ -212,6 +217,14 @@ class MakeEpisode(ProductionTask):
             }
             if agents := self.input.get("shotImageAgents"):
                 image_input["shotImageAgents"] = agents
+                if agents.get("designVersion") == SHOT_DESIGN:
+                    image_input["scriptParagraphs"] = [
+                        {"number": number, "text": text}
+                        for number, text in script_paragraphs(self.child_output("script")["script"])
+                    ]
+                    image_input["assetSpecs"] = {
+                        asset["assetKey"]: asset for asset in (*self.input["assets"], *breakdown["assets"])
+                    }
             return self.wait_for_stage("images", AllShotImages, image_input)
         if self.cur_step == 4:
             shot_input = {**scope, "shots": breakdown["shots"], "images": self.child_output("images")["shots"]}
@@ -263,16 +276,40 @@ class AllShotImages(ShotBatch):
 
     def shot_input(self, number, shot):
         agents = self.input.get("shotImageAgents")
-        keys = () if agents and shot.get("transition") == "continue" else dict.fromkeys(
-            [shot["sceneId"], *shot["assetKeys"]],
-        )
+        professional = bool(agents and agents.get("designVersion") == SHOT_DESIGN)
+        keys = dict.fromkeys([shot["sceneId"], *shot["assetKeys"]])
+        if agents and not professional and shot.get("transition") == "continue":
+            keys = ()
         inputs = {
-            **self.shot_scope(number), "shot": shot, "visualGuide": self.input["visualGuide"],
+            **self.shot_scope(number),
+            "shot": {key: value for key, value in shot.items() if key != "sourceParagraphs"} if professional else shot,
+            "visualGuide": self.input["visualGuide"],
             "assets": [self.input["versions"][key] for key in keys],
         }
         if agents:
             inputs["shotImageAgents"] = agents
+        if professional:
+            inputs["shotDesignContext"] = self.design_context(number, shot, keys)
         return inputs
+
+    def design_context(self, number, shot, keys):
+        assets = [self.input["assetSpecs"][key] for key in keys]
+        selected = set(shot["sourceParagraphs"])
+        episode = self.input["episodeNumber"]
+        shots = self.input["shots"]
+        return {
+            "identity": {
+                "shotId": production_asset_key(episode, "design", shot_number=number),
+                "scriptParagraphs": [part for part in self.input["scriptParagraphs"] if part["number"] in selected],
+                "sceneId": shot["sceneId"], "estimatedDurationMs": shot["estimatedDurationMs"],
+                "characterIds": list(dict.fromkeys(
+                    asset["characterId"] for asset in assets if "characterId" in asset
+                )),
+            },
+            "assetSpecs": assets,
+            "previousShot": shots[number - 2] if number > 1 else None,
+            "nextShot": shots[number] if number < len(shots) else None,
+        }
 
 
 class MakeShot(ProductionTask):
@@ -298,6 +335,7 @@ class MakeShot(ProductionTask):
             "targetDurationMs": shot["estimatedDurationMs"], "dialogue": shot["dialogue"], "sound": shot["sound"],
             "voices": [{"speaker": name, "asset": voices[name]} for name in speakers],
             "nativeVideoModel": self.input["nativeVideoModel"], "visualGuide": self.input["visualGuide"],
+            **({"shotDesign": self.input["shotDesign"]} if "shotDesign" in self.input else {}),
         })
 
     def on_processing(self):
@@ -373,4 +411,6 @@ class AllShots(ShotBatch):
                 nativeVideoModel=model, visualGuide=self.input["visualGuide"],
                 voices={name: ref for name, ref in self.input["voices"].items() if name in speakers},
             )
+            if design := images[number - 1].get("design"):
+                inputs["shotDesign"] = design
         return inputs

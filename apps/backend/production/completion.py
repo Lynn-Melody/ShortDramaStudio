@@ -68,8 +68,10 @@ def _apply_v1(execution, data, refs):
     shot = Shot.objects.filter(episode__in=episodes, number=scope["shotNumber"])
     match task_type:
         case "shot_image":
-            result = {"image": refs[data["selectedSlot"]]}
+            result = {"image": refs[data["selectedSlot"]] if "selectedSlot" in data else None}
             _set_fields(shot, **result)
+            if "design" in data:
+                result["design"] = data["design"]
         case "shot_video":
             result = {"video": refs[data["selectedSlot"]], "durationMs": data["durationMs"]}
             if "handoff" in data:

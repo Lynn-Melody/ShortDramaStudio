@@ -49,6 +49,17 @@ SHOT_COMPOSITION = record(
 )
 
 
+SHOT_DESIGN = record(
+    **{**SHOT_COMPOSITION["properties"], "references": {**SHOT_COMPOSITION["properties"]["references"], "maxItems": 9}},
+    shotSize={**TEXT, "maxLength": 200}, cameraAngle={**TEXT, "maxLength": 300},
+    **{key: {**TEXT, "maxLength": 1000} for key in (
+        "blocking", "action", "expression", "background", "lightingMood", "cameraMovement",
+        "continuityIn", "continuityOut",
+    )},
+    videoPrompt={**TEXT, "maxLength": 10000},
+)
+
+
 def image_review(views, *, cited=False):
     fields = {"criterion": {**TEXT, "maxLength": 240}} if cited else {}
     issue = record(
@@ -68,6 +79,7 @@ ROLE_VERSIONS = {
     "storyboard_director": {
         **{version: BRIEF for version, _ in DIRECTED.values()},
         "shot-composition-v2": SHOT_COMPOSITION,
+        "shot-design-v1": SHOT_DESIGN,
     },
     "art_director": {"art-asset-prompt-v1": ART_ASSET_PROMPT},
     "image_prompt_reviewer": {

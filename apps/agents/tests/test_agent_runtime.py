@@ -574,6 +574,7 @@ def test_published_art_reuses_the_authorized_session_and_stores_its_rules(harnes
 @pytest.mark.parametrize("role, version", [
     ("art_director", "art-asset-prompt-v1"),
     ("storyboard_director", "shot-composition-v2"),
+    ("storyboard_director", "shot-design-v1"),
 ])
 def test_visual_agent_receives_bytes_only_for_fixed_reference_versions(harness, settings, monkeypatch, role, version):
     platform, manage, runner = harness
@@ -607,9 +608,9 @@ def test_visual_agent_receives_bytes_only_for_fixed_reference_versions(harness, 
     assert saved.status == "succeeded" and "base64" not in str(saved.snapshot)
 
 
-def test_director_uses_published_rules_for_both_current_contracts(harness, settings):
+def test_director_uses_published_rules_for_current_contracts(harness, settings):
     platform, manage, runner = harness
-    versions = ("episode-breakdown-v2", "episode-breakdown-v3")
+    versions = ("episode-breakdown-v2", "episode-breakdown-v3", "episode-breakdown-v4")
     settings.AGENT_ROLE_REGISTRY = {
         **settings.AGENT_ROLE_REGISTRY, "director": dict.fromkeys(versions, SCHEMA),
     }
@@ -624,27 +625,35 @@ def test_director_uses_published_rules_for_both_current_contracts(harness, setti
         assert run.snapshot["skills"] == []
         prompt = run.snapshot["systemPrompt"]
         assert "## 生产协作规则" in prompt and "逐句保留台词" in prompt and "maxShotDurationMs" in prompt
-        assert ("characterId" in prompt) == version.endswith("-v3")
+        assert ("characterId" in prompt) == (version != "episode-breakdown-v2")
+        assert ("sourceParagraphs" in prompt) == version.endswith("-v4")
         assert run.attempts.get(phase="answer").manifest["productionPromptVersion"] == "director-v1"
 
 
-def test_director_retry_compacts_an_oversized_previous_shot_draft(harness, settings):
+@pytest.mark.parametrize(("role", "version", "prompt_version"), [
+    ("director", "episode-breakdown-v3", "director-v1"),
+    ("storyboard_director", "shot-design-v1", "storyboard-director-v1"),
+])
+def test_shot_retry_compacts_an_oversized_previous_draft(harness, settings, role, version, prompt_version):
     platform, manage, runner = harness
     settings.AGENT_ROLE_REGISTRY = {
-        **settings.AGENT_ROLE_REGISTRY, "director": {"episode-breakdown-v3": SCHEMA},
+        **settings.AGENT_ROLE_REGISTRY, role: {version: SCHEMA},
     }
-    previous_draft = "previous shot " * 230
+    previous_draft = "previous shot " * 300
     settings.AGENT_MODEL_REGISTRY["fixed"].update(
-        contextLimit=4500, outputLimit=200, response={"reply": previous_draft},
+        contextLimit=5400, outputLimit=200, response={"reply": previous_draft},
     )
     agent_id = create_agent(manage)
-    body = request(agent_id, platform, role="director", stepVersion="episode-breakdown-v3",
-                   sessionName="Episode 1 direction", stepKey="episode-breakdown.plan")
+    body = request(agent_id, platform, role=role, stepVersion=version,
+                   sessionName="Episode 1 shot 1", stepKey="shot-design.0")
     worker = Worker(platform)
     first = post_run(runner, body)
     assert worker.tick()
     original = Run.objects.get(pk=first["id"])
     assert original.reply == previous_draft
+    assert original.snapshot["productionPromptVersion"] == prompt_version
+    replay = runner.post(RUNS, body, format="json")
+    assert replay.status_code == 200 and replay.json()["id"] == first["id"]
 
     retry = post_run(runner, {**body, "executionId": str(uuid4())})
     assert worker.tick()

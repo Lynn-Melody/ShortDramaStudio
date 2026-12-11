@@ -7,7 +7,9 @@ from rest_framework.response import Response
 
 from contracts import agent_platform_v1 as schema
 from contracts import workflow_v1 as v1
-from contracts.production_v1 import ART_ASSET_PROMPT_V1, ASSET_PROMPT_REVIEW_V2, validated
+from contracts.production_v1 import (
+    ART_ASSET_PROMPT_V1, ASSET_PROMPT_REVIEW_V2, SOURCED_BREAKDOWN, script_paragraphs, validated,
+)
 from media.models import AssetVersion, ExecutionUpload
 from media.storage import sign_preview
 from production.global_visual_workflow import GLOBAL_IMAGE_REVIEW_V2
@@ -53,9 +55,18 @@ class AgentExecutionView(WorkflowView):
             raise NotFound()
         dispatch = get_object_or_404(execution.dispatches, kind__in=(DispatchKind.WORKFLOW, DispatchKind.MANAGED))
         fixed = dispatch.payload["input"]
+        snapshot = execution.snapshot["input"]
+        if dispatch.kind == DispatchKind.MANAGED and dispatch.payload["name"] == "episode_breakdown":
+            if snapshot.get("breakdownVersion") == SOURCED_BREAKDOWN:
+                fixed = {key: value for key, value in fixed.items() if key != "script"}
+                fixed["scriptParagraphs"] = [
+                    {"number": number, "text": text} for number, text in script_paragraphs(snapshot["script"])
+                ]
         if dispatch.kind == DispatchKind.MANAGED and dispatch.payload["name"] in IMAGE_REVIEW_WORKFLOWS:
             checkpoint = dispatch.payload.get("checkpoint", {})
-            if agents := execution.snapshot["input"].get("assetPromptAgents"):
+            if dispatch.payload["name"] == "shot_image" and "shotDesignContext" in snapshot:
+                fixed = {**fixed, "shotDesignContext": snapshot["shotDesignContext"]}
+            if agents := snapshot.get("assetPromptAgents"):
                 fixed = dict(fixed)
                 published = agents.get("writerVersion") == ART_ASSET_PROMPT_V1
                 if published:

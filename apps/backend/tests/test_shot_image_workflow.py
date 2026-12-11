@@ -116,6 +116,7 @@ def test_native_shot_image_uses_fixed_views_and_skips_continuation(outcome, sett
 
     [direction] = runtime.direction_requests
     assert direction["agentId"] == director
+    assert "sessionName" not in direction and "preserveTurns" not in direction
     assert "shot_image" not in [request.task_type for request, _ in pipeline.calls]
     assert not Dispatch.objects.filter(execution__task__task_type="shot_image", execution__task__input__shotNumber=2,
                                        kind__in=(DispatchKind.WORKFLOW, DispatchKind.MANAGED)).exists()

@@ -24,13 +24,15 @@ from production.shot_video_workflow import TASKS_URL
 from scheduler.models import Dispatch, DispatchKind, Task, TaskState
 from scheduler.service import PROVIDER_CHECK
 from scheduler.tasks import Completed
-from scheduler.worker import Worker
+from scheduler.worker import DeliveryError, Worker
 from studio import agent_workflows
 from studio.agent_workflows import advance_workflow
+from test_episode_visual_workflow import RAINCOAT, UNIFORM
 from test_production import CUE, LINE, SCENE, VOICEOVER, Pipeline, fake_result
 from test_series_plan_refactor import APPROVED, DESIGN, IDEA, STORY, VISUAL, AgentRuntime
 
 
+EPISODES = [*STORY["episodes"], {"title": "Return", "outline": "Mei returns to close the booth."}]
 MODEL = "doubao-seedance-2-5-260628"
 DIRECTOR = "The conductor watches the carriage doors close."
 SECOND = {**LINE, "lineId": "attendant", "speaker": "Attendant", "text": "Your pass."}
@@ -306,11 +308,16 @@ def test_fixed_voices_and_continuation_at_project_entry(cut, settings, monkeypat
     assert versions[0]["adopted"] and versions[0]["contentType"] == "video/mp4"
 
 
-def test_native_episode_completes_without_n8n_or_episode_delivery(settings, monkeypatch, django_user_model):
-    monkeypatch.setattr("production.shot_video_workflow.which", lambda executable: executable)
-    monkeypatch.setattr("production.shot_video_workflow._duration", lambda path: 4000)
-    pipeline = NativePipeline(settings, monkeypatch)
-    pipeline.generated = b"mock Seedance video"
+@requires_ffmpeg
+def test_professional_storyboard_delivers_two_episodes(settings, monkeypatch, tmp_path, django_user_model):
+    pipeline = NativePipeline(settings, monkeypatch, auditions={"Mei": [audition_clip(200), audition_clip(450)]})
+    pipeline.generated = generated_media(tmp_path)
+    uniform = {**UNIFORM, "characterId": "mei"}
+    raincoat = {**RAINCOAT, "characterId": "mei"}
+    pipeline.agent.art = {**VISUAL, "assets": [SCENE, uniform]}
+    pipeline.agent.revision["draft"] = {**pipeline.agent.revision["draft"], "characters": [
+        role for role in pipeline.agent.revision["draft"]["characters"] if role["name"] == "Mei"
+    ], "episodes": EPISODES}
     monkeypatch.setattr(pipeline, "accept", None)
     settings.EPISODE_SCRIPT_AGENTS = {role: str(uuid4()) for role in ("writer", "reviewer")}
     settings.EPISODE_BREAKDOWN_AGENTS = {"director": str(uuid4())}
@@ -319,38 +326,109 @@ def test_native_episode_completes_without_n8n_or_episode_delivery(settings, monk
     settings.SEEDREAM_IMAGES = True
     settings.SEEDREAM_API_KEY = settings.SEEDANCE_API_KEY
     agent_request = agent_workflows._request
-    runs = {}
-    review = {"decision": "pass", "issues": []}
-    shot = {"sceneId": "station", "description": DIRECTOR, "estimatedDurationMs": 4000,
-            "assetKeys": ["station"], "dialogue": [], "sound": [CUE], "transition": "cut"}
-    responses = {
-        "episode-script-draft-v2": {"script": DIRECTOR, "nextEpisodeHandoff": ""},
-        "episode-script-review-v3": APPROVED,
-        "episode-breakdown-v3": {"shots": [shot], "assets": []},
-        "global-image-review-v1": review,
-        "shot-image-review-v1": review,
+    runs, receipts = {}, {}
+    designs, designs_by_shot, sessions = [], {}, {}
+    reviews = []
+    failed_replay = False
+    scripts = {
+        1: ["Mei presses the intercom button.", "Mei: Wait!", "Still holding the button, Mei glances left."],
+        2: ["In a yellow raincoat, Mei returns to the booth.", "Mei closes the booth door."],
+    }
+    shots = {
+        1: [
+            (scripts[1][0], uniform, "cut", [1, 2], [LINE]),
+            (scripts[1][2], uniform, "continue", [3], []),
+        ],
+        2: [(line, raincoat, "cut", [number], []) for number, line in enumerate(scripts[2], 1)],
     }
 
     def agent(method, path, request, *, params=None, data=None):
+        nonlocal failed_replay
         if request.name in ("series_story", "series_visual_plan"):
             return agent_request(method, path, request, params=params, data=data)
         if method == "GET":
             return runs[path.rsplit("/", 1)[-1]]
+
+        scope = {key: data[key] for key in ("projectId", "taskId", "schemaVersion")}
+        response = pipeline.agent.platform.get(f"/internal/v1/executions/{request.execution_id}/agent-context", scope)
+        assert response.status_code == 200
+        fixed = response.json()["fixedInput"]
         version = data["stepVersion"]
-        if version == "shot-composition-v2":
-            scene = AssetVersion.objects.get(asset__asset_key="station")
-            output = {"prompt": DIRECTOR, "references": [
-                {"assetKey": "station", "versionId": str(scene.pk), "view": "whole"},
-            ]}
+        episode, shot = fixed.get("episodeNumber"), fixed.get("shotNumber")
+        receipt = data["executionId"], data["stepKey"]
+        if receipt in receipts:
+            prior, run_id = receipts[receipt]
+            assert data == prior
+            failed_replay = True
+            return {"id": run_id}
+        turn = 1
+        if version == "episode-script-draft-v2":
+            output = {"script": "\n\n".join(scripts[episode]), "nextEpisodeHandoff": ""}
+        elif version == "episode-script-review-v3":
+            output = APPROVED
+        elif version == "episode-breakdown-v4":
+            assert fixed["scriptParagraphs"] == [
+                {"number": i, "text": line} for i, line in enumerate(scripts[episode], 1)
+            ]
+            output = {"shots": [{
+                "sceneId": "station", "description": description, "estimatedDurationMs": 4000,
+                "assetKeys": [asset["assetKey"]], "transition": transition, "sourceParagraphs": sources,
+                "dialogue": dialogue, "sound": [CUE],
+            } for description, asset, transition, sources, dialogue in shots[episode]],
+                "assets": [raincoat] if episode == 2 else []}
+        elif version == "shot-design-v1":
+            repair = data["stepKey"] == "shot-design.1"
+            turn = 2 if repair else 1
+            identity = fixed["shotDesignContext"]["identity"]
+            starts = sessions.setdefault((episode, shot), data["sessionName"])
+            assert starts == data["sessionName"]
+            assert identity["characterIds"] == ["mei"] and identity["estimatedDurationMs"] == 4000
+            assert identity["sceneId"] == "station"
+            source_numbers = shots[episode][shot - 1][3]
+            assert identity["scriptParagraphs"] == [
+                {"number": i, "text": scripts[episode][i - 1]} for i in source_numbers
+            ]
+            assert "shotImageAgents" not in fixed
+            assert data.get("preserveTurns") == ([1] if repair else None)
+            if repair:
+                assert "Show the hand." in data["prompt"]
+            view = "side" if episode == 1 else "back"
+            refs = [{key: ref[key] for key in ("assetKey", "versionId")} | {"view": view}
+                    for ref in data["inputRefs"] if ref["kind"] == "character"]
+            assert [ref["assetKey"] for ref in refs] == [shots[episode][shot - 1][1]["assetKey"]]
+            output = {
+                "prompt": f"Opening pose {episode}.{shot}, draft {turn}.", "shotSize": "Close-up",
+                "cameraAngle": "Eye level", "blocking": "Mei faces the booth", "action": fixed["shot"]["description"],
+                "expression": "Alert", "background": "Station booth", "lightingMood": "Cool dusk",
+                "cameraMovement": "Hold position", "videoPrompt": f"Motion {episode}.{shot}, draft {turn}.",
+                "continuityIn": "Mei keeps her hand on the button." if fixed["shot"]["transition"] == "continue"
+                                else "Mei is at the booth.",
+                "continuityOut": "Mei remains facing the booth.",
+                "references": [] if fixed["shot"]["transition"] == "continue" else refs,
+            }
+            designs.append((episode, shot, turn, output))
+            designs_by_shot[episode, shot] = output
         else:
-            output = responses[version]
+            assert version in ("global-image-review-v1", "shot-image-review-v1")
+            output = {"decision": "pass", "issues": []}
+            if version == "shot-image-review-v1":
+                assert data["agentId"] == settings.GLOBAL_IMAGE_REVIEWER
+                reviews.append((episode, shot))
+                if (episode, shot) == (1, 1) and data["stepKey"] == "image-review.0":
+                    output = {"decision": "revise", "issues": [{
+                        "view": "frame", "location": "Counter", "evidence": "Hand hidden", "acceptance": "Show the hand.",
+                    }]}
+
         run_id = str(uuid4())
-        runs[run_id] = {"status": "succeeded", "turnNo": 1, "result": {"schemaVersion": version, "data": output}}
+        runs[run_id] = {"status": "succeeded", "turnNo": turn, "result": {"schemaVersion": version, "data": output}}
+        receipts[receipt] = data, run_id
+        if version == "shot-design-v1" and (episode, shot, turn) == (1, 1, 1):
+            raise DeliveryError("agent_workflow_transport_failed")
         return {"id": run_id}
 
+    images = []
     jpeg = BytesIO()
     Image.new("RGB", (320, 320), "blue").save(jpeg, format="JPEG")
-    images = []
 
     def stream(method, url, **kwargs):
         if url != SEEDREAM_URL:
@@ -362,23 +440,69 @@ def test_native_episode_completes_without_n8n_or_episode_delivery(settings, monk
     monkeypatch.setattr(httpx, "stream", stream)
     project, root = create_project(IDEA)
     pipeline.scheduler.set_enabled(project.pk, True)
-    pipeline.tick_until(lambda: Task.objects.filter(pk=root.pk, state=TaskState.COMPLETED).exists())
-
-    edit = Task.objects.get(schedule_id=project.pk, task_type="episode_edit")
-    assert edit.state == TaskState.COMPLETED and edit.definition_version == "2"
-    assert edit.completion_reason == "剪辑与合成待开发，当前只生成分镜视频。"
-    assert edit.output == {}
-    assert not Dispatch.objects.filter(execution__task__schedule_id=project.pk, kind=DispatchKind.WORKFLOW).exists()
-    assert not edit.current_execution.uploads.exists()
-    root.refresh_from_db()
-    assert root.output["episodes"] == [{"episodeNumber": 1}]
-
+    pipeline.tick_until(lambda: AssetVersion.objects.filter(asset__kind="audio").count() == 2)
+    voice = Task.objects.get(task_type="character_voice")
+    candidate = AssetVersion.objects.get(upload__execution=voice.current_execution, upload__slot__startswith="audition-2-")
     api = APIClient()
     api.force_login(django_user_model.objects.create_user(username="producer"))
-    [episode] = api.get(f"/api/v1/projects/{project.pk}/episodes").json()["results"]
-    assert episode["state"] == "completed" and not episode["delivered"]
-    assert Shot.objects.get(episode__project=project).video["video"]["versionId"]
-    assert len(images) == 2 and len(images[1]["image"]) == 1
+    assert api.post(f"/api/v1/projects/{project.pk}/tasks/{voice.pk}/character-voice", {
+        "executionId": str(voice.current_execution_id), "versionId": str(candidate.pk),
+    }, format="json").status_code == 204
+
+    pipeline.tick_until(lambda: Task.objects.filter(pk=root.pk, state=TaskState.COMPLETED).exists())
+    assert failed_replay and len(set(sessions.values())) == len(sessions) == 4
+    assert sorted(reviews) == [(1, 1), (1, 1), (2, 1), (2, 2)]
+    assert sorted((episode, shot, turn) for episode, shot, turn, _ in designs) == [
+        (1, 1, 1), (1, 1, 2), (1, 2, 1), (2, 1, 1), (2, 2, 1),
+    ]
+    assert not Dispatch.objects.filter(execution__task__schedule_id=project.pk, kind=DispatchKind.WORKFLOW).exists()
+
+    shots_in_db = list(Shot.objects.order_by("episode__number", "number"))
+    assert [shot.spec["description"] for shot in shots_in_db] == [row[0] for rows in shots.values() for row in rows]
+    assert [shot.spec["dialogue"] for shot in shots_in_db] == [[LINE], [], [], []]
+    assert [episode.script for episode in project.episodes.all()] == ["\n\n".join(text) for text in scripts.values()]
+    assert len(pipeline.posts) == 4
+    [spoken] = [post for post in pipeline.posts if LINE["text"] in post["content"][0]["text"]]
+    assert reference_frequency(spoken["content"][2]) == pytest.approx(450, abs=2)
+    for shot in shots_in_db:
+        key = shot.episode.number, shot.number
+        design = designs_by_shot[key]
+        matches = [post for post in pipeline.posts if design["videoPrompt"] in post["content"][0]["text"]]
+        [post] = matches
+        assert shot.spec["description"] in post["content"][0]["text"]
+        assert design["continuityIn"] in post["content"][0]["text"]
+        if shot.spec["transition"] == "continue":
+            handoff = shot.video["handoff"]
+            assert handoff["source"] == shots_in_db[0].video["video"]
+            assert handoff["outMs"] == 4000 and handoff["frameMs"] == 3960 and shot.image is None
+            frame = AssetVersion.objects.get(pk=handoff["frame"]["versionId"])
+            assert post["content"][1]["role"] == "first_frame"
+            raw = b64decode(post["content"][1]["image_url"]["url"].removeprefix("data:image/png;base64,"))
+            assert pipeline.storage.objects[frame.upload.object_key][0] == raw
+            with Image.open(BytesIO(raw)) as pixels:
+                assert pixels.getpixel((10, 10))[0] > 200
+            continue
+        [request] = [request for request in images if design["prompt"] in request["prompt"]]
+        [ref] = design["references"]
+        version = AssetVersion.objects.get(pk=ref["versionId"], asset__asset_key=ref["assetKey"])
+        assert version.asset.asset_key == ("mei-uniform" if key[0] == 1 else "mei-raincoat")
+        assert ref["view"] == ("side" if key[0] == 1 else "back")
+        with Image.open(BytesIO(b64decode(request["image"][0].split(",", 1)[1]))) as actual, Image.open(
+            BytesIO(pipeline.storage.objects[version.upload.object_key][0])
+        ) as sheet:
+            width = sheet.width // 3
+            left = width * {"side": 1, "back": 2}[ref["view"]]
+            assert actual.tobytes() == sheet.crop((left, 0, left + width, sheet.height)).tobytes()
+
+    [repair] = [request for request in images if "Opening pose 1.1, draft 2." in request["prompt"]]
+    assert "最后一张参考图是需要修正的上一版候选" in repair["prompt"]
+    assert len(repair["image"]) == 2
+    assert sum("Opening pose" in request["prompt"] for request in images) == 4
+    assert len([shot for shot in shots_in_db if shot.image]) == 3
+    root.refresh_from_db()
+    assert root.output["episodes"] == [{"episodeNumber": 1}, {"episodeNumber": 2}]
+    episodes = api.get(f"/api/v1/projects/{project.pk}/episodes").json()["results"]
+    assert len(episodes) == 2 and all(episode["state"] == "completed" and not episode["delivered"] for episode in episodes)
 
 
 @pytest.mark.parametrize("problem", ["unknown", "missing_voice", "silent", "failed"])

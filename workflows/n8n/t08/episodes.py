@@ -40,6 +40,15 @@ SHOT_V2 = {**SHOT, "required": [*SHOT["required"], "transition"], "properties": 
     "sourceOutMs": {"type": "integer", "minimum": 1, "maximum": 86_400_000},
 }, "if": {"properties": {"transition": {"const": "cut"}}}, "then": {"not": {"required": ["sourceOutMs"]}}}
 BREAKDOWN_V2 = record(shots=items(SHOT_V2, 1), assets=items(ASSET_V2))
+SHOT_V4 = {
+    **SHOT_V2,
+    "required": [*SHOT_V2["required"], "sourceParagraphs"],
+    "properties": {
+        **SHOT_V2["properties"],
+        "sourceParagraphs": {**items({"type": "integer", "minimum": 1, "maximum": 2_147_483_647}, 1),
+                             "uniqueItems": True},
+    },
+}
 ROLE_VERSIONS = {
     "screenwriter": {
         "episode-script-draft-v1": SCRIPT,
@@ -53,6 +62,7 @@ ROLE_VERSIONS = {
     "director": {
         "episode-breakdown-v1": BREAKDOWN, "episode-breakdown-v2": BREAKDOWN_V2,
         "episode-breakdown-v3": record(shots=items(SHOT_V2, 1), assets=items(VISUAL_ASSET_V2)),
+        "episode-breakdown-v4": record(shots=items(SHOT_V4, 1), assets=items(VISUAL_ASSET_V2)),
     },
 }
 
