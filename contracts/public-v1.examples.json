@@ -21,6 +21,25 @@
           "name": "Mei",
           "profile": "Conductor"
         }
+      ],
+      "characterDesigns": [
+        {
+          "characterId": "mei",
+          "name": "Mei",
+          "ageAppearance": "Adult",
+          "face": "Oval face",
+          "hair": "Short black hair",
+          "build": "Medium build",
+          "wardrobe": "Grey jacket",
+          "palette": "Cool grey and black",
+          "threeView": "Neutral expression and upright stance",
+          "expressions": [
+            "Wary"
+          ],
+          "poses": [
+            "Reaching for a ticket"
+          ]
+        }
       ]
     },
     "episodeCount": 2

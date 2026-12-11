@@ -23,6 +23,12 @@ ASSET_PROMPT = record(views={**items(record(
     prompt=ASSET_PROMPT_TEXT,
     checks=ASSET_PROMPT_CHECKS,
 ), 1), "maxItems": 3})
+ART_ASSET_PROMPT_VIEW = record(
+    view={"enum": ASSET_VIEWS}, prompt=ASSET_PROMPT_TEXT, checks={**ASSET_PROMPT_CHECKS, "minItems": 0},
+    baseView={"enum": ["none", "front", "overview"]},
+)
+ART_ASSET_PROMPT_VIEW["properties"]["referenceVersionId"] = {"type": "string", "format": "uuid"}
+ART_ASSET_PROMPT = record(views={**items(ART_ASSET_PROMPT_VIEW, 1), "maxItems": 3})
 ASSET_PROMPT_REVIEW = {"type": "object", "oneOf": [
     record(decision={"const": "pass"}, issues={"const": []}),
     record(decision={"enum": ["revise", "upstream_conflict"]},
@@ -63,6 +69,7 @@ ROLE_VERSIONS = {
         **{version: BRIEF for version, _ in DIRECTED.values()},
         "shot-composition-v2": SHOT_COMPOSITION,
     },
+    "art_director": {"art-asset-prompt-v1": ART_ASSET_PROMPT},
     "image_prompt_reviewer": {
         "asset-prompt-review-v1": ASSET_PROMPT_REVIEW,
         "asset-prompt-review-v2": ASSET_PROMPT_REVIEW_V2,

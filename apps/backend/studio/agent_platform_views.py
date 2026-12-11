@@ -7,7 +7,7 @@ from rest_framework.response import Response
 
 from contracts import agent_platform_v1 as schema
 from contracts import workflow_v1 as v1
-from contracts.production_v1 import ASSET_PROMPT_REVIEW_V2, validated
+from contracts.production_v1 import ART_ASSET_PROMPT_V1, ASSET_PROMPT_REVIEW_V2, validated
 from media.models import AssetVersion, ExecutionUpload
 from media.storage import sign_preview
 from production.global_visual_workflow import GLOBAL_IMAGE_REVIEW_V2
@@ -55,14 +55,20 @@ class AgentExecutionView(WorkflowView):
         fixed = dispatch.payload["input"]
         if dispatch.kind == DispatchKind.MANAGED and dispatch.payload["name"] in IMAGE_REVIEW_WORKFLOWS:
             checkpoint = dispatch.payload.get("checkpoint", {})
-            if execution.snapshot["input"].get("assetPromptAgents"):
+            if agents := execution.snapshot["input"].get("assetPromptAgents"):
                 fixed = dict(fixed)
+                published = agents.get("writerVersion") == ART_ASSET_PROMPT_V1
+                if published:
+                    for key in ("characterDesign", "designReferences"):
+                        if key in execution.snapshot["input"]:
+                            fixed[key] = execution.snapshot["input"][key]
                 approved = checkpoint.get("approvedPrompts")
                 revising = checkpoint.get("promptReviewVersion") == ASSET_PROMPT_REVIEW_V2 and (
                     checkpoint.get("round") or checkpoint.get("promptWork", {}).get("attempt")
                 )
-                if approved or revising:
-                    fixed.pop("visualGuide")
+                if approved or (revising and not published):
+                    for key in ("visualGuide", "characterDesign", "designReferences"):
+                        fixed.pop(key, None)
                     fixed["asset"] = {key: fixed["asset"][key] for key in ("assetKey", "kind", "title")}
                 if approved:
                     fixed["imageReviewChecks"] = {view: value["checks"] for view, value in approved.items()}

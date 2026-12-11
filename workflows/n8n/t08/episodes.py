@@ -2,7 +2,8 @@
 
 from graph import Graph, failed, first
 from series_plan import (
-    ASSET_KEY, REVIEW, REVIEW_V2, REVISION_PROMPT, TEXT, TITLE, data, items, prompt, record, reviewed_draft,
+    ASSET_KEY, REVIEW, REVIEW_V2, REVISION_PROMPT, TEXT, TITLE, VISUAL_ASSET_V2,
+    data, items, prompt, record, reviewed_draft,
 )
 
 IDENTIFIER = {"type": "string", "maxLength": 100, "pattern": r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"}
@@ -49,7 +50,10 @@ ROLE_VERSIONS = {
     "script_reviewer": {
         "episode-script-review-v1": REVIEW, "episode-script-review-v2": REVIEW, "episode-script-review-v3": REVIEW_V2,
     },
-    "director": {"episode-breakdown-v1": BREAKDOWN, "episode-breakdown-v2": BREAKDOWN_V2},
+    "director": {
+        "episode-breakdown-v1": BREAKDOWN, "episode-breakdown-v2": BREAKDOWN_V2,
+        "episode-breakdown-v3": record(shots=items(SHOT_V2, 1), assets=items(VISUAL_ASSET_V2)),
+    },
 }
 
 

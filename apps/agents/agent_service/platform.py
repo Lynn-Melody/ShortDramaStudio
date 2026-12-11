@@ -88,6 +88,20 @@ class PlatformClient:
                 images.append(image)
         return images
 
+    def reference_images(self, run):
+        budget = MAX_REVIEW_IMAGES_BYTES
+        images = []
+        for ref in run.snapshot["inputRefs"]:
+            if budget <= 0:
+                break
+            read = self._read_image(run.receipt.execution_id, run.snapshot["scope"], {"versionId": ref["versionId"]},
+                                    min(MAX_REVIEW_IMAGE_BYTES, budget), run.deadline, optional=True)
+            if read is not None:
+                image, size = read
+                budget -= size
+                images.append(image)
+        return images
+
     def _read_image(self, execution, scope, source, limit, deadline, *, optional=False):
         def remaining():
             return min(4, (deadline - timezone.now()).total_seconds())

@@ -37,6 +37,8 @@ class ShortDrama(ProductionTask):
         plan = self.child_output("plan")
         if self.cur_step == 1:
             inputs = {"assets": plan["assets"], "visualGuide": plan["visualGuide"]}
+            if "characterDesigns" in plan:
+                inputs["characterDesigns"] = plan["characterDesigns"]
             if reviewer := self.input.get("imageReviewer"):
                 inputs["imageReviewer"] = reviewer
                 if prompt_agents := self.input.get("assetPromptAgents"):
@@ -69,13 +71,20 @@ class AssetBatch(ProductionTask):
         if not self.child_keys:
             return self.finish({"versions": {}}, reason="No missing visual assets")
         if self.cur_step == 0:
-            context = {key: value for key, value in self.input.items() if key not in ("assets", "voices")}
-            children = [
-                self.child(asset["assetKey"], leaves.VISUAL_ASSETS[asset["kind"]], {
-                    **context, "asset": asset,
-                })
-                for asset in self.input["assets"]
-            ]
+            context = {key: value for key, value in self.input.items()
+                       if key not in ("assets", "voices", "characterDesigns", "characterReferences")}
+            designs = {design["characterId"]: design for design in self.input.get("characterDesigns", ())}
+            references = self.input.get("characterReferences", {})
+            children = []
+            for asset in self.input["assets"]:
+                inputs = {**context, "asset": asset}
+                if context.get("assetPromptAgents", {}).get("writerVersion"):
+                    character_id = asset.get("characterId")
+                    if character_id in designs:
+                        inputs["characterDesign"] = designs[character_id]
+                    if character_id in references:
+                        inputs["designReferences"] = [references[character_id]]
+                children.append(self.child(asset["assetKey"], leaves.VISUAL_ASSETS[asset["kind"]], inputs))
             children.extend(
                 self.child(key, leaves.CharacterVoice, {"asset": voice})
                 for key, voice in zip(self.voice_keys(), self.input.get("voices", ()), strict=True)
@@ -132,6 +141,8 @@ class AllEpisodes(ProductionTask):
             "assets": assets,
             "versions": versions,
         }
+        if "characterDesigns" in plan:
+            episode_input["characterDesigns"] = plan["characterDesigns"]
         if "voices" in self.input:
             episode_input["voices"] = self.input["voices"]
         if handoff:
@@ -170,6 +181,8 @@ class MakeEpisode(ProductionTask):
             if config := self.input.get("episodeBreakdown"):
                 breakdown_input["episodeBreakdownAgents"] = config["agents"]
                 breakdown_input["maxShotDurationMs"] = config["maxShotDurationMs"]
+                if "characterDesigns" in self.input:
+                    breakdown_input["characterDesigns"] = self.input["characterDesigns"]
                 if "voices" in self.input:
                     breakdown_input["nativeSpeakers"] = list(self.input["voices"])
             return self.wait_for_stage("breakdown", leaves.EpisodeBreakdown, breakdown_input)
@@ -182,6 +195,13 @@ class MakeEpisode(ProductionTask):
                 asset_input["imageReviewer"] = reviewer
                 if prompt_agents := self.input.get("assetPromptAgents"):
                     asset_input["assetPromptAgents"] = prompt_agents
+                    if prompt_agents.get("writerVersion"):
+                        asset_input["characterDesigns"] = self.input.get("characterDesigns", [])
+                        references = {}
+                        for asset in self.input["assets"]:
+                            if (character_id := asset.get("characterId")) and asset["assetKey"] in self.input["versions"]:
+                                references.setdefault(character_id, self.input["versions"][asset["assetKey"]])
+                        asset_input["characterReferences"] = references
             return self.wait_for_stage("assets", EpisodeAssets, asset_input)
         versions = {**self.input["versions"], **self.child_output("assets")["versions"]}
         if self.cur_step == 3:

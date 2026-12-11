@@ -13,6 +13,8 @@ MAX_DURATION_MS = 86_400_000
 MAX_NATIVE_SPEAKERS = 10
 NATIVE_VIDEO_MODEL = "doubao-seedance-2-5-260628"
 KINDS = ("character", "scene", "prop")
+ART_PLAN_V2 = "series-plan-art-v2"
+ART_ASSET_PROMPT_V1 = "art-asset-prompt-v1"
 DELIVERY_KINDS = {"video": "video", "subtitles": "subtitles", "timeline": "timeline"}
 DATA_ONLY_LEAVES = ("series_plan", "episode_script", "episode_breakdown")
 
@@ -80,6 +82,7 @@ class AssetSpec(Object):
     title = Text(max_length=200)
     description = Text()
     reverseViewPrompt = Text(required=False)
+    characterId = Identifier(required=False)
 
     def validate_assetKey(self, key):
         if key.startswith(PRODUCTION_ASSET_PREFIX):
@@ -89,6 +92,8 @@ class AssetSpec(Object):
     def validate(self, data):
         if "reverseViewPrompt" in data and data["kind"] != "scene":
             raise ValidationError({"reverseViewPrompt": "Only scene assets can request a reverse view."})
+        if "characterId" in data and data["kind"] != "character":
+            raise ValidationError({"characterId": "Only character assets can identify a character."})
         return data
 
 
@@ -178,9 +183,34 @@ class SeriesStoryData(Object):
         return ordered_unique(characters, "name") if any("voiceDescription" in role for role in characters) else characters
 
 
+class CharacterDesign(Object):
+    characterId = Identifier()
+    name = Text(max_length=200)
+    ageAppearance = Text()
+    face = Text()
+    hair = Text()
+    build = Text()
+    wardrobe = Text()
+    palette = Text()
+    threeView = Text()
+    expressions = s.ListField(child=Text(), allow_empty=False)
+    poses = s.ListField(child=Text(), allow_empty=False)
+
+
 class SeriesVisualPlanData(Object):
     visualGuide = Text()
     assets = AssetSpec(many=True)
+    characterDesigns = CharacterDesign(many=True, required=False)
+
+    def validate_characterDesigns(self, designs):
+        return ordered_unique(ordered_unique(designs, "characterId"), "name")
+
+    def validate(self, data):
+        if "characterDesigns" in data:
+            ids = {design["characterId"] for design in data["characterDesigns"]}
+            if any(asset.get("characterId") not in ids for asset in data["assets"] if asset["kind"] == "character"):
+                raise ValidationError({"assets": "Character assets must identify a character from the visual plan."})
+        return data
 
     def validate_assets(self, assets):
         return ordered_unique(assets, "assetKey")
@@ -209,6 +239,7 @@ class EpisodeBreakdownInput(EpisodeInput):
     script = Text(trim_whitespace=False)
     visualGuide = Text()
     assets = AssetSpec(many=True)
+    characterDesigns = CharacterDesign(many=True, required=False)
     maxShotDurationMs = Integer(min_value=1, max_value=DEFAULT_SHOT_DURATION_LIMIT_MS, required=False)
 
 
@@ -229,6 +260,7 @@ class VisualAssetInput(Object):
 class AssetPromptAgents(Object):
     writer = UUID()
     reviewer = UUID()
+    writerVersion = s.ChoiceField(choices=(ART_ASSET_PROMPT_V1,), required=False)
 
     def validate(self, attrs):
         if attrs["writer"] == attrs["reviewer"]:
@@ -239,6 +271,8 @@ class AssetPromptAgents(Object):
 class GlobalVisualAssetInput(VisualAssetInput):
     imageReviewer = UUID()
     assetPromptAgents = AssetPromptAgents(required=False)
+    characterDesign = CharacterDesign(required=False)
+    designReferences = AssetRef(many=True, max_length=1, required=False)
 
 
 ASSET_IMAGE_VIEWS = ("front", "side", "back", "overview", "reverse", "prop")
@@ -258,6 +292,16 @@ class AssetPromptDraft(Object):
 
     def validate_views(self, views):
         return ordered_unique(views, "view")
+
+
+class ArtAssetPromptView(AssetPromptView):
+    checks = s.ListField(child=Text(max_length=240), max_length=6)
+    baseView = s.ChoiceField(choices=("none", "front", "overview"))
+    referenceVersionId = UUID(required=False)
+
+
+class ArtAssetPromptDraft(AssetPromptDraft):
+    views = ArtAssetPromptView(many=True, allow_empty=False, max_length=3)
 
 
 class AssetPromptReview(Object):
@@ -534,6 +578,8 @@ def _validate_breakdown(data, inputs):
         key = asset["assetKey"]
         if key in known:
             raise ValidationError({key: "Existing assets must be referenced by key only."})
+        if "characterDesigns" in inputs and asset["kind"] == "character" and "characterId" not in asset:
+            raise ValidationError({key: "New character assets must provide characterId."})
         known[key] = asset
     max_duration = inputs.get("maxShotDurationMs")
     for number, shot in enumerate(data["shots"], 1):

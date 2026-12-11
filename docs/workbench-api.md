@@ -19,6 +19,8 @@
 
 `status` 为 `completed` 时根任务已完成；否则派发开启为 `running`，关闭为 `paused`。`startedAt` 为空的暂停项目尚未启动，界面可显示「启动制作」。全剧规划完成前，`name` 取 Idea 的首个非空行，规划后取剧名。`progress` 是 0 到 1 的结构进度，界面展示时再换算为百分比。可能出现 100% 而项目仍未完成的情况，此时以 `status` 为准。
 
+新版视觉规划采用后，项目详情的 `plan.characterDesigns` 提供角色档案，包括稳定的 `characterId`、虚构年龄外观、脸部、头发、体型、服装配饰、标准色、三视图要求、表情和姿态。旧规划省略该字段。工作台仍通过素材的 `assetKey` 和采用版本定位实际图片。
+
 `currentEpisode` 是正在制作的一集，全剧规划完成前和项目完成后为空。`GET /projects/{projectId}/episodes` 返回各集的状态、进度、镜数、是否已交付和是否当前集。`GET .../episodes/{episodeId}` 另含分集剧本，`GET .../episodes/{episodeId}/shots` 返回分镜顺序、场景、描述、预计时长、对白和音效提示，可用作镜头筛选项。剧本类文本保存在项目和分集记录中，不属于对象存储素材。
 
 ## 任务树与任务详情

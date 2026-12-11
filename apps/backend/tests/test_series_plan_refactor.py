@@ -23,7 +23,12 @@ IDEA = "A conductor finds a train that stopped running twenty years ago."
 STORY = {"title": "Night Service", "world": "A night train returns after twenty years.",
          "characters": [{"name": "Mei", "profile": "Conductor"}],
          "episodes": [{"title": "Last Train", "outline": "Mei boards the train."}]}
-VISUAL = {"visualGuide": "Cool light and warm carriages.", "assets": []}
+DESIGN = {
+    "characterId": "mei", "name": "Mei", "ageAppearance": "Adult", "face": "Oval face",
+    "hair": "Short black hair", "build": "Medium build", "wardrobe": "Grey jacket", "palette": "Cool grey and black",
+    "threeView": "Neutral expression and upright stance", "expressions": ["Wary"], "poses": ["Reaching for a ticket"],
+}
+VISUAL = {"visualGuide": "Cool light and warm carriages.", "assets": [], "characterDesigns": [DESIGN]}
 ISSUE = {"location": "Episode 1", "description": "No choice in the climax", "severity": "major",
          "evidence": "No choices", "impact": "No turn", "suggestion": "Give Mei a choice",
          "acceptance": "Add a choice", "afterExample": "Mei chooses to stay"}
@@ -155,6 +160,10 @@ def test_story_is_fixed_and_art_retries_without_replaying_it(settings, monkeypat
     agent.art_fails = False
     agent.drive(lambda: Task.objects.filter(task_type="global_assets").exists())
     assert agent.steps().count("series-plan.art") == 2
+    first, retry = [request for request, _ in agent.receipts.values() if request["stepKey"] == "series-plan.art"]
+    assert retry["executionId"] != first["executionId"]
+    assert retry["sessionName"] == first["sessionName"] == f"{project.pk}/art-director/series-visual"
+    assert retry["stepVersion"] == first["stepVersion"] == "series-plan-art-v2"
     assert len(agent.steps()) == 6
     project.refresh_from_db()
     assert project.plan == {**agent.revision["draft"], **VISUAL}
@@ -235,8 +244,8 @@ def test_art_plan_with_one_shot_specs_is_revised_once_in_the_same_session(settin
     agent.art_fails = False
     scene = {"assetKey": "scene:train", "kind": "scene", "title": "Night train",
              "description": "Mei stands by the door, 1.1m from the window."}
-    agent.art = {"visualGuide": "Warm carriages #FFD700.", "assets": [scene]}
-    agent.art_revision = {"visualGuide": "Warm yellow carriages.", "assets": [
+    agent.art = {**VISUAL, "visualGuide": "Warm carriages #FFD700.", "assets": [scene]}
+    agent.art_revision = {**VISUAL, "visualGuide": "Warm yellow carriages.", "assets": [
         {**scene, "description": "An empty carriage with the door beside a window."},
     ]}
     project, _ = create_project(IDEA)
@@ -246,7 +255,7 @@ def test_art_plan_with_one_shot_specs_is_revised_once_in_the_same_session(settin
     assert agent.steps()[-2:] == ["series-plan.art", "series-plan.art-revise"]
     art_request, revise_request = [request for request, _ in agent.receipts.values()][-2:]
     assert revise_request["sessionName"] == art_request["sessionName"]
-    assert revise_request["stepVersion"] == "series-plan-art-v1" and revise_request["preserveTurns"] == [1]
+    assert revise_request["stepVersion"] == "series-plan-art-v2" and revise_request["preserveTurns"] == [1]
     findings = {(item["target"], item["text"]) for item in json.loads(revise_request["prompt"].split("\n", 1)[1])["findings"]}
     assert findings == {("visualGuide", "#FFD700"), ("scene:train", "1.1m"), ("scene:train", "Mei")}
     project.refresh_from_db()

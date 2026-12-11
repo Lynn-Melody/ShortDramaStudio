@@ -653,6 +653,19 @@ export interface components {
             /** @description Newest first. */
             versions: components["schemas"]["AssetVersion"][];
         };
+        CharacterDesign: {
+            characterId: string;
+            name: string;
+            ageAppearance: string;
+            face: string;
+            hair: string;
+            build: string;
+            wardrobe: string;
+            palette: string;
+            threeView: string;
+            expressions: string[];
+            poses: string[];
+        };
         CharacterProfile: {
             name: string;
             profile: string;
@@ -899,6 +912,7 @@ export interface components {
             world: string;
             visualGuide: string;
             characters: components["schemas"]["CharacterProfile"][];
+            characterDesigns?: components["schemas"]["CharacterDesign"][];
         };
         /**
          * @description * `running` - running
