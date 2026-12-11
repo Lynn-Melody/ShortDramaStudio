@@ -9,7 +9,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from . import art_director, registry, screenwriter, script_reviewer
+from . import art_director, director, registry, screenwriter, script_reviewer
 from .errors import AgentError, conflict
 from .configuration import current_config, current_skills
 from .models import Agent, ExecutionFence, Pool, RequestReceipt, Run, Session
@@ -19,7 +19,7 @@ from .redact import redact
 
 REPLAY_RETENTION = timedelta(days=7)
 PRODUCTION_PROMPTS = {
-    "art_director": art_director, "screenwriter": screenwriter, "script_reviewer": script_reviewer,
+    "art_director": art_director, "director": director, "screenwriter": screenwriter, "script_reviewer": script_reviewer,
 }
 
 

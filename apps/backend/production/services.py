@@ -79,7 +79,11 @@ def create_project(idea, *, project_id=None, definition_version=None, scheduler=
     if existing is not None:
         breakdown = existing.input.get("episodeBreakdown")
     elif settings.EPISODE_BREAKDOWN_AGENTS:
-        breakdown = {"agents": settings.EPISODE_BREAKDOWN_AGENTS, "maxShotDurationMs": settings.EPISODE_MAX_SHOT_DURATION_MS}
+        breakdown = {
+            "agents": settings.EPISODE_BREAKDOWN_AGENTS,
+            "maxShotDurationMs": settings.EPISODE_MAX_SHOT_DURATION_MS,
+            "sessionByEpisode": True,
+        }
     else:
         breakdown = None
     if breakdown:

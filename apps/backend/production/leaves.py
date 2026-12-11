@@ -59,7 +59,7 @@ class EpisodeBreakdown(ManagedEpisodeLeaf):
 
     @property
     def workflow_metadata(self):
-        return (*super().workflow_metadata, "nativeSpeakers")
+        return (*super().workflow_metadata, "nativeSpeakers", "directorSessionByEpisode")
 
     def on_workflow_result(self, result):
         outcome = super().on_workflow_result(result)

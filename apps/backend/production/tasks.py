@@ -181,6 +181,8 @@ class MakeEpisode(ProductionTask):
             if config := self.input.get("episodeBreakdown"):
                 breakdown_input["episodeBreakdownAgents"] = config["agents"]
                 breakdown_input["maxShotDurationMs"] = config["maxShotDurationMs"]
+                if config.get("sessionByEpisode"):
+                    breakdown_input["directorSessionByEpisode"] = True
                 if "characterDesigns" in self.input:
                     breakdown_input["characterDesigns"] = self.input["characterDesigns"]
                 if "voices" in self.input:

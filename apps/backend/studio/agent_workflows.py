@@ -90,6 +90,8 @@ def advance_workflow(request, inputs, checkpoint):
         session_name = f"{request.execution_id}/{step.binding}"
         if fixed.get("artPlanVersion"):
             session_name = f"{request.schedule_id}/art-director/series-visual"
+        if request.name == "episode_breakdown" and inputs.get("directorSessionByEpisode"):
+            session_name = f"{request.schedule_id}/director/{request.task_id}"
         prompt = step.prompt
         if request.name == "series_story" and inputs.get("characterVoices") and step.key in ("draft", "revise"):
             prompt += (" 给有台词的角色填写 voiceDescription，用至少二十个字符描述常态声线、口音、音高和说话节奏。"
