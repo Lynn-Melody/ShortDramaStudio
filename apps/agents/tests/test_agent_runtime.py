@@ -628,6 +628,39 @@ def test_director_uses_published_rules_for_both_current_contracts(harness, setti
         assert run.attempts.get(phase="answer").manifest["productionPromptVersion"] == "director-v1"
 
 
+def test_director_retry_compacts_an_oversized_previous_shot_draft(harness, settings):
+    platform, manage, runner = harness
+    settings.AGENT_ROLE_REGISTRY = {
+        **settings.AGENT_ROLE_REGISTRY, "director": {"episode-breakdown-v3": SCHEMA},
+    }
+    previous_draft = "previous shot " * 230
+    settings.AGENT_MODEL_REGISTRY["fixed"].update(
+        contextLimit=4500, outputLimit=200, response={"reply": previous_draft},
+    )
+    agent_id = create_agent(manage)
+    body = request(agent_id, platform, role="director", stepVersion="episode-breakdown-v3",
+                   sessionName="Episode 1 direction", stepKey="episode-breakdown.plan")
+    worker = Worker(platform)
+    first = post_run(runner, body)
+    assert worker.tick()
+    original = Run.objects.get(pk=first["id"])
+    assert original.reply == previous_draft
+
+    retry = post_run(runner, {**body, "executionId": str(uuid4())})
+    assert worker.tick()
+    run = Run.objects.get(pk=retry["id"])
+    assert retry["sessionId"] == first["sessionId"]
+    assert run.status == "succeeded"
+    assert run.attempts.get(phase="answer").manifest["summarySourceTurns"] == [1]
+    original.refresh_from_db()
+    assert original.reply == previous_draft
+
+    pinned = post_run(runner, {**body, "executionId": str(uuid4()), "preserveTurns": [1]})
+    assert worker.tick()
+    pinned_run = Run.objects.get(pk=pinned["id"])
+    assert pinned_run.status == "failed" and pinned_run.error["code"] == "context_limit"
+
+
 def test_production_script_review_uses_read_only_contract(harness, settings):
     platform, manage, runner = harness
     contract_path = Path(__file__).resolve().parents[3] / "contracts/script-review-v2.schema.json"
