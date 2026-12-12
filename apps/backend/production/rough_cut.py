@@ -3,6 +3,7 @@
 import json
 from hashlib import sha256
 from html import escape
+from math import isfinite
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -74,12 +75,14 @@ def _subtitles(timeline):
 def _streams(path):
     raw = _ffmpeg([
         "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
-        "-show_entries", "stream=codec_type,codec_name,width,height,duration", "-of", "json", str(path),
+        "-show_entries", "stream=codec_type,codec_name,width,height,duration,start_time", "-of", "json", str(path),
     ], "rough_cut_invalid_media")
     try:
         streams = json.loads(raw)["streams"]
         video, audio = [next(s for s in streams if s["codec_type"] == kind) for kind in ("video", "audio")]
         if not (video["width"] > 0 and video["height"] > 0 and float(audio["duration"]) > 0):
+            raise ValueError
+        if not isfinite(float(video["start_time"])) or not float(video["duration"]) > 0:
             raise ValueError
         return video, audio
     except (KeyError, StopIteration, ValueError, TypeError) as exc:
@@ -97,7 +100,8 @@ def _render(execution, timeline, directory):
             raise DeliveryError("rough_cut_invalid_media", retryable=False)
         path = directory / f"{index}.mp4"
         _copy_private(source, path, MAX_VIDEO_BYTES)
-        video, audio = _streams(path)
+        video, _ = _streams(path)
+        origin = float(video["start_time"])
         if abs(float(video.get("duration", 0)) * 1000 - clip["sourceDurationMs"]) > 2:
             raise DeliveryError("rough_cut_duration_mismatch", retryable=False)
         if canvas is None:
@@ -106,12 +110,13 @@ def _render(execution, timeline, directory):
         seconds = f'{clip["sourceOutMs"] / 1000:.3f}'
         segment = directory / f"{index}.mkv"
         # Explicit durations keep non-frame-aligned cuts from accumulating drift.
+        # Anchor both streams to the first picture. first_pts pads late audio and trims early audio.
         # Keep PCM until the final encode so AAC priming happens only once.
         _ffmpeg([
-            *ffmpeg, "-f", "mov", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0",
+            *ffmpeg, "-copyts", "-f", "mov", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0",
             "-vf", f"setpts=PTS-STARTPTS,trim=end={seconds},scale={w}:{h}:force_original_aspect_ratio=decrease,"
                    f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1",
-            "-af", f"asetpts=PTS-STARTPTS,aresample=48000,apad,atrim=end={seconds}",
+            "-af", f"asetpts=PTS-({origin:.6f})/TB,aresample=48000:first_pts=0,apad,atrim=end={seconds}",
             "-vsync", "vfr", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "0", "-threads", "4",
             "-preset", "veryfast", "-crf", "18", "-c:a", "pcm_s16le", "-ac", "2", "-map_metadata", "-1",
             str(segment),

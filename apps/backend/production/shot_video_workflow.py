@@ -220,6 +220,8 @@ def _body(execution, inputs, checkpoint, directory):
         ))
     if plan := checkpoint.get("plan"):
         prompt.append("视频制作执行要求（保留固定分镜、动作与台词）：" + plan["instructions"])
+    if repair := checkpoint.get("repair"):
+        prompt.append("只修正下列生成缺陷，其余执行要求保持不变。冲突处以本次修正为准：" + repair["instructions"])
     if not inputs["dialogue"]:
         prompt.append("本镜没有对白。")
     if handoff:
@@ -433,7 +435,7 @@ def _producer_decision(inputs, checkpoint):
         return {
             **({"handoff": checkpoint["handoff"]} if "handoff" in checkpoint else {}),
             "attempt": 1, "previousCandidate": checkpoint["candidate"], "repair": decision,
-            "plan": {"decision": "produce", "instructions": decision["instructions"]},
+            "plan": checkpoint["plan"],
             "planTurn": checkpoint["checkTurn"],
         }
     return Failed("invalid_video_production_decision")
@@ -443,7 +445,7 @@ def _producer_decision(inputs, checkpoint):
 def _reserve_generation(scheduler, execution, step, body):
     # Agent calls on this execution also reserve provider requests. Fence each paid POST separately.
     if not scheduler.reserve_provider_request(execution.pk):
-        return False
+        raise DeliveryError("native_video_execution_inactive", retryable=False)
     payload = json.loads(body)
     content = payload.pop("content")
     payload["prompt"] = content[0]["text"]
@@ -502,6 +504,12 @@ def advance_native_shot_video(request, inputs, checkpoint, agent_request=None):
                     if (isinstance(cost, dict) and type(cost.get("amountMinor")) is int and cost["amountMinor"] >= 0
                             and isinstance(cost.get("currency"), str) and re.fullmatch("[A-Z]{3}", cost["currency"])):
                         candidate["cost"] = {"amountMinor": cost["amountMinor"], "currency": cost["currency"]}
+                    usage = result.get("usage")
+                    if isinstance(usage, dict):
+                        candidate["usage"] = {
+                            key: usage[key] for key in ("completion_tokens", "total_tokens")
+                            if type(usage.get(key)) is int and usage[key] >= 0
+                        }
                     return {**checkpoint, "candidate": candidate}
                 return _output(inputs, checkpoint, candidate)
             if not professional and execution.provider_requests_reserved:

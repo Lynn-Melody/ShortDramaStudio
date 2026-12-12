@@ -2,6 +2,7 @@ import json
 import shutil
 import subprocess
 import wave
+from array import array
 from base64 import b64decode, b64encode
 from collections import Counter
 from contextlib import nullcontext
@@ -126,6 +127,8 @@ class NativePipeline(Pipeline):
                 return httpx.Response(200, json={"id": job_id, "status": "running"})
         return httpx.Response(200, json={
             "id": job_id, "status": "succeeded", "model": MODEL, "content": {"video_url": RESULT_URL},
+            **({"cost": {"amountMinor": 120, "currency": "CNY"}, "usage": {"total_tokens": 200, "extra": "unused"}}
+               if "Steady camera." in self.posts[int(job_id.split("-")[-1]) - 1]["content"][0]["text"] else {}),
         })
 
     def download(self, method, url, **kwargs):
@@ -527,6 +530,9 @@ def test_professional_storyboard_delivers_two_episodes(
         original, revision = report["candidates"]
         assert [original["selfCheck"]["decision"], revision["selfCheck"]["decision"]] == ["repair", "pass"]
         assert original["cost"] is None and revision["uploadId"] == str(adopted.upload_id)
+        assert revision["cost"] == {"amountMinor": 120, "currency": "CNY"}
+        assert revision["usage"] == {"total_tokens": 200}
+        assert "Natural breathing." in revision["parameters"]["prompt"]
         assert "Steady camera." in revision["parameters"]["prompt"]
         assert report["start"] == shots_in_db[-1].image
         assert not AssetVersion.objects.filter(upload__execution=adopted.upload.execution, upload__slot="main").exists()
@@ -632,6 +638,51 @@ def test_professional_storyboard_delivers_two_episodes(
         assert abs(float(video["duration"]) - 8) < 0.05 and abs(float(audio["duration"]) - 8) < 0.05
     episodes = api.get(f"/api/v1/projects/{project.pk}/episodes").json()["results"]
     assert len(episodes) == 2 and all(episode["state"] == "completed" and episode["delivered"] for episode in episodes)
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("picture_start,sound_start,delay_ms", [(0, 0.5, 0), (0.4, 0, 900)])
+def test_rough_cut_keeps_audio_offset_from_first_picture(
+    picture_start, sound_start, delay_ms, settings, monkeypatch, tmp_path,
+):
+    pipeline = NativePipeline(settings, monkeypatch)
+    source = tmp_path / "offset.mp4"
+    # Both sources have their first tone 500 ms after the first picture.
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-itsoffset", str(picture_start), "-f", "lavfi",
+        "-i", "color=c=red:s=320x320:r=25:d=4",
+        "-f", "lavfi", "-i", "sine=frequency=800:sample_rate=48000:duration=4",
+        "-af", f"adelay={delay_ms},asetpts=PTS+{sound_start}/TB", "-vsync", "vfr", "-c:v", "libx264", "-c:a", "aac", str(source),
+    ], check=True, timeout=15)
+    pipeline.generated = source.read_bytes()
+    project, root = create_project(IDEA)
+    pipeline.scheduler.set_enabled(project.pk, True)
+    pipeline.tick_until(lambda: Task.objects.filter(pk=root.pk, state=TaskState.COMPLETED).exists())
+    ref = project.episodes.get().deliveries["video"]
+    output = tmp_path / "episode.mp4"
+    output.write_bytes(pipeline.storage.objects[AssetVersion.objects.get(pk=ref["versionId"]).upload.object_key][0])
+    pcm = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", str(output), "-map", "0:a:0", "-ac", "1", "-ar", "48000",
+        "-f", "s16le", "pipe:1",
+    ], timeout=15)
+    onset = next(i for i, value in enumerate(array("h", pcm)) if abs(value) > 500)
+    assert onset / 48000 == pytest.approx(0.5, abs=0.03)
+
+
+@requires_ffmpeg
+def test_pre_rough_cut_native_project_replays_with_placeholder(settings, monkeypatch, tmp_path):
+    pipeline = NativePipeline(settings, monkeypatch)
+    pipeline.generated = generated_media(tmp_path)
+    project, root = create_project(IDEA)
+    # Recreate the snapshot of a project created before the rough-cut rollout.
+    del root.input["nativeRoughCut"]
+    root.save(update_fields=["input"])
+    settings.VIDEO_PRODUCTION = {"producer": str(uuid4())}
+    assert create_project(IDEA, project_id=project.pk)[1].input == root.input
+    pipeline.scheduler.set_enabled(project.pk, True)
+    pipeline.tick_until(lambda: Task.objects.filter(pk=root.pk, state=TaskState.COMPLETED).exists())
+    assert Task.objects.get(task_type="episode_edit").definition_version == "2"
+    assert not project.episodes.get().deliveries
 
 
 @requires_ffmpeg
