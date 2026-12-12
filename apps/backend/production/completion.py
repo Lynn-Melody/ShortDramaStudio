@@ -47,7 +47,8 @@ def _apply_v1(execution, data, refs):
     if task_type == "series_plan":
         return publish_series_plan(execution, data)
     if task_type.endswith("_asset"):
-        return {"asset": refs[data["selectedSlot"]]}
+        return {"asset": refs[data["selectedSlot"]],
+                **({"imageProduction": data["imageProduction"]} if "imageProduction" in data else {})}
 
     episodes = Episode.objects.filter(project_id=project_id, number=scope["episodeNumber"])
     if task_type == "episode_script":
@@ -70,8 +71,9 @@ def _apply_v1(execution, data, refs):
         case "shot_image":
             result = {"image": refs[data["selectedSlot"]] if "selectedSlot" in data else None}
             _set_fields(shot, **result)
-            if "design" in data:
-                result["design"] = data["design"]
+            for key in ("design", "imageProduction"):
+                if key in data:
+                    result[key] = data[key]
         case "shot_video":
             result = {"video": refs[data["selectedSlot"]], "durationMs": data["durationMs"]}
             if "handoff" in data:

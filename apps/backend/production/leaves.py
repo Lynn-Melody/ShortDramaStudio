@@ -82,7 +82,7 @@ class VisualAsset(WorkflowLeaf):
             return super().workflow_input()
         inputs = v1.validated(v1.GlobalVisualAssetInput, self.input)
         inputs.pop("imageReviewer")
-        for key in ("assetPromptAgents", "characterDesign", "designReferences"):
+        for key in ("assetPromptAgents", "characterDesign", "designReferences", "imageProduction"):
             inputs.pop(key, None)
         return v1.validate_leaf_input(self.task_type, inputs)
 
@@ -90,6 +90,13 @@ class VisualAsset(WorkflowLeaf):
         if "imageReviewer" in self.input:
             return self.invoke_workflow("global_visual_asset", self.workflow_input(), managed=True)
         return super().on_processing()
+
+    def on_workflow_result(self, result):
+        if "imageProduction" not in self.input or isinstance(result, Failed):
+            return super().on_workflow_result(result)
+        return self.finish(v1.validate_leaf_success(
+            self.task_type, self.workflow_input(), result.output, data_serializer=v1.ImageProductionSelectedSlot,
+        ))
 
 
 class CharacterAsset(VisualAsset):
@@ -122,7 +129,7 @@ class ShotImage(ManagedEpisodeLeaf):
 
     @property
     def workflow_metadata(self):
-        return (*super().workflow_metadata, "shotDesignContext")
+        return (*super().workflow_metadata, "shotDesignContext", "imageProduction")
 
     def on_processing(self):
         if (self.binding_field in self.input and "shotDesignContext" not in self.input
@@ -140,7 +147,8 @@ class ShotImage(ManagedEpisodeLeaf):
                 raise ValidationError("A continuation design does not produce an image.")
             reason = "续拍首帧取自上一镜实际视频"
         else:
-            output = v1.validate_leaf_success(self.task_type, self.workflow_input(), output)
+            serializer = v1.ImageProductionSelectedSlot if "imageProduction" in self.input else None
+            output = v1.validate_leaf_success(self.task_type, self.workflow_input(), output, data_serializer=serializer)
             reason = ""
         return self.finish({**output, "data": {**output["data"], "design": design}}, reason=reason)
 

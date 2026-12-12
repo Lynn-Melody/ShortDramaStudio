@@ -275,6 +275,21 @@ class VisualAssetInput(Object):
     visualGuide = Text()
 
 
+class ImageResolution(Object):
+    width = Integer(min_value=2, max_value=8192)
+    height = Integer(min_value=2, max_value=8192)
+
+    def validate(self, attrs):
+        if attrs["width"] * attrs["height"] > 16_000_000:
+            raise ValidationError("Image resolution exceeds 16000000 pixels.")
+        return attrs
+
+
+class ImageProductionConfig(Object):
+    agent = UUID()
+    frameSize = ImageResolution(required=False)
+
+
 class AssetPromptAgents(Object):
     writer = UUID()
     reviewer = UUID()
@@ -288,6 +303,7 @@ class AssetPromptAgents(Object):
 
 class GlobalVisualAssetInput(VisualAssetInput):
     imageReviewer = UUID()
+    imageProduction = ImageProductionConfig(required=False)
     assetPromptAgents = AssetPromptAgents(required=False)
     characterDesign = CharacterDesign(required=False)
     designReferences = AssetRef(many=True, max_length=1, required=False)
@@ -345,6 +361,15 @@ class AssetPromptReviewV2(AssetPromptReview):
 
 class SelectedSlot(Object):
     selectedSlot = Identifier()
+
+
+class ImageProductionResult(Object):
+    images = s.ListField(child=s.DictField(), min_length=1, max_length=6)
+    candidates = s.ListField(child=s.DictField(), min_length=1, max_length=2)
+
+
+class ImageProductionSelectedSlot(SelectedSlot):
+    imageProduction = ImageProductionResult()
 
 
 class ShotImageInput(ShotInput):

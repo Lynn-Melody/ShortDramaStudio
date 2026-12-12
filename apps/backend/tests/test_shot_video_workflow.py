@@ -309,7 +309,10 @@ def test_fixed_voices_and_continuation_at_project_entry(cut, settings, monkeypat
 
 
 @requires_ffmpeg
-def test_professional_storyboard_delivers_two_episodes(settings, monkeypatch, tmp_path, django_user_model):
+@pytest.mark.parametrize("professional_images", [False, True])
+def test_professional_storyboard_delivers_two_episodes(
+    professional_images, settings, monkeypatch, tmp_path, django_user_model,
+):
     pipeline = NativePipeline(settings, monkeypatch, auditions={"Mei": [audition_clip(200), audition_clip(450)]})
     pipeline.generated = generated_media(tmp_path)
     uniform = {**UNIFORM, "characterId": "mei"}
@@ -325,6 +328,12 @@ def test_professional_storyboard_delivers_two_episodes(settings, monkeypatch, tm
     settings.SHOT_IMAGE_AGENTS = {"director": str(uuid4())}
     settings.SEEDREAM_IMAGES = True
     settings.SEEDREAM_API_KEY = settings.SEEDANCE_API_KEY
+    if professional_images:
+        settings.ASSET_PROMPT_AGENTS = {"reviewer": str(uuid4())}
+        settings.IMAGE_PRODUCTION = json.dumps({
+            "agent": str(uuid4()), "frameSize": {"width": 480, "height": 640},
+        })
+    producer_checks = []
     agent_request = agent_workflows._request
     runs, receipts = {}, {}
     designs, designs_by_shot, sessions = [], {}, {}
@@ -376,6 +385,25 @@ def test_professional_storyboard_delivers_two_episodes(settings, monkeypatch, tm
                 "dialogue": dialogue, "sound": [CUE],
             } for description, asset, transition, sources, dialogue in shots[episode]],
                 "assets": [raincoat] if episode == 2 else []}
+        elif version == "art-asset-prompt-v1":
+            assert professional_images
+            brief = json.loads(data["prompt"].split("\n", 1)[1])
+            output = {"views": [{
+                "view": view, "prompt": f"{fixed['asset']['assetKey']} {view}", "checks": [],
+                "baseView": {"side": "front", "back": "front", "reverse": "overview"}.get(view, "none"),
+            } for view in brief["views"]]}
+        elif version == "asset-prompt-review-v2":
+            output = {"decision": "pass", "issues": []}
+        elif version == "image-production-check-v1":
+            assert professional_images
+            assert fixed["imageProductionAgentId"] == json.loads(settings.IMAGE_PRODUCTION)["agent"] == data["agentId"]
+            candidate = ExecutionUpload.objects.get(pk=fixed["candidateUploadId"], execution_id=request.execution_id)
+            with Image.open(BytesIO(pipeline.storage.objects[candidate.object_key][0])) as pixels:
+                if shot:
+                    assert pixels.size == (480, 640)
+            producer_checks.append((episode, shot, data["sessionName"], str(candidate.pk)))
+            # A self-check flag does not authorize or prevent adoption. Independent review decides.
+            output = {"outcome": "uncertain", "findings": ["Check the actual pixels."]}
         elif version == "shot-design-v1":
             repair = data["stepKey"] == "shot-design.1"
             turn = 2 if repair else 1
@@ -409,7 +437,7 @@ def test_professional_storyboard_delivers_two_episodes(settings, monkeypatch, tm
             designs.append((episode, shot, turn, output))
             designs_by_shot[episode, shot] = output
         else:
-            assert version in ("global-image-review-v1", "shot-image-review-v1")
+            assert version in ("global-image-review-v1", "global-image-review-v2", "shot-image-review-v1")
             output = {"decision": "pass", "issues": []}
             if version == "shot-image-review-v1":
                 assert data["agentId"] == settings.GLOBAL_IMAGE_REVIEWER
@@ -499,6 +527,33 @@ def test_professional_storyboard_delivers_two_episodes(settings, monkeypatch, tm
     assert len(repair["image"]) == 2
     assert sum("Opening pose" in request["prompt"] for request in images) == 4
     assert len([shot for shot in shots_in_db if shot.image]) == 3
+    if professional_images:
+        assert sorted((episode, shot) for episode, shot, _, _ in producer_checks if shot) == sorted(reviews)
+        first, repaired = [call for call in producer_checks if call[:2] == (1, 1)]
+        assert first[2] == repaired[2] and first[3] != repaired[3]
+        image_tasks = list(Task.objects.filter(task_type="shot_image").order_by("input__episodeNumber", "input__shotNumber"))
+        report = image_tasks[0].output["imageProduction"]
+        initial, repaired_image = report["images"]
+        assert initial["operation"] == "generate" and repaired_image["operation"] == "repair"
+        assert repaired_image["references"][-1]["uploadId"] == initial["uploadId"]
+        assert repaired_image["references"][0] == initial["references"][0]
+        assert repaired_image["references"][0]["assetKey"] == uniform["assetKey"]
+        assert repaired_image["shotId"] == image_tasks[0].output["design"]["shotId"]
+        assert (repaired_image["width"], repaired_image["height"]) == (480, 640)
+        assert (repaired_image["source"]["width"], repaired_image["source"]["height"]) == (320, 320)
+        assert repaired_image["formatting"] == "center_crop_resize" and repaired_image["modelVersion"]
+        assert repaired_image["cost"] is None
+        assert [row["review"]["decision"] for row in report["candidates"]] == ["revise", "pass"]
+        assert all(row["consistencyCheck"]["outcome"] == "uncertain" for row in report["candidates"])
+        version = AssetVersion.objects.get(pk=image_tasks[0].output["image"]["versionId"])
+        assert str(version.upload_id) == repaired_image["uploadId"]
+        assert not AssetVersion.objects.filter(upload_id=initial["uploadId"]).exists()
+        assert "imageProduction" not in image_tasks[1].output
+        for task in Task.objects.filter(task_type="character_asset"):
+            views = task.output["imageProduction"]["images"]
+            assert [view["view"] for view in views] == ["front", "side", "back"]
+            assert views[1]["references"][-1]["uploadId"] == views[2]["references"][-1]["uploadId"] == views[0]["uploadId"]
+            assert all(view["assetKey"] == task.input["asset"]["assetKey"] and "shotId" not in view for view in views)
     root.refresh_from_db()
     assert root.output["episodes"] == [{"episodeNumber": 1}, {"episodeNumber": 2}]
     episodes = api.get(f"/api/v1/projects/{project.pk}/episodes").json()["results"]

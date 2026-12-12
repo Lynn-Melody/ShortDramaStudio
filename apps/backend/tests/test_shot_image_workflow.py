@@ -11,10 +11,11 @@ from PIL import Image
 
 from contracts.agent_platform_v1 import MAX_REVIEW_IMAGES_BYTES
 from media.models import AssetVersion, ExecutionUpload
-from production.models import Shot
+from production.models import Project, Shot
 from production.seedream import SEEDREAM_URL
 from production.services import create_project
 from production.shot_image_workflow import _allowed_views, _media_references
+from production.tasks import GlobalAssets
 from scheduler.models import Dispatch, DispatchKind, ExecutionState, Task, TaskState
 from test_episode_visual_workflow import IDEA, RAINCOAT, UNIFORM, configure, drive
 from test_global_visual_workflow import PASS, SIDE_ISSUE, Runtime
@@ -300,6 +301,74 @@ class ArtDirectorRuntime(ShotImageRuntime):
             if repaired:
                 raise httpx.ReadTimeout("The repair was accepted before losing its response")
         return httpx.Response(202, json=run)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("approve", [True, False])
+def test_image_producer_gateway_replays_and_records_reported_cost(approve, settings, monkeypatch, tmp_path):
+    producer = str(uuid4())
+
+    class GatewayRuntime(ArtDirectorRuntime):
+        def media_request(self, url, *, json, headers, **options):
+            response = super().media_request(url, json=json, headers=headers, **options)
+            if not url.endswith("/generate"):
+                return response
+            assert json["plan"]["production"] == {
+                "assetKey": "fixture-prop", "workflowVersion": "image-production-v1", "operation": "generate",
+            }
+            assert json["plan"]["instructions"] == "fixture-prop prop"
+            return httpx.Response(200, json={**response.json(), "production": {
+                "model": "approved-image-model", "modelVersion": "vendor-snapshot",
+                "providerWorkflowVersion": "authorized-workflow-v3", "prompt": "fixture-prop prop",
+                "cost": {"amountMinor": 7, "currency": "CNY"},
+            }})
+
+        def agent_request(self, method, url, *, params, json, headers, **options):
+            if method == "POST" and json["stepVersion"] == "image-production-check-v1":
+                assert json["agentId"] == producer
+                self.programmed_reviews[:] = [{"outcome": "consistent", "findings": []}]
+            if method == "POST" and json["stepVersion"] == "global-image-review-v2" and not approve:
+                self.programmed_reviews[:] = [{"decision": "manual", "issues": [{
+                    "view": "prop", "criterion": "结构崩坏", "location": "Pass",
+                    "evidence": "Unreadable shape", "acceptance": "Recognizable pass",
+                }]}]
+                return Runtime.agent_request(self, method, url, params=params, json=json, headers=headers, **options)
+            return super().agent_request(method, url, params=params, json=json, headers=headers, **options)
+
+    runtime = GatewayRuntime(settings, monkeypatch, tmp_path)
+    runtime.fail_first_generation = True
+    settings.SEEDREAM_IMAGES = False
+    reviewer, art_director, prompt_reviewer = map(str, (uuid4(), uuid4(), uuid4()))
+    schedule, _ = runtime.scheduler.create_schedule(GlobalAssets, {
+        "assets": [{"assetKey": "fixture-prop", "kind": "prop", "title": "Pass", "description": "Paper pass"}],
+        "visualGuide": "warm interiors",
+        "imageReviewer": reviewer, "imageProduction": {"agent": producer},
+        "assetPromptAgents": {"writer": art_director, "reviewer": prompt_reviewer, "writerVersion": "art-asset-prompt-v1"},
+    })
+    Project.objects.create(schedule=schedule, idea=IDEA)
+    runtime.scheduler.set_enabled(schedule.pk, True)
+    asset = runtime.drive(ExecutionState.SUCCEEDED if approve else ExecutionState.FAILED, task_type="prop_asset")
+
+    assert len(runtime.generation_calls) == 2 and runtime.generation_calls[0] == runtime.generation_calls[1]
+    if not approve:
+        assert not AssetVersion.objects.filter(asset__asset_key="fixture-prop").exists()
+        assert asset.current_execution.result["error_code"] == "image_review_needs_confirmation"
+        checkpoint = asset.current_execution.dispatches.get(kind=DispatchKind.MANAGED).payload["checkpoint"]
+        assert checkpoint["productionCheck"]["outcome"] == "consistent"
+        assert checkpoint["review"]["decision"] == "manual"
+        return
+    report = asset.output["imageProduction"]
+    [image] = report["images"]
+    [candidate] = report["candidates"]
+    assert image["prompt"] == "fixture-prop prop" and image["promptSource"] == "provider"
+    assert image["model"] == "approved-image-model" and image["modelVersion"] == "vendor-snapshot"
+    assert image["providerWorkflowVersion"] == "authorized-workflow-v3"
+    assert image["cost"] == {"amountMinor": 7, "currency": "CNY"}
+    assert image["requestId"] == runtime.generation_calls[0][1]
+    assert image["assetKey"] == "fixture-prop" and "shotId" not in image
+    assert candidate["consistencyCheck"]["outcome"] == "consistent" and candidate["review"] == PASS
+    version = AssetVersion.objects.get(pk=asset.output["asset"]["versionId"])
+    assert candidate["uploadId"] == image["uploadId"] == str(version.upload_id)
 
 
 @pytest.mark.django_db(transaction=True)

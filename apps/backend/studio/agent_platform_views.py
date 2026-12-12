@@ -88,6 +88,13 @@ class AgentExecutionView(WorkflowView):
                 else:
                     fixed["idea"] = Project.objects.values_list("idea", flat=True).get(pk=execution.task.schedule_id)
             if candidate := checkpoint.get("candidateUploadId"):
+                if policy := snapshot.get("imageProduction"):
+                    fixed = {**fixed, "imageProductionAgentId": policy["agent"]}
+                    used = {ref["versionId"] for record in checkpoint.get("imageProductionRecords", ())
+                            for ref in record["references"] if "versionId" in ref}
+                    approved_refs = [ref for ref in snapshot.get("designReferences", ()) if ref["versionId"] in used]
+                    if approved_refs:
+                        fixed["designReferences"] = approved_refs
                 views = ["frame"] if dispatch.payload["name"] == "shot_image" else sorted(checkpoint.get("views", {}))
                 fixed = {**fixed, "candidateUploadId": candidate, "imageReviewViews": [*views, "all"]}
                 generated = checkpoint.get("views", {})
