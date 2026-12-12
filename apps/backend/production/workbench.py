@@ -36,10 +36,8 @@ TASK_NAMES = {
     "shot_image": "镜头 {shot} 分镜图",
     "all_shots": "制作所有分镜",
     "make_shot": "制作分镜 {shot}",
-    "shot_dialogue": "镜头 {shot} 对话音频",
     "shot_video": "镜头 {shot} 视频",
-    "shot_sound": "镜头 {shot} 音效",
-    "episode_edit": "剪辑与合成",
+    "episode_edit": "原声粗剪",
 }
 NAME_LENGTH = 200
 
@@ -89,7 +87,7 @@ def projects():
         .exclude(state=TaskState.COMPLETED)
         .annotate(number=_int_input("input__episodeNumber")).order_by("number").values("number")[:1]
     )
-    return Project.objects.select_related("schedule").annotate(
+    return Project.objects.filter(retired_at__isnull=True).select_related("schedule").annotate(
         root_id=Subquery(root.values("pk")[:1]),
         root_state=Subquery(root.values("state")[:1]),
         root_progress=Subquery(root.values("progress")[:1]),
