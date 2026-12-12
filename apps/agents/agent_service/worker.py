@@ -7,7 +7,7 @@ from time import monotonic
 from django.db import transaction
 from django.utils import timezone
 
-from . import context, image_producer, queue
+from . import context, image_producer, queue, video_producer
 from .adapters import AdapterUnavailable, Evidence, adapter_for, validated_result
 from .errors import AgentError
 from .models import Attempt, RequestReceipt, Run, unresolved_attempts
@@ -106,6 +106,8 @@ class Worker:
             role, version = run.snapshot["role"], run.snapshot["stepVersion"]
             if role == "image_reviewer" or (role, version) == ("image_producer", image_producer.CHECK_VERSION):
                 payload = {**payload, "inputImages": self.platform.review_images(run)}
+            elif role == "video_producer" and version in (video_producer.PLAN, video_producer.CHECK):
+                payload = {**payload, **self.platform.production_media(run)}
             elif run.snapshot["inputRefs"] and "image" in run.snapshot["model"]["capabilities"] and (
                 (run.snapshot["role"], run.snapshot["stepVersion"])
                 in (

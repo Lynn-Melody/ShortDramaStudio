@@ -616,6 +616,47 @@ def test_visual_agent_receives_bytes_only_for_fixed_reference_versions(harness, 
     assert saved.status == "succeeded" and "base64" not in str(saved.snapshot)
 
 
+@pytest.mark.parametrize("continuation", [True, False])
+def test_video_producer_reads_bound_frames_and_current_clip(harness, settings, monkeypatch, continuation):
+    platform, manage, runner = harness
+    versions = ("video-production-plan-v1", "video-production-check-v1")
+    settings.AGENT_ROLE_REGISTRY["video_producer"] = dict.fromkeys(versions, SCHEMA)
+    agent = create_agent(manage)
+    frame, clip = str(uuid4()), str(uuid4())
+    ref = {"versionId": frame, "assetKey": "first", "kind": "image"}
+    fixed = {"videoProducer": agent, **({"handoffUploadId": frame} if continuation else {"firstFrame": ref})}
+    refs = [] if continuation else [ref]
+    monkeypatch.setattr(PlatformClient, "context", lambda self, *args, **kwargs: {
+        **platform.context(*args, **kwargs), "inputRefs": refs, "fixedInput": dict(fixed),
+    })
+    body = request(agent, platform, role="video_producer", stepVersion=versions[0], sessionName="shot", inputRefs=refs)
+    assert runner.post(RUNS, body, format="json").status_code == 400
+    settings.AGENT_MODEL_REGISTRY["fixed"]["capabilities"] = ["text", "image", "video"]
+
+    def read(self, execution, read_scope, source, limit, deadline, **kwargs):
+        return {**source, "contentType": "video/mp4" if kwargs.get("video") else "image/png"}, 4
+
+    monkeypatch.setattr(PlatformClient, "_read_image", read)
+    calls = []
+
+    class Inspector(FixedAdapter):
+        def submit(self, key, phase, payload, deadline):
+            calls.append(payload)
+            return super().submit(key, phase, payload, deadline)
+
+    initial = post_run(runner, body)
+    assert Worker(adapters=Inspector).tick()
+    fixed["videoReviewUploadId"] = clip
+    checked = post_run(runner, {**body, "stepKey": "review", "stepVersion": versions[1]})
+    assert Worker(adapters=Inspector).tick()
+    assert initial["sessionId"] == checked["sessionId"]
+    assert "inputVideo" not in calls[0]
+    assert calls[1]["inputVideo"] == {"uploadId": clip, "contentType": "video/mp4"}
+    assert calls[1]["inputImages"][0]["uploadId" if continuation else "versionId"] == frame
+    saved = Run.objects.get(pk=checked["id"])
+    assert saved.snapshot["productionPromptVersion"] == "video-producer-v1" and not saved.snapshot["skills"]
+
+
 def test_director_uses_published_rules_for_current_contracts(harness, settings):
     platform, manage, runner = harness
     versions = ("episode-breakdown-v2", "episode-breakdown-v3", "episode-breakdown-v4")

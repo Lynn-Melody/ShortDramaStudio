@@ -100,6 +100,20 @@ ROLE_VERSIONS["image_producer"].update({
         findings={**items({**TEXT, "maxLength": 400}), "maxItems": 5},
     ),
 })
+VIDEO_NOTE = {**TEXT, "maxLength": 1200}
+VIDEO_BLOCK = record(
+    decision={"const": "block"}, owner={"enum": ["image_producer", "storyboard_director", "director",
+                                                 "sound_director", "manual"]}, evidence=VIDEO_NOTE,
+)
+ROLE_VERSIONS["video_producer"].update({
+    "video-production-plan-v1": {"type": "object", "oneOf": [
+        record(decision={"const": "produce"}, instructions=VIDEO_NOTE), VIDEO_BLOCK,
+    ]},
+    "video-production-check-v1": {"type": "object", "oneOf": [
+        record(decision={"const": "pass"}),
+        record(decision={"const": "repair"}, evidence=VIDEO_NOTE, instructions=VIDEO_NOTE), VIDEO_BLOCK,
+    ]},
+})
 INSTRUCTIONS = {
     "visual_asset": "按固定素材及全剧视觉规范提供一张关键参考图的生图指令。",
     "shot_image": "根据构图与平台固定的参考图版本提供一张分镜首帧的生图指令。",

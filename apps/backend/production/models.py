@@ -43,6 +43,19 @@ class Shot(models.Model):
         ]
 
 
+class VideoSubmission(models.Model):
+    """A durable intent for each non-idempotent video request, independent of Agent calls."""
+
+    execution = models.ForeignKey("scheduler.Execution", on_delete=models.CASCADE)
+    step = models.CharField(max_length=50)
+    parameters = models.JSONField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("execution", "step"), name="production_unique_video_submission"),
+        ]
+
+
 class CharacterVoiceDecision(models.Model):
     execution = models.OneToOneField("scheduler.Execution", on_delete=models.CASCADE, primary_key=True)
     version = models.ForeignKey("media.AssetVersion", on_delete=models.CASCADE, null=True)

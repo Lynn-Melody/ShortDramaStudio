@@ -15,6 +15,7 @@ from production.episode_script_workflow import episode_script_step
 from production.global_visual_workflow import advance_global_visual_asset
 from production.series_plan_workflow import ART_REVIEW_POLICY, AgentStep, story_step, visual_step
 from production.shot_image_workflow import advance_shot_image
+from production.rough_cut import advance_rough_cut
 from production.shot_video_workflow import advance_native_shot_video
 from scheduler.tasks import Failed
 from scheduler.worker import DeliveryError
@@ -59,8 +60,10 @@ def advance_workflow(request, inputs, checkpoint):
         return advance_global_visual_asset(request, inputs, checkpoint, _request)
     if request.name == "shot_image":
         return advance_shot_image(request, inputs, checkpoint, _request)
+    if request.name == "native_rough_cut":
+        return advance_rough_cut(request, inputs)
     if request.name == "native_shot_video":
-        return advance_native_shot_video(request, inputs, checkpoint)
+        return advance_native_shot_video(request, inputs, checkpoint, _request)
     workflow = WORKFLOWS.get(request.name)
     if workflow is None:
         return Failed("agent_workflow_unknown")

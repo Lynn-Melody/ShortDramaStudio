@@ -134,6 +134,7 @@ SCHEDULER_TASK_CLASSES = (
     "production.leaves.ShotSound",
     "production.leaves.EpisodeEdit",
     "production.leaves.EpisodeEditPlaceholder",
+    "production.leaves.NativeRoughCut",
 )
 
 AGENT_SERVICE_URL = os.getenv("STUDIO_AGENT_SERVICE_URL", "")
@@ -173,6 +174,7 @@ try:
     GLOBAL_IMAGE_REVIEWER = str(UUID(reviewer)) if (reviewer := os.getenv("STUDIO_GLOBAL_IMAGE_REVIEWER")) else ""
 except ValueError as exc:
     raise ImproperlyConfigured("STUDIO_GLOBAL_IMAGE_REVIEWER must be an Agent UUID") from exc
+VIDEO_PRODUCTION = _agent_bindings("STUDIO_VIDEO_PRODUCTION", ("producer",))
 IMAGE_PRODUCTION = os.getenv("STUDIO_IMAGE_PRODUCTION", "")
 IMAGE_MEDIA_URL = os.getenv("STUDIO_IMAGE_MEDIA_URL", "")
 IMAGE_MEDIA_TOKEN = os.getenv("STUDIO_IMAGE_MEDIA_TOKEN", "")
