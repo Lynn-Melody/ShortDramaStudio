@@ -20,7 +20,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from django.conf import settings
 from django.utils import timezone
 
-from contracts.production_v1 import production_asset_key
+from contracts.production_v1 import production_asset_key, valid_native_video_frame_size
 from media.models import AssetVersion, ExecutionUpload
 from media.storage import StorageUnavailable, UploadConflict, storage_client
 from media.uploads import authorize_upload
@@ -181,8 +181,7 @@ def _data_url(content_type, data):
 
 def _image_reference(upload, role):
     data, image = read_upload_image(upload)
-    width, height = image.size
-    if not (300 <= min(width, height) and max(width, height) <= 6000 and 0.4 <= width / height <= 2.5):
+    if not valid_native_video_frame_size(*image.size):
         raise DeliveryError("native_video_invalid_image_dimensions", retryable=False)
     return {"type": "image_url", "role": role, "image_url": {"url": _data_url(upload.content_type, data)}}
 

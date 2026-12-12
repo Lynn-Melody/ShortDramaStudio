@@ -19,7 +19,8 @@ from .global_visual_workflow import (
     review_repair_issues,
 )
 from .image_production import (
-    ImageProduction, add_image_record, advance_production_check, production_repair, production_result,
+    ImageProduction, add_image_record, advance_production_check, configured_image_provider, production_repair,
+    production_result,
 )
 from .seedream import SEEDREAM_MAX_REFERENCES
 
@@ -156,7 +157,9 @@ def _generate_frame(request, execution, inputs, checkpoint, direction, selected)
     }
     if policy := inputs.get("imageProduction"):
         identity = {"shotId": inputs["shotDesignContext"]["identity"]["shotId"]}
-        production = ImageProduction(policy, identity, checkpoint.get("round", 0), repair=bool(previous_reference))
+        production = ImageProduction(
+            policy, identity, checkpoint.get("round", 0), checkpoint["imageProvider"], repair=bool(previous_reference),
+        )
         return produce_image(request, execution, fixed, plan, production)
     return generate_image(request, execution, fixed, plan), None
 
@@ -187,6 +190,8 @@ def advance_shot_image(request, inputs, checkpoint, agent_request):
 
     execution = Execution.objects.select_related("task").get(pk=request.execution_id)
     if "candidateUploadId" not in checkpoint:
+        if inputs.get("imageProduction") and "imageProvider" not in checkpoint:
+            return {**checkpoint, "imageProvider": configured_image_provider()}
         upload_id, report = _generate_frame(request, execution, inputs, checkpoint, direction, selected)
         if not upload_id:
             return checkpoint

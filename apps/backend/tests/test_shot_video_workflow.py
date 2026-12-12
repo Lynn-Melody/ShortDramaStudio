@@ -511,6 +511,9 @@ def test_professional_storyboard_delivers_two_episodes(
                 assert pixels.getpixel((10, 10))[0] > 200
             continue
         [request] = [request for request in images if design["prompt"] in request["prompt"]]
+        adopted_frame = AssetVersion.objects.get(pk=shot.image["versionId"])
+        first_bytes = b64decode(post["content"][1]["image_url"]["url"].split(",", 1)[1])
+        assert first_bytes == pipeline.storage.objects[adopted_frame.upload.object_key][0]
         [ref] = design["references"]
         version = AssetVersion.objects.get(pk=ref["versionId"], asset__asset_key=ref["assetKey"])
         assert version.asset.asset_key == ("mei-uniform" if key[0] == 1 else "mei-raincoat")
@@ -542,7 +545,7 @@ def test_professional_storyboard_delivers_two_episodes(
         assert (repaired_image["width"], repaired_image["height"]) == (480, 640)
         assert (repaired_image["source"]["width"], repaired_image["source"]["height"]) == (320, 320)
         assert repaired_image["formatting"] == "center_crop_resize" and repaired_image["modelVersion"]
-        assert repaired_image["cost"] is None
+        assert repaired_image["cost"] is None and repaired_image["modelVersionSource"] == "request"
         assert [row["review"]["decision"] for row in report["candidates"]] == ["revise", "pass"]
         assert all(row["consistencyCheck"]["outcome"] == "uncertain" for row in report["candidates"])
         version = AssetVersion.objects.get(pk=image_tasks[0].output["image"]["versionId"])

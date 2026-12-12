@@ -5,10 +5,11 @@ from dataclasses import dataclass, field
 from io import BytesIO
 from uuid import uuid5
 
+from django.conf import settings
 from PIL import Image, ImageOps
 
+from contracts.production_v1 import MAX_NATIVE_VIDEO_FRAME_EDGE, MIN_NATIVE_VIDEO_FRAME_EDGE
 from scheduler.tasks import Failed
-from scheduler.worker import DeliveryError
 
 
 CHECK_VERSION = "image-production-check-v1"
@@ -21,6 +22,7 @@ class ImageProduction:
     settings: dict
     identity: dict
     attempt: int
+    provider: str
     repair: bool = False
     provider_details: dict = field(default_factory=dict)
 
@@ -49,6 +51,16 @@ class ImageProduction:
                        request.execution_id, plan["viewStep"], error.code)
 
 
+def configured_image_provider():
+    return "seedream" if settings.SEEDREAM_IMAGES else "image-media"
+
+
+def image_provider_ready(provider):
+    if provider == "seedream":
+        return bool(settings.SEEDREAM_API_KEY)
+    return bool(settings.IMAGE_MEDIA_URL and settings.IMAGE_MEDIA_TOKEN)
+
+
 def image_file(upload, pixels):
     return {
         "uploadId": str(upload.pk), "objectKey": upload.object_key, "contentType": upload.content_type,
@@ -56,11 +68,23 @@ def image_file(upload, pixels):
     }
 
 
-def format_frame(pixels, size):
-    target = (size["width"], size["height"])
+def _compatible_frame_size(width, height):
+    short, long = sorted((width, height))
+    long = min(long, short * 5 // 2)
+    if short < MIN_NATIVE_VIDEO_FRAME_EDGE:
+        long = long * MIN_NATIVE_VIDEO_FRAME_EDGE // short
+        short = MIN_NATIVE_VIDEO_FRAME_EDGE
+    elif long > MAX_NATIVE_VIDEO_FRAME_EDGE:
+        short = (short * MAX_NATIVE_VIDEO_FRAME_EDGE + long - 1) // long
+        long = MAX_NATIVE_VIDEO_FRAME_EDGE
+    return (short, long) if width <= height else (long, short)
+
+
+def format_frame(pixels, size=None):
+    target = (size["width"], size["height"]) if size else _compatible_frame_size(*pixels.size)
     if pixels.size == target:
         return None
-    # The project explicitly opts in to a centered crop followed by resampling.
+    # Apply the requested format or the smallest crop and resize required by native video.
     formatted = ImageOps.fit(pixels, target, method=Image.Resampling.LANCZOS)
     output = BytesIO()
     formatted.save(output, format="JPEG", quality=95)
@@ -76,8 +100,9 @@ def add_image_record(checkpoint, report):
 def candidate_record(checkpoint):
     return {
         **checkpoint["productionCandidateFile"], "attempt": checkpoint.get("round", 0),
-        "consistencyCheck": checkpoint.get("productionCheck", {"outcome": "unavailable", "findings": []}),
-        "review": checkpoint.get("review"),
+        "consistencyCheck": checkpoint["productionCheck"],
+        "review": checkpoint.get("rawImageReview", checkpoint["review"]),
+        **({"earlierReview": checkpoint["uncitedImageReview"]} if "uncitedImageReview" in checkpoint else {}),
     }
 
 
@@ -92,23 +117,17 @@ def production_repair(checkpoint):
     if "imageProductionRecords" not in checkpoint:
         return {}
     return {
+        "imageProvider": checkpoint["imageProvider"],
         "imageProductionRecords": checkpoint["imageProductionRecords"],
         "imageProductionCandidates": [*checkpoint.get("imageProductionCandidates", ()), candidate_record(checkpoint)],
     }
 
 
 def advance_production_check(request, inputs, checkpoint, agent_request, advance_agent, *, prompt, refs=()):
-    try:
-        result = advance_agent(
-            request, checkpoint, agent_request, result_key="productionCheck",
-            step_key=f"image-production-check.{checkpoint.get('round', 0)}", version=CHECK_VERSION,
-            role="image_producer", agent_id=inputs["imageProduction"]["agent"],
-            session_name=f"{request.task_id}/image-production", input_refs=refs, prompt=prompt,
-        )
-    except DeliveryError as exc:
-        result = Failed(exc.code)
-    if isinstance(result, Failed):
-        return {**checkpoint, "productionCheck": {
-            "outcome": "unavailable", "findings": [], "errorCode": result.error_code,
-        }}
-    return result
+    return advance_agent(
+        request, checkpoint, agent_request, result_key="productionCheck",
+        step_key=f"image-production-check.{checkpoint.get('round', 0)}", version=CHECK_VERSION,
+        role="image_producer", agent_id=inputs["imageProduction"]["agent"],
+        session_name=f"{request.task_id}/image-production", input_refs=refs, prompt=prompt,
+        failure=Failed("image_production_check_failed", "图片制作未完成实际候选的一致性检查。"),
+    )
