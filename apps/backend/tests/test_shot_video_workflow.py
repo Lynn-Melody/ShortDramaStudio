@@ -108,6 +108,9 @@ class NativePipeline(Pipeline):
         assert not kwargs["trust_env"]
         if method == "POST":
             self.posts.append(json.loads(kwargs["content"]))
+            if submission := VideoSubmission.objects.order_by("-id").first():
+                assert not _reserve_generation(self.scheduler, submission.execution,
+                                               submission.step, kwargs["content"])
             if self.response == "unknown":
                 raise httpx.ReadTimeout("Connection lost after submission")
             return httpx.Response(200, json={"id": f"seedance-{len(self.posts)}"})
@@ -156,7 +159,7 @@ class NativePipeline(Pipeline):
                 "assetKeys": [], "dialogue": list(self.dialogue), "sound": [CUE], "transition": "cut",
             }
             shots = [shot]
-            if self.dialogue:
+            if self.dialogue or self.cut is not None:
                 following = {**shot, "transition": "continue", "description": "The same carriage moves.", "dialogue": []}
                 if self.cut is not None:
                     following["sourceOutMs"] = self.cut
@@ -193,10 +196,10 @@ class NativePipeline(Pipeline):
         ))}")
 
 
-def generated_media(tmp_path, *, with_audio=True):
+def generated_media(tmp_path, *, with_audio=True, color="red", size="320x320", rate=25):
     tmp_path.mkdir(exist_ok=True)
     output = tmp_path / "seedance-result.mp4"
-    sources = ["-f", "lavfi", "-i", "color=c=red:s=320x320:r=25"]
+    sources = ["-f", "lavfi", "-i", f"color=c={color}:s={size}:r={rate}"]
     if with_audio:
         sources += ["-f", "lavfi", "-i", "sine=frequency=800:sample_rate=24000"]
     subprocess.run(["ffmpeg", "-v", "error", *sources, "-t", "4", "-c:v", "libx264",
@@ -526,7 +529,6 @@ def test_professional_storyboard_delivers_two_episodes(
         assert original["cost"] is None and revision["uploadId"] == str(adopted.upload_id)
         assert "Steady camera." in revision["parameters"]["prompt"]
         assert report["start"] == shots_in_db[-1].image
-        assert not _reserve_generation(pipeline.scheduler, adopted.upload.execution, "seedance-video", b"{}")
         assert not AssetVersion.objects.filter(upload__execution=adopted.upload.execution, upload__slot="main").exists()
     [spoken] = [post for post in pipeline.posts if LINE["text"] in post["content"][0]["text"]]
     assert reference_frequency(spoken["content"][2]) == pytest.approx(450, abs=2)
@@ -602,9 +604,84 @@ def test_professional_storyboard_delivers_two_episodes(
             assert views[1]["references"][-1]["uploadId"] == views[2]["references"][-1]["uploadId"] == views[0]["uploadId"]
             assert all(view["assetKey"] == task.input["asset"]["assetKey"] and "shotId" not in view for view in views)
     root.refresh_from_db()
-    assert root.output["episodes"] == [{"episodeNumber": 1}, {"episodeNumber": 2}]
+    assert root.output["episodes"] == [
+        {"episodeNumber": episode.number, "deliveries": episode.deliveries} for episode in project.episodes.all()
+    ]
+    for episode in project.episodes.all():
+        assert set(episode.deliveries) == {"video", "subtitles", "timeline"}
+        files = {}
+        for slot, ref in episode.deliveries.items():
+            version = AssetVersion.objects.get(pk=ref["versionId"])
+            files[slot] = pipeline.storage.objects[version.upload.object_key][0]
+        timeline = json.loads(files["timeline"])
+        assert timeline["durationMs"] == 8000 and timeline["captionTiming"] == "shot"
+        assert [item["source"] for item in timeline["clips"]] == [shot.video["video"] for shot in episode.shots.all()]
+        assert [item["startMs"] for item in timeline["clips"]] == [0, 4000]
+        captions = files["subtitles"].decode()
+        if episode.number == 1:
+            assert "00:00:00.000 --> 00:00:04.000" in captions and LINE["text"] in captions
+        else:
+            assert captions == "WEBVTT\n\n"
+        output = tmp_path / f"episode-{episode.number}.mp4"
+        output.write_bytes(files["video"])
+        subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(output), "-map", "0:v:0", "-map", "0:a:0",
+                        "-f", "null", "-"], check=True, timeout=15)
+        probe = subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(output)])
+        video, audio = json.loads(probe)["streams"]
+        assert video["codec_name"] == "h264" and audio["codec_name"] == "aac"
+        assert abs(float(video["duration"]) - 8) < 0.05 and abs(float(audio["duration"]) - 8) < 0.05
     episodes = api.get(f"/api/v1/projects/{project.pk}/episodes").json()["results"]
-    assert len(episodes) == 2 and all(episode["state"] == "completed" and not episode["delivered"] for episode in episodes)
+    assert len(episodes) == 2 and all(episode["state"] == "completed" and episode["delivered"] for episode in episodes)
+
+
+@requires_ffmpeg
+def test_rough_cut_resumes_partial_delivery_with_mixed_sources(settings, monkeypatch, tmp_path):
+    from production import rough_cut
+
+    pipeline = NativePipeline(settings, monkeypatch, cut=3155)
+    pipeline.generated = generated_media(tmp_path)
+    project, root = create_project(IDEA)
+    pipeline.scheduler.set_enabled(project.pk, True)
+    pipeline.tick_until(lambda: bool(pipeline.downloads))
+    pipeline.scheduler.set_enabled(project.pk, False)
+    assert not project.episodes.get().deliveries
+    pipeline.generated = generated_media(tmp_path / "second", color="blue", size="320x480", rate=30)
+    pipeline.scheduler.set_enabled(project.pk, True)
+
+    upload = rough_cut._upload
+    interrupted = False
+
+    def drop_response(*args, **kwargs):
+        nonlocal interrupted
+        result = upload(*args, **kwargs)
+        if not interrupted:
+            interrupted = True
+            raise DeliveryError("lost_after_first_upload")
+        return result
+
+    monkeypatch.setattr(rough_cut, "_upload", drop_response)
+    pipeline.tick_until(lambda: interrupted)
+    assert not project.episodes.get().deliveries
+    monkeypatch.setattr(rough_cut, "_render", lambda *_: pytest.fail("Already rendered"))
+    pipeline.tick_until(lambda: Task.objects.filter(pk=root.pk, state=TaskState.COMPLETED).exists())
+    episode = project.episodes.get()
+    assert len(pipeline.posts) == 2
+    files = {slot: pipeline.storage.objects[AssetVersion.objects.get(pk=ref["versionId"]).upload.object_key][0]
+             for slot, ref in episode.deliveries.items()}
+    timeline = json.loads(files["timeline"])
+    assert timeline["durationMs"] == 7155 and timeline["clips"][1]["startMs"] == 3155
+    assert timeline["clips"][0]["sourceOutMs"] == 3155
+    output = tmp_path / "cut.mp4"
+    output.write_bytes(files["video"])
+    video, audio = rough_cut._streams(output)
+    assert (video["width"], video["height"]) == (320, 320)
+    assert all(abs(float(stream["duration"]) - 7.155) < 0.05 for stream in (video, audio))
+    for when, channel in (("3.0", 0), ("3.3", 2)):
+        frame = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-ss", when, "-i", str(output), "-frames:v", "1",
+            "-vf", "crop=2:2:160:160", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
+        ], timeout=15)
+        assert frame[channel] > 200
 
 
 def test_video_producer_routes_defects_and_limits_repair():

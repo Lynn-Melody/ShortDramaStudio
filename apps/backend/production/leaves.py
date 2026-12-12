@@ -187,6 +187,13 @@ class EpisodeEdit(WorkflowLeaf):
     task_type = "episode_edit"
 
 
+class NativeRoughCut(EpisodeEdit):
+    definition_version = "3"
+
+    def on_processing(self):
+        return self.invoke_workflow("native_rough_cut", self.workflow_input(), managed=True)
+
+
 class EpisodeEditPlaceholder(BaseTask):
     task_type = "episode_edit"
     definition_version = "2"

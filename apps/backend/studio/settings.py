@@ -134,6 +134,7 @@ SCHEDULER_TASK_CLASSES = (
     "production.leaves.ShotSound",
     "production.leaves.EpisodeEdit",
     "production.leaves.EpisodeEditPlaceholder",
+    "production.leaves.NativeRoughCut",
 )
 
 AGENT_SERVICE_URL = os.getenv("STUDIO_AGENT_SERVICE_URL", "")

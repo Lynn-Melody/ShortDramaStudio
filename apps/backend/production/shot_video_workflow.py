@@ -77,9 +77,9 @@ def _copy_private(upload, destination, limit):
         raise DeliveryError("native_video_storage_unavailable") from exc
 
 
-def _ffmpeg(argv, error):
+def _ffmpeg(argv, error, *, timeout=15):
     try:
-        result = subprocess.run(argv, check=True, capture_output=True, timeout=15)
+        result = subprocess.run(argv, check=True, capture_output=True, timeout=timeout)
     except FileNotFoundError as exc:
         raise DeliveryError("native_video_ffmpeg_unavailable", retryable=False) from exc
     except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:

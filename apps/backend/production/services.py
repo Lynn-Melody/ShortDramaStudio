@@ -75,6 +75,8 @@ def create_project(idea, *, project_id=None, definition_version=None, scheduler=
             if not inputs.get("characterVoices"):
                 raise ImproperlyConfigured("Native shot video requires native series planning and STUDIO_CHARACTER_VOICES=1")
         inputs["nativeVideoModel"] = model
+        if existing is None or existing.input.get("nativeRoughCut"):
+            inputs["nativeRoughCut"] = True
     script_agents = existing.input.get("episodeScriptAgents") if existing is not None else settings.EPISODE_SCRIPT_AGENTS
     if script_agents:
         inputs["episodeScriptAgents"] = script_agents

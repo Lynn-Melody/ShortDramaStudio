@@ -10,7 +10,7 @@ from . import leaves
 DIALOGUE_TAIL_MS = 250
 EPISODE_CONFIGURATION = (
     "episodeScriptAgents", "episodeBreakdown", "episodeAssetReviewer", "shotImageAgents", "nativeVideoModel",
-    "assetPromptAgents", "imageProduction", "videoProducer",
+    "assetPromptAgents", "imageProduction", "videoProducer", "nativeRoughCut",
 )
 
 
@@ -240,7 +240,9 @@ class MakeEpisode(ProductionTask):
                     shot_input["videoProducer"] = producer
             return self.wait_for_stage("shots", AllShots, shot_input)
         if self.cur_step == 5:
-            edit_task = leaves.EpisodeEditPlaceholder if self.input.get("nativeVideoModel") else leaves.EpisodeEdit
+            edit_task = leaves.EpisodeEdit
+            if self.input.get("nativeVideoModel"):
+                edit_task = leaves.NativeRoughCut if self.input.get("nativeRoughCut") else leaves.EpisodeEditPlaceholder
             return self.wait_for_stage("edit", edit_task, {
                 **scope, "title": self.input["episode"]["title"], "shots": self.child_output("shots")["shots"],
             })

@@ -48,6 +48,8 @@
 
 新版分镜导演以 `storyboard_director/shot-design-v1` 交付构图、表演、`prompt`、`references`、`videoPrompt` 和 `continuityIn/Out`。平台通过 `fixedInput.shotDesignContext` 提供镜头身份、采用的段落、可用素材规格以及相邻镜头。同一项目的同集同镜使用稳定会话名。初稿步骤 `shot-design.0`，首帧定向返工使用 `shot-design.1`，通过 `preserveTurns` 保留被审核稿。新版岗位使用代码发布的公共规则和提示词，接单时固定 `productionPromptVersion`，超预算时压缩可摘要的历史并保留指定原文。旧版 `shot-composition-v2` 仍可接单。
 
+专业视频制作使用 `video_producer/video-production-plan-v1` 与 `video_producer/video-production-check-v1`。在模型注册中声明 `capabilities=["text","image","video"]`，网关须能理解视频的画面和音轨。每次提供实际首帧或交接帧和可选尾帧，依次放入 `input.inputImages`。自检另附 `input.inputVideo`，其结构为 `{uploadId, contentType: "video/mp4", base64}`，仅授权读取当前候选的带声预览。系统提示词由代码发布。制作阶段交付 `produce` 与执行指令，自检交付 `pass` 或带证据和修正指令的 `repair`，两阶段均可交付带责任岗位和证据的 `block`。
+
 视觉模型注册的 `capabilities` 为 `["text", "image"]`。支持视觉的 HTTP 网关接收 `input.inputImages`，数组按候选图、已有参考图的顺序传递 `{uploadId 或 versionId, contentType, base64}`。数据仅用于模型请求，签名 URL 和图像字节不进入会话快照。
 
 部署注册 `STUDIO_AGENT_MODELS` 和 `STUDIO_AGENT_ROLES` 两个 JSON 对象。默认两者均为空。无默认 Agent。模型按 ID 配置 `name`、`adapter`、`provider` 和 `pool`，可设 `model`、`parallelism`（默认 1）、`contextLimit`、`outputLimit`、`timeoutSeconds`。同供应商账号和模型池的模型须使用同一 `provider/pool` 和并发数。Agent Worker 按数据库中的池和项目轮转，未知调用保留并发名额，待查清后释放。
