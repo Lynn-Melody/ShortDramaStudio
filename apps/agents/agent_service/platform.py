@@ -102,7 +102,24 @@ class PlatformClient:
                 images.append(image)
         return images
 
-    def _read_image(self, execution, scope, source, limit, deadline, *, optional=False):
+    def production_media(self, run):
+        fixed = run.snapshot["fixedInput"]
+        sources = [{"versionId": ref["versionId"]} for ref in run.snapshot["inputRefs"]]
+        if handoff := fixed.get("handoffUploadId"):
+            sources.insert(0, {"uploadId": handoff})
+        execution, scope = run.receipt.execution_id, run.snapshot["scope"]
+        images = [
+            self._read_image(execution, scope, source, MAX_REVIEW_IMAGE_BYTES, run.deadline)[0]
+            for source in sources
+        ]
+        media = {"inputImages": images}
+        if candidate := fixed.get("videoReviewUploadId"):
+            media["inputVideo"], _ = self._read_image(
+                execution, scope, {"uploadId": candidate}, MAX_REVIEW_IMAGE_BYTES, run.deadline, video=True,
+            )
+        return media
+
+    def _read_image(self, execution, scope, source, limit, deadline, *, optional=False, video=False):
         def remaining():
             return min(4, (deadline - timezone.now()).total_seconds())
 
@@ -126,7 +143,7 @@ class PlatformClient:
                     or endpoint.scheme not in ("https", "http") or not endpoint.hostname
                     or endpoint.username or endpoint.password or endpoint.fragment
                     or expiry is None or expiry.utcoffset() is None or not timezone.now() < expiry <= deadline
-                    or mime not in ("image/png", "image/jpeg", "image/webp")
+                    or mime not in (("video/mp4",) if video else ("image/png", "image/jpeg", "image/webp"))
                     or type(size) is not int or not 0 < size <= limit):
                 raise ValueError
             result = exchange("GET", grant["url"], deadline=monotonic() + remaining(), max_bytes=size)

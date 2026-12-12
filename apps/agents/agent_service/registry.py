@@ -55,7 +55,7 @@ def models():
                 or not _integer(model["contextLimit"], 128, 2_000_000)
                 or not _integer(model["outputLimit"], 1, model["contextLimit"] - 1)
                 or not _integer(model["timeoutSeconds"], 1, 300)
-                or model["capabilities"] not in (["text"], ["text", "image"])):
+                or model["capabilities"] not in (["text"], ["text", "image"], ["text", "image", "video"])):
             raise ImproperlyConfigured(f"Invalid parameters for Agent model {key}.")
         if model["adapter"] == "fixed":
             response = value.get("response")

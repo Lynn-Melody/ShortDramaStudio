@@ -9,7 +9,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from . import art_director, director, image_producer, registry, screenwriter, script_reviewer, storyboard_director
+from . import art_director, director, image_producer, registry, screenwriter, script_reviewer, storyboard_director, video_producer
 from .errors import AgentError, conflict
 from .configuration import current_config, current_skills
 from .models import Agent, ExecutionFence, Pool, RequestReceipt, Run, Session
@@ -20,7 +20,7 @@ from .redact import redact
 REPLAY_RETENTION = timedelta(days=7)
 PRODUCTION_PROMPTS = {
     "art_director": art_director, "director": director, "screenwriter": screenwriter, "script_reviewer": script_reviewer,
-    "storyboard_director": storyboard_director, "image_producer": image_producer,
+    "storyboard_director": storyboard_director, "image_producer": image_producer, "video_producer": video_producer,
 }
 
 
@@ -114,6 +114,13 @@ def accept(data, caller, platform=None):
         if role_schema is None:
             raise ValidationError({"role": ["No output contract is registered for this role and step version."]})
         fixed_input = permitted["fixedInput"]
+        if data["role"] == "video_producer" and data["stepVersion"] in (video_producer.PLAN, video_producer.CHECK):
+            checking = data["stepVersion"] == video_producer.CHECK
+            frames = [fixed_input[key] for key in ("firstFrame", "lastFrame") if fixed_input.get(key)]
+            if (fixed_input.get("videoProducer") != str(agent.pk) or "video" not in model["capabilities"]
+                    or data["inputRefs"] != frames or not (fixed_input.get("firstFrame") or fixed_input.get("handoffUploadId"))
+                    or checking != bool(fixed_input.get("videoReviewUploadId"))):
+                raise ValidationError({"role": ["Video production requires the bound audiovisual model and fixed media."]})
         production_check = data["role"] == "image_producer" and data["stepVersion"] == image_producer.CHECK_VERSION
         if production_check and fixed_input.get("imageProductionAgentId") != str(agent.pk):
             raise ValidationError({"agentId": ["This Agent is not bound to the current image production task."]})
