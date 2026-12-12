@@ -17,13 +17,19 @@ from rest_framework.exceptions import ValidationError
 
 from contracts.agent_platform_v1 import MAX_REVIEW_IMAGE_BYTES as MAX_IMAGE_BYTES
 from contracts.production_v1 import (
-    ART_ASSET_PROMPT_V1, ASSET_PROMPT_REVIEW_V1, ASSET_PROMPT_REVIEW_V2, ArtAssetPromptDraft, AssetPromptDraft,
+    ART_ASSET_PROMPT_V1, ASSET_PROMPT_REVIEW_V1, ASSET_PROMPT_REVIEW_V2, MAX_IMAGE_PIXELS, ArtAssetPromptDraft, AssetPromptDraft,
     AssetPromptReview, AssetPromptReviewV2, validated,
 )
 from media.models import AssetVersion, ExecutionUpload
 from media.storage import StorageUnavailable, UploadConflict, storage_client
 from media.uploads import authorize_upload
-from production.seedream import SEEDREAM_CONTENT_TYPE, SEEDREAM_MAX_REFERENCES, seedream_image
+from production.image_production import (
+    ImageProduction, add_image_record, advance_production_check, configured_image_provider, format_frame, image_file,
+    image_provider_ready, production_repair, production_result,
+)
+from production.seedream import (
+    SEEDREAM_CONTENT_TYPE, SEEDREAM_MAX_REFERENCES, SEEDREAM_MODEL, seedream_image, seedream_prompt,
+)
 from scheduler.locks import decision_lock
 from scheduler.models import Execution
 from scheduler.service import StateConflict
@@ -31,7 +37,6 @@ from scheduler.tasks import Completed, Failed, PlanError
 from scheduler.worker import DeliveryError, configured_scheduler
 
 
-MAX_IMAGE_PIXELS = 16_000_000
 FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
 BASE_VIEWS = {"side": "front", "back": "front", "reverse": "overview"}
 VIEWS = {
@@ -157,9 +162,19 @@ def _upload_grant(execution, slot, size, mime):
         raise DeliveryError("image_upload_conflict", retryable=False) from exc
 
 
+def _repair_reference(checkpoint, view, policy):
+    prior = checkpoint.get("repairViews", {}).get(view)
+    if policy and prior:
+        # Dependent views regenerated from a changed base should follow that new base only.
+        if not any(issue["view"] in (view, "all") for issue in checkpoint["repairIssues"]):
+            return None
+    return prior
+
+
 def _generate(request, execution, inputs, checkpoint, view, instruction):
     attempt = checkpoint.get("round", 0)
     step = f"r{attempt}-{view}"
+    policy = inputs.get("imageProduction")
     refs = []
     approved = checkpoint.get("approvedPrompts", {}).get(view)
     base_view = BASE_VIEWS.get(view)
@@ -169,11 +184,15 @@ def _generate(request, execution, inputs, checkpoint, view, instruction):
         raise DeliveryError("art_asset_missing_base_view", retryable=False)
     if reference_id:
         source, raw, _ = read_execution_image(execution, reference_id)
-        refs.append({"view": reference_view, "contentType": source.content_type,
+        refs.append({"view": reference_view, **({"uploadId": str(source.pk)} if policy else {}),
+                     "contentType": source.content_type,
                      "base64": b64encode(raw).decode()})
-    if not reference_id and (prior := checkpoint.get("repairViews", {}).get(view)):
+    prior = _repair_reference(checkpoint, view, policy)
+    # On repair, keep the canonical design reference and attach the rejected view last.
+    if prior and (policy or not reference_id):
         source, raw, _ = read_execution_image(execution, prior)
-        refs.append({"view": view, "contentType": source.content_type, "base64": b64encode(raw).decode()})
+        refs.append({"view": view, **({"uploadId": str(source.pk)} if policy else {}),
+                     "contentType": source.content_type, "base64": b64encode(raw).decode()})
     if approved:
         if version_id := approved.get("referenceVersionId"):
             fixed = next(ref for ref in inputs["designReferences"] if ref["versionId"] == version_id)
@@ -188,17 +207,75 @@ def _generate(request, execution, inputs, checkpoint, view, instruction):
             refs.insert(0, {**fixed, "view": "whole", "contentType": version.upload.content_type,
                             "base64": b64encode(raw).decode()})
         plan = {"viewStep": step, "view": view, "instructions": approved["prompt"], "references": refs}
-        return _generate_seedream(request, execution, {}, plan)
+        if policy:
+            return produce_image(request, execution, {}, plan, ImageProduction(
+                policy, {"assetKey": inputs["asset"]["assetKey"]}, attempt, checkpoint["imageProvider"],
+                repair=bool(prior),
+            ))
+        return _generate_seedream(request, execution, {}, plan), None
     if issues := [issue for issue in checkpoint.get("repairIssues", []) if issue["view"] in (view, "all")]:
         instruction += "\n仅修正本轮审核指出的问题。\n" + json.dumps(issues, ensure_ascii=False)
     fixed = {key: inputs[key] for key in ("episodeNumber", "asset", "visualGuide") if key in inputs}
     plan = {"viewStep": step, "view": view, "instructions": instruction, "references": refs}
-    return generate_image(request, execution, fixed, plan)
+    return generate_image(request, execution, fixed, plan), None
 
 
-def generate_image(request, execution, fixed, plan):
-    providers = {job["provider"] for job in execution.provider_jobs.values()}
-    if "seedream" in providers or (settings.SEEDREAM_IMAGES and not providers):
+def produce_image(request, execution, fixed, plan, production):
+    try:
+        upload_id = generate_image(request, execution, fixed, plan, production=production)
+        if upload_id is None:
+            return None, None
+        upload, _, pixels = read_execution_image(execution, upload_id)
+        record = production.record(upload, pixels, plan)
+        if "shotId" in production.identity:
+            formatted = format_frame(pixels, production.settings.get("frameSize"))
+            if formatted is not None:
+                if len(formatted) > MAX_IMAGE_BYTES:
+                    raise DeliveryError("formatted_image_too_large", retryable=False)
+                source = image_file(upload, pixels)
+                upload_id = _store_image(execution, plan["viewStep"] + "-formatted", formatted, "image/jpeg")
+                upload, _, pixels = read_execution_image(execution, upload_id)
+                record.update({**image_file(upload, pixels), "source": source, "formatting": "center_crop_resize"})
+        return upload_id, record
+    except DeliveryError as exc:
+        production.report_failure(request, plan, exc)
+        raise
+
+
+def _reported_image_details(result, prompt):
+    details = result.get("production")
+    details = details if isinstance(details, dict) else {}
+    cost = details.get("cost")
+    if not (isinstance(cost, dict) and type(cost.get("amountMinor")) is int
+            and 0 <= cost["amountMinor"] <= 10**12 and isinstance(cost.get("currency"), str)
+            and re.fullmatch(r"[A-Z]{3}", cost["currency"])):
+        cost = None
+    fields = (
+        ("model", 200, None), ("modelVersion", 200, None), ("providerWorkflowVersion", 200, None),
+        ("prompt", 30_000, prompt),
+    )
+    return {
+        **{key: value if isinstance(value := details.get(key), str) and 0 < len(value.strip()) <= limit
+           else default for key, limit, default in fields},
+        "cost": {"amountMinor": cost["amountMinor"], "currency": cost["currency"]} if cost else None,
+        "promptSource": "provider" if isinstance(details.get("prompt"), str)
+                        and 0 < len(details["prompt"].strip()) <= 30_000 else "request",
+    }
+
+
+def generate_image(request, execution, fixed, plan, *, production=None):
+    if production:
+        seedream = production.provider == "seedream"
+    else:
+        providers = {job["provider"] for job in execution.provider_jobs.values()}
+        seedream = "seedream" in providers or (settings.SEEDREAM_IMAGES and not providers)
+    if seedream:
+        if production:
+            production.provider_details = {
+                "provider": "seedream", "model": "doubao-seedream-5-5", "modelVersion": SEEDREAM_MODEL,
+                "prompt": seedream_prompt(fixed, plan), "promptSource": "request",
+                "modelVersionSource": "request", "providerWorkflowVersion": None, "cost": None,
+            }
         return _generate_seedream(request, execution, fixed, plan)
 
     step = plan["viewStep"]
@@ -208,7 +285,8 @@ def generate_image(request, execution, fixed, plan):
     result = _media_request(request, "generate", {
         "projectId": str(request.schedule_id), "taskId": str(request.task_id),
         "executionId": str(request.execution_id), "deadlineAt": request.deadline_at.isoformat(),
-        "taskType": request.task_type, "schemaVersion": request.definition_version, "input": fixed, "plan": plan,
+        "taskType": request.task_type, "schemaVersion": request.definition_version, "input": fixed,
+        "plan": production.media_plan(plan) if production else plan,
     }, key=str(uuid5(request.execution_id, step)))
     files = result.get("files")
     job_id = result.get("jobId")
@@ -234,6 +312,11 @@ def generate_image(request, execution, fixed, plan):
     if response.get("uploaded") is not True:
         raise DeliveryError("image_media_invalid_response")
     read_execution_image(execution, grant["uploadId"])
+    if production:
+        details = _reported_image_details(result, plan["instructions"])
+        production.provider_details = {
+            "provider": "image-media", **details, "modelVersionSource": "provider" if details["modelVersion"] else None,
+        }
     return grant["uploadId"]
 
 
@@ -364,10 +447,17 @@ def advance_image_agent(request, checkpoint, agent_request, *, result_key, step_
 
 
 def review_image(request, checkpoint, agent_request, *, reviewer, version, prompt, input_refs=()):
+    step = f"image-review.{checkpoint.get('round', 0)}"
+    if "uncitedImageReview" in checkpoint:
+        step += ".recheck"
+        prompt += (
+            "\n上一轮退回意见没有引用已批准的验收项或列出的明显缺陷。复核同一候选图。"
+            "如果存在可用依据，给出对应的可见证据；未发现符合要求的返工项时明确返回 pass。"
+        )
     return advance_image_agent(
         request, checkpoint, agent_request, result_key="review",
-        step_key=f"image-review.{checkpoint.get('round', 0)}", version=version, role="image_reviewer",
-        agent_id=reviewer, prompt=prompt, input_refs=input_refs,
+        step_key=step, version=version, role="image_reviewer", agent_id=reviewer, prompt=prompt, input_refs=input_refs,
+        session_name=f"{request.task_id}/image-review" if "imageProductionRecords" in checkpoint else None,
     )
 
 
@@ -532,7 +622,11 @@ def _art_prompt_step(inputs, checkpoint, views, work):
         brief["approvedDraftTurn"] = approved_turn
     if work.get("conflict"):
         brief["upstreamConflict"] = IDEA_PRECEDENCE_REVISION
-    prompt = "按固定素材简报与本轮指定视图交付可审查的出图提示词。" + "\n" + json.dumps(brief, ensure_ascii=False)
+    instructions = "按固定素材简报与本轮指定视图交付可审查的出图提示词。"
+    if inputs.get("imageProduction") and checkpoint.get("repairViews"):
+        brief["repairCandidateViews"] = [view for view in views if _repair_reference(checkpoint, view, True)]
+        instructions += "repairCandidateViews 对应的最后一张参考图是被退回的该视图，提示词仅修正具体缺陷并保留符合要求的部分。"
+    prompt = instructions + "\n" + json.dumps(brief, ensure_ascii=False)
     return prompt, preserve, inputs.get("designReferences", [])
 
 
@@ -727,10 +821,19 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
     asset = inputs["asset"]
     views = _views(asset)
     if "assetPromptAgents" in inputs and "approvedPrompts" not in checkpoint:
-        if not settings.SEEDREAM_IMAGES or not settings.SEEDREAM_API_KEY:
+        production = inputs.get("imageProduction")
+        if production:
+            provider = checkpoint.get("imageProvider", configured_image_provider())
+            provider_ready = image_provider_ready(provider)
+        else:
+            provider_ready = bool(settings.SEEDREAM_IMAGES and settings.SEEDREAM_API_KEY)
+        if not provider_ready:
+            if inputs.get("imageProduction"):
+                return Failed("image_media_unconfigured", "图片制作需要已授权的图片提供方。")
             return Failed("asset_prompt_seedream_unavailable", "关键素材提示词审核需要配置 Seedream。")
         if not checkpoint:
             return {
+                **({"imageProvider": provider} if production else {}),
                 "promptReviewVersion": ASSET_PROMPT_REVIEW_V2,
                 "promptReviewPolicy": ASSET_PROMPT_SCOPED_RECHECK,
                 "imageReviewVersion": GLOBAL_IMAGE_REVIEW_V2,
@@ -742,11 +845,22 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
         generated = checkpoint.get("views", {})
         for view, instruction in views.items():
             if view not in generated:
-                upload = _generate(request, execution, inputs, checkpoint, view, instruction)
+                upload, report = _generate(request, execution, inputs, checkpoint, view, instruction)
                 if upload is None:
                     return checkpoint
-                return {**checkpoint, "views": {**generated, view: upload}}
-        return {**checkpoint, "candidateUploadId": _candidate(execution, checkpoint, views)}
+                return {**add_image_record(checkpoint, report), "views": {**generated, view: upload}}
+        candidate = _candidate(execution, checkpoint, views)
+        if "imageProductionRecords" in checkpoint:
+            upload, _, pixels = read_execution_image(execution, candidate)
+            checkpoint = {**checkpoint, "productionCandidateFile": image_file(upload, pixels)}
+        return {**checkpoint, "candidateUploadId": candidate}
+    if "imageProductionRecords" in checkpoint and "productionCheck" not in checkpoint:
+        used = {entry.get("referenceVersionId") for entry in checkpoint["approvedPrompts"].values()}
+        return advance_production_check(
+            request, inputs, checkpoint, agent_request, advance_image_agent,
+            prompt="检查实际素材的各视图。以已经批准的提示词和验收项为准；说明影响复用的一致性问题。",
+            refs=[ref for ref in inputs.get("designReferences", ()) if ref["versionId"] in used],
+        )
     image_review_version = checkpoint.get("imageReviewVersion", GLOBAL_IMAGE_REVIEW_V1)
     cited_review = image_review_version == GLOBAL_IMAGE_REVIEW_V2 and "approvedPrompts" in checkpoint
     art_checks = (asset["kind"] == "character"
@@ -775,13 +889,27 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
                    + "允许返工的视图：" + ", ".join(views) + "，全部返工用 all。",
         )
     if cited_review and checkpoint["review"].get("decision") == "revise":
-        checkpoint = {**checkpoint, "review": cited_image_review(checkpoint["review"], checkpoint["approvedPrompts"], defects)}
+        raw = checkpoint["review"]
+        scoped = cited_image_review(raw, checkpoint["approvedPrompts"], defects)
+        if "imageProductionRecords" in checkpoint:
+            if scoped["decision"] == "pass":
+                if "uncitedImageReview" in checkpoint:
+                    return Failed("image_review_unverified", "成图复核未提供可核对的退回依据。")
+                return {
+                    **{key: value for key, value in checkpoint.items() if key not in ("review", "reviewRunId")},
+                    "uncitedImageReview": raw,
+                }
+            checkpoint = {**checkpoint, "rawImageReview": raw}
+        checkpoint = {**checkpoint, "review": scoped}
     issues = review_repair_issues(checkpoint, views.keys())
     if isinstance(issues, Failed):
         return issues
     if not issues:
-        return adopt_image(execution, checkpoint["candidateUploadId"], asset_key=asset["assetKey"],
-                           kind=asset["kind"], title=asset["title"])
+        adopted = adopt_image(execution, checkpoint["candidateUploadId"], asset_key=asset["assetKey"],
+                              kind=asset["kind"], title=asset["title"])
+        if "imageProductionRecords" in checkpoint:
+            adopted.output["data"]["imageProduction"] = production_result(checkpoint)
+        return adopted
     replacements = {issue["view"] for issue in issues}
     if "all" in replacements:
         replacements = set(views)
@@ -794,6 +922,7 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
             "promptReviewVersion", "promptReviewSession", "promptReviewPolicy", "imageReviewVersion", "approvedDraftTurn",
         ) if key in checkpoint},
         **({"previousPrompts": checkpoint["approvedPrompts"]} if "approvedPrompts" in checkpoint else {}),
+        **production_repair(checkpoint),
         "round": 1, "repairIssues": issues,
         "repairViews": {view: upload for view, upload in checkpoint["views"].items() if view in replacements},
         "views": {view: upload for view, upload in checkpoint["views"].items() if view not in replacements},

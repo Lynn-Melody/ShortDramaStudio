@@ -1,8 +1,10 @@
+import json
 from uuid import UUID, uuid4
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
+from rest_framework.exceptions import ValidationError
 
 from contracts import production_v1 as v1
 from scheduler.models import Task
@@ -92,8 +94,27 @@ def create_project(idea, *, project_id=None, definition_version=None, scheduler=
         if shot_agents["director"] == shot_agents["reviewer"]:
             raise ImproperlyConfigured("The storyboard director must be distinct from the image reviewer")
         inputs["shotImageAgents"] = {**shot_agents, "designVersion": v1.SHOT_DESIGN}
+    if existing is not None:
+        if "imageProduction" in existing.input:
+            inputs["imageProduction"] = existing.input["imageProduction"]
+    elif settings.IMAGE_PRODUCTION:
+        inputs["imageProduction"] = _image_production_config(inputs)
     scheduler = scheduler if scheduler is not None else configured_scheduler()
     root_class = scheduler.registry.resolve(ShortDrama.task_type, definition_version)
     schedule, root = scheduler.create_schedule(root_class, inputs, schedule_id=project_id)
     project, _ = Project.objects.get_or_create(schedule=schedule, defaults={"idea": inputs["idea"]})
     return project, root
+
+
+def _image_production_config(inputs):
+    try:
+        config = v1.validated(v1.ImageProductionConfig, json.loads(settings.IMAGE_PRODUCTION))
+    except (ValueError, ValidationError) as exc:
+        raise ImproperlyConfigured("STUDIO_IMAGE_PRODUCTION requires an Agent UUID and optional frameSize") from exc
+    storyboard = inputs.get("shotImageAgents", {})
+    art = inputs.get("assetPromptAgents", {})
+    if storyboard.get("designVersion") != v1.SHOT_DESIGN or art.get("writerVersion") != v1.ART_ASSET_PROMPT_V1:
+        raise ImproperlyConfigured("Image production requires native storyboard and art prompt approval")
+    if config["agent"] in (storyboard["director"], storyboard["reviewer"], art["writer"], art["reviewer"]):
+        raise ImproperlyConfigured("Image production requires an Agent distinct from image direction and review")
+    return config

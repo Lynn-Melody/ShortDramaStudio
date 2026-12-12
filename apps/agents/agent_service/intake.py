@@ -9,7 +9,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from . import art_director, director, registry, screenwriter, script_reviewer, storyboard_director
+from . import art_director, director, image_producer, registry, screenwriter, script_reviewer, storyboard_director
 from .errors import AgentError, conflict
 from .configuration import current_config, current_skills
 from .models import Agent, ExecutionFence, Pool, RequestReceipt, Run, Session
@@ -20,7 +20,7 @@ from .redact import redact
 REPLAY_RETENTION = timedelta(days=7)
 PRODUCTION_PROMPTS = {
     "art_director": art_director, "director": director, "screenwriter": screenwriter, "script_reviewer": script_reviewer,
-    "storyboard_director": storyboard_director,
+    "storyboard_director": storyboard_director, "image_producer": image_producer,
 }
 
 
@@ -114,10 +114,13 @@ def accept(data, caller, platform=None):
         if role_schema is None:
             raise ValidationError({"role": ["No output contract is registered for this role and step version."]})
         fixed_input = permitted["fixedInput"]
-        if data["role"] == "image_reviewer":
+        production_check = data["role"] == "image_producer" and data["stepVersion"] == image_producer.CHECK_VERSION
+        if production_check and fixed_input.get("imageProductionAgentId") != str(agent.pk):
+            raise ValidationError({"agentId": ["This Agent is not bound to the current image production task."]})
+        if data["role"] == "image_reviewer" or production_check:
             if "image" not in model["capabilities"] or not fixed_input.get("candidateUploadId"):
                 raise ValidationError({"role": ["Image review requires a visual model and an authorized candidate upload."]})
-            if views := fixed_input.get("imageReviewViews"):
+            if data["role"] == "image_reviewer" and (views := fixed_input.get("imageReviewViews")):
                 role_schema = registry.restrict_image_review_views(role_schema, views)
         prompt_definition = PRODUCTION_PROMPTS.get(data["role"])
         production_prompt = prompt_definition.system_prompt(data["stepVersion"]) if prompt_definition else None

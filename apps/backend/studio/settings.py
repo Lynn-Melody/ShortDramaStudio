@@ -173,6 +173,7 @@ try:
     GLOBAL_IMAGE_REVIEWER = str(UUID(reviewer)) if (reviewer := os.getenv("STUDIO_GLOBAL_IMAGE_REVIEWER")) else ""
 except ValueError as exc:
     raise ImproperlyConfigured("STUDIO_GLOBAL_IMAGE_REVIEWER must be an Agent UUID") from exc
+IMAGE_PRODUCTION = os.getenv("STUDIO_IMAGE_PRODUCTION", "")
 IMAGE_MEDIA_URL = os.getenv("STUDIO_IMAGE_MEDIA_URL", "")
 IMAGE_MEDIA_TOKEN = os.getenv("STUDIO_IMAGE_MEDIA_TOKEN", "")
 CHARACTER_VOICES = os.getenv("STUDIO_CHARACTER_VOICES") == "1"

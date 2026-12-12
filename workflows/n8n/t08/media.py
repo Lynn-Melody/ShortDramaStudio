@@ -93,7 +93,13 @@ ROLE_VERSIONS = {
         "shot-image-review-v1": image_review(["frame", "all"]),
     },
 }
-ROLE_VERSIONS["image_producer"]["asset-prompt-v1"] = ASSET_PROMPT
+ROLE_VERSIONS["image_producer"].update({
+    "asset-prompt-v1": ASSET_PROMPT,
+    "image-production-check-v1": record(
+        outcome={"enum": ["consistent", "issues", "uncertain"]},
+        findings={**items({**TEXT, "maxLength": 400}), "maxItems": 5},
+    ),
+})
 INSTRUCTIONS = {
     "visual_asset": "按固定素材及全剧视觉规范提供一张关键参考图的生图指令。",
     "shot_image": "根据构图与平台固定的参考图版本提供一张分镜首帧的生图指令。",

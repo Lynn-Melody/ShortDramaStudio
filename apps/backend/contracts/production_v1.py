@@ -13,6 +13,9 @@ RETRYABLE_ERROR_CODES = frozenset({"provider_busy"})
 PRODUCTION_ASSET_PREFIX = "production:"
 MAX_DURATION_MS = 86_400_000
 MAX_NATIVE_SPEAKERS = 10
+MIN_NATIVE_VIDEO_FRAME_EDGE = 300
+MAX_NATIVE_VIDEO_FRAME_EDGE = 6000
+MAX_IMAGE_PIXELS = 16_000_000
 NATIVE_VIDEO_MODEL = "doubao-seedance-2-5-260628"
 KINDS = ("character", "scene", "prop")
 ART_PLAN_V2 = "series-plan-art-v2"
@@ -275,6 +278,29 @@ class VisualAssetInput(Object):
     visualGuide = Text()
 
 
+def valid_native_video_frame_size(width, height):
+    short, long = sorted((width, height))
+    return MIN_NATIVE_VIDEO_FRAME_EDGE <= short and long <= MAX_NATIVE_VIDEO_FRAME_EDGE and 5 * short >= 2 * long
+
+
+class ImageResolution(Object):
+    width = Integer(min_value=MIN_NATIVE_VIDEO_FRAME_EDGE, max_value=MAX_NATIVE_VIDEO_FRAME_EDGE)
+    height = Integer(min_value=MIN_NATIVE_VIDEO_FRAME_EDGE, max_value=MAX_NATIVE_VIDEO_FRAME_EDGE)
+
+    def validate(self, attrs):
+        width, height = attrs["width"], attrs["height"]
+        if not valid_native_video_frame_size(width, height):
+            raise ValidationError("Frame aspect ratio must be between 0.4 and 2.5 for native video.")
+        if width * height > MAX_IMAGE_PIXELS:
+            raise ValidationError(f"Image resolution exceeds {MAX_IMAGE_PIXELS} pixels.")
+        return attrs
+
+
+class ImageProductionConfig(Object):
+    agent = UUID()
+    frameSize = ImageResolution(required=False)
+
+
 class AssetPromptAgents(Object):
     writer = UUID()
     reviewer = UUID()
@@ -288,6 +314,7 @@ class AssetPromptAgents(Object):
 
 class GlobalVisualAssetInput(VisualAssetInput):
     imageReviewer = UUID()
+    imageProduction = ImageProductionConfig(required=False)
     assetPromptAgents = AssetPromptAgents(required=False)
     characterDesign = CharacterDesign(required=False)
     designReferences = AssetRef(many=True, max_length=1, required=False)
@@ -345,6 +372,15 @@ class AssetPromptReviewV2(AssetPromptReview):
 
 class SelectedSlot(Object):
     selectedSlot = Identifier()
+
+
+class ImageProductionResult(Object):
+    images = s.ListField(child=s.DictField(), min_length=1, max_length=6)
+    candidates = s.ListField(child=s.DictField(), min_length=1, max_length=2)
+
+
+class ImageProductionSelectedSlot(SelectedSlot):
+    imageProduction = ImageProductionResult()
 
 
 class ShotImageInput(ShotInput):

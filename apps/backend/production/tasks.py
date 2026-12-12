@@ -10,7 +10,7 @@ from . import leaves
 DIALOGUE_TAIL_MS = 250
 EPISODE_CONFIGURATION = (
     "episodeScriptAgents", "episodeBreakdown", "episodeAssetReviewer", "shotImageAgents", "nativeVideoModel",
-    "assetPromptAgents",
+    "assetPromptAgents", "imageProduction",
 )
 
 
@@ -46,6 +46,8 @@ class ShortDrama(ProductionTask):
                 inputs["imageReviewer"] = reviewer
                 if prompt_agents := self.input.get("assetPromptAgents"):
                     inputs["assetPromptAgents"] = prompt_agents
+            if policy := self.input.get("imageProduction"):
+                inputs["imageProduction"] = policy
             if self.input.get("characterVoices"):
                 inputs["voices"] = [
                     {"title": role["name"], "description": role["voiceDescription"]}
@@ -209,6 +211,8 @@ class MakeEpisode(ProductionTask):
                             if (character_id := asset.get("characterId")) and asset["assetKey"] in self.input["versions"]:
                                 references.setdefault(character_id, self.input["versions"][asset["assetKey"]])
                         asset_input["characterReferences"] = references
+            if policy := self.input.get("imageProduction"):
+                asset_input["imageProduction"] = policy
             return self.wait_for_stage("assets", EpisodeAssets, asset_input)
         versions = {**self.input["versions"], **self.child_output("assets")["versions"]}
         if self.cur_step == 3:
@@ -225,6 +229,8 @@ class MakeEpisode(ProductionTask):
                     image_input["assetSpecs"] = {
                         asset["assetKey"]: asset for asset in (*self.input["assets"], *breakdown["assets"])
                     }
+            if policy := self.input.get("imageProduction"):
+                image_input["imageProduction"] = policy
             return self.wait_for_stage("images", AllShotImages, image_input)
         if self.cur_step == 4:
             shot_input = {**scope, "shots": breakdown["shots"], "images": self.child_output("images")["shots"]}
@@ -260,8 +266,11 @@ class ShotBatch(ProductionTask):
             ]
             return self.wait_for_children(children, [child.key for child in children], next_step=1)
         return self.finish({"shots": [
-            self.child_output(str(n)) for n in range(1, len(self.input["shots"]) + 1)
+            self.shot_result(n) for n in range(1, len(self.input["shots"]) + 1)
         ]})
+
+    def shot_result(self, number):
+        return self.child_output(str(number))
 
     def shot_scope(self, number):
         return {"episodeNumber": self.input["episodeNumber"], "shotNumber": number}
@@ -273,6 +282,10 @@ class ShotBatch(ProductionTask):
 class AllShotImages(ShotBatch):
     task_type = "all_shot_images"
     leaf_task = leaves.ShotImage
+
+    def shot_result(self, number):
+        result = super().shot_result(number)
+        return {key: result[key] for key in ("image", "design") if key in result}
 
     def shot_input(self, number, shot):
         agents = self.input.get("shotImageAgents")
@@ -290,6 +303,8 @@ class AllShotImages(ShotBatch):
             inputs["shotImageAgents"] = agents
         if professional:
             inputs["shotDesignContext"] = self.design_context(number, shot, keys)
+            if policy := self.input.get("imageProduction"):
+                inputs["imageProduction"] = policy
         return inputs
 
     def design_context(self, number, shot, keys):

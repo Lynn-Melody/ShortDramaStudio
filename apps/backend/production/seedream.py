@@ -26,17 +26,20 @@ SEEDREAM_SIZES = {"front": PORTRAIT_SIZE, "side": PORTRAIT_SIZE, "back": PORTRAI
 logger = logging.getLogger(__name__)
 
 
-def seedream_image(deadline_at, fixed, plan, *, request_id):
+def seedream_prompt(fixed, plan):
     prompt = []
     if asset := fixed.get("asset"):
         prompt.append(f"素材：{asset['title']}\n设计要求：{asset['description']}")
     if visual_guide := fixed.get("visualGuide"):
         prompt.append(f"全剧视觉风格：{visual_guide}")
     prompt.append(plan["instructions"])
+    return "\n\n".join(prompt)
 
+
+def seedream_image(deadline_at, fixed, plan, *, request_id):
     body = {
         "model": SEEDREAM_MODEL,
-        "prompt": "\n\n".join(prompt),
+        "prompt": seedream_prompt(fixed, plan),
         "size": SEEDREAM_SIZES.get(plan.get("view"), "2K"),
         "output_format": "jpeg",
         "background": "opaque",

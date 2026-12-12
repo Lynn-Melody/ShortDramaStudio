@@ -15,7 +15,7 @@ from drf_spectacular.renderers import OpenApiYamlRenderer
 from jsonschema import Draft202012Validator
 from rest_framework.test import APIClient
 
-from agent_service import intake, queue
+from agent_service import image_producer, intake, queue
 from agent_service.adapters import Evidence, FixedAdapter
 from agent_service.models import Attempt, Run, Summary
 from agent_service.platform import PlatformClient, PlatformUnavailable
@@ -96,18 +96,23 @@ def scope(body):
     return {key: body[key] for key in ("schemaVersion", "projectId", "taskId")}
 
 
-def test_image_reviewer_reads_the_authorized_upload_and_passes_actual_bytes(harness, settings, monkeypatch):
+@pytest.mark.parametrize("role, version", [("image_reviewer", "1"), ("image_producer", image_producer.CHECK_VERSION)])
+def test_image_agents_read_the_authorized_upload_and_pass_actual_bytes(harness, settings, monkeypatch, role, version):
     platform, manage, runner = harness
-    settings.AGENT_ROLE_REGISTRY["image_reviewer"] = {"1": SCHEMA}
+    settings.AGENT_ROLE_REGISTRY[role] = {version: SCHEMA}
     agent = create_agent(manage)
-    body = request(agent, platform, role="image_reviewer")
+    body = request(agent, platform, role=role, stepVersion=version)
     assert runner.post(RUNS, body, format="json").status_code == 400
 
     settings.AGENT_MODEL_REGISTRY["fixed"]["capabilities"] = ["text", "image"]
     candidate = str(uuid4())
     monkeypatch.setattr(PlatformClient, "context", lambda self, *args, **kwargs: {
-        **platform.context(*args, **kwargs), "fixedInput": {"candidateUploadId": candidate},
+        **platform.context(*args, **kwargs),
+        "fixedInput": {"candidateUploadId": candidate, "imageProductionAgentId": agent},
     })
+    if role == "image_producer":
+        rejected = runner.post(RUNS, {**body, "agentId": create_agent(manage)}, format="json")
+        assert rejected.status_code == 400
     raw = b"image-file-payload"
     read_url = "http://object-storage:9000/private/test.png"
 
@@ -138,6 +143,9 @@ def test_image_reviewer_reads_the_authorized_upload_and_passes_actual_bytes(harn
     saved = Run.objects.get(pk=run["id"])
     assert saved.status == "succeeded"
     assert "base64" not in str(saved.snapshot) and read_url not in str(saved.snapshot)
+    if role == "image_producer":
+        assert saved.snapshot["productionPromptVersion"] == image_producer.PROMPT_VERSION
+        assert "生产协作规则" in saved.snapshot["systemPrompt"] and not saved.snapshot["skills"]
 
 
 def test_image_reviewer_adds_full_size_views_within_the_byte_budget(harness, settings, monkeypatch):

@@ -8,13 +8,17 @@ from uuid import uuid4
 import httpx
 import pytest
 from PIL import Image
+from rest_framework.exceptions import ValidationError
 
 from contracts.agent_platform_v1 import MAX_REVIEW_IMAGES_BYTES
+from contracts.production_v1 import ImageProductionConfig, valid_native_video_frame_size, validated
+from production.image_production import format_frame
 from media.models import AssetVersion, ExecutionUpload
-from production.models import Shot
+from production.models import Project, Shot
 from production.seedream import SEEDREAM_URL
 from production.services import create_project
 from production.shot_image_workflow import _allowed_views, _media_references
+from production.tasks import GlobalAssets
 from scheduler.models import Dispatch, DispatchKind, ExecutionState, Task, TaskState
 from test_episode_visual_workflow import IDEA, RAINCOAT, UNIFORM, configure, drive
 from test_global_visual_workflow import PASS, SIDE_ISSUE, Runtime
@@ -300,6 +304,133 @@ class ArtDirectorRuntime(ShotImageRuntime):
             if repaired:
                 raise httpx.ReadTimeout("The repair was accepted before losing its response")
         return httpx.Response(202, json=run)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("outcome", ["pass", "manual", "uncited-pass", "uncited-uncited", "unbound"])
+def test_image_producer_gateway_replays_and_records_reported_cost(outcome, settings, monkeypatch, tmp_path):
+    producer = str(uuid4())
+
+    class GatewayRuntime(ArtDirectorRuntime):
+        def media_request(self, url, *, json, headers, **options):
+            try:
+                response = super().media_request(url, json=json, headers=headers, **options)
+            except httpx.ReadTimeout:
+                # The accepted media job stays fixed even if this Worker is configured differently on retry.
+                settings.SEEDREAM_IMAGES = True
+                settings.SEEDREAM_API_KEY = ""
+                raise
+            if not url.endswith("/generate"):
+                return response
+            assert json["plan"]["production"] == {
+                "assetKey": "fixture-prop", "workflowVersion": "image-production-v1", "operation": "generate",
+            }
+            assert json["plan"]["instructions"] == "fixture-prop prop"
+            return httpx.Response(200, json={**response.json(), "production": {
+                "model": "approved-image-model", "modelVersion": "vendor-snapshot",
+                "providerWorkflowVersion": "authorized-workflow-v3", "prompt": "fixture-prop prop",
+                "cost": {"amountMinor": 7, "currency": "CNY"},
+            }})
+
+        def agent_request(self, method, url, *, params, json, headers, **options):
+            if method == "POST" and json["stepVersion"] == "image-production-check-v1":
+                assert json["agentId"] == producer
+                if outcome == "unbound":
+                    return httpx.Response(400, json={"agentId": ["This Agent is not bound."]})
+                if self.check_receipt is not None:
+                    original, reply = self.check_receipt
+                    assert json == original
+                    return httpx.Response(200, json=reply)
+                self.programmed_reviews[:] = [{"outcome": "consistent", "findings": []}]
+                reply = Runtime.agent_request(self, method, url, params=params, json=json, headers=headers, **options)
+                self.check_receipt = json, reply.json()
+                raise httpx.ReadTimeout("The accepted check response was lost")
+            if method == "POST" and json["stepVersion"] == "global-image-review-v2":
+                self.reviews.append(json)
+                again = json["stepKey"].endswith(".recheck")
+                if outcome == "manual":
+                    self.programmed_reviews[:] = [{"decision": "manual", "issues": [{
+                        "view": "prop", "criterion": "结构崩坏", "location": "Pass",
+                        "evidence": "Unreadable shape", "acceptance": "Recognizable pass",
+                    }]}]
+                elif outcome == "uncited-uncited" or (outcome == "uncited-pass" and not again):
+                    self.programmed_reviews[:] = [{"decision": "revise", "issues": [{
+                        "view": "prop", "criterion": "细节偏好", "location": "Pass",
+                        "evidence": "Paper color", "acceptance": "Brighter paper",
+                    }]}]
+                else:
+                    self.programmed_reviews[:] = [PASS]
+                return Runtime.agent_request(self, method, url, params=params, json=json, headers=headers, **options)
+            return super().agent_request(method, url, params=params, json=json, headers=headers, **options)
+
+    runtime = GatewayRuntime(settings, monkeypatch, tmp_path)
+    runtime.check_receipt, runtime.reviews = None, []
+    runtime.fail_first_generation = True
+    settings.SEEDREAM_IMAGES = False
+    reviewer, art_director, prompt_reviewer = map(str, (uuid4(), uuid4(), uuid4()))
+    schedule, _ = runtime.scheduler.create_schedule(GlobalAssets, {
+        "assets": [{"assetKey": "fixture-prop", "kind": "prop", "title": "Pass", "description": "Paper pass"}],
+        "visualGuide": "warm interiors",
+        "imageReviewer": reviewer, "imageProduction": {"agent": producer},
+        "assetPromptAgents": {"writer": art_director, "reviewer": prompt_reviewer, "writerVersion": "art-asset-prompt-v1"},
+    })
+    Project.objects.create(schedule=schedule, idea=IDEA)
+    runtime.scheduler.set_enabled(schedule.pk, True)
+    approved = outcome in ("pass", "uncited-pass")
+    asset = runtime.drive(ExecutionState.SUCCEEDED if approved else ExecutionState.FAILED, task_type="prop_asset")
+
+    assert len(runtime.generation_calls) == 2 and runtime.generation_calls[0] == runtime.generation_calls[1]
+    if outcome.startswith("uncited"):
+        original, recheck = runtime.reviews
+        assert original["agentId"] == recheck["agentId"] and original["sessionName"] == recheck["sessionName"]
+        assert recheck["stepKey"] == original["stepKey"] + ".recheck"
+        assert runtime.audits[-1][0] == runtime.audits[-2][0]
+    if not approved:
+        assert not AssetVersion.objects.filter(asset__asset_key="fixture-prop").exists()
+        expected_code = {
+            "manual": "image_review_needs_confirmation",
+            "uncited-uncited": "image_review_unverified",
+            "unbound": "agent_workflow_http_400",
+        }[outcome]
+        assert asset.current_execution.result["error_code"] == expected_code
+        checkpoint = asset.current_execution.dispatches.get(kind=DispatchKind.MANAGED).payload["checkpoint"]
+        if outcome == "unbound":
+            assert "productionCheck" not in checkpoint and not runtime.reviews
+        else:
+            assert checkpoint["productionCheck"]["outcome"] == "consistent"
+        return
+    report = asset.output["imageProduction"]
+    [image] = report["images"]
+    [candidate] = report["candidates"]
+    assert image["prompt"] == "fixture-prop prop" and image["promptSource"] == "provider"
+    assert image["model"] == "approved-image-model" and image["modelVersion"] == "vendor-snapshot"
+    assert image["providerWorkflowVersion"] == "authorized-workflow-v3" and image["modelVersionSource"] == "provider"
+    assert image["cost"] == {"amountMinor": 7, "currency": "CNY"}
+    assert image["requestId"] == runtime.generation_calls[0][1]
+    assert image["assetKey"] == "fixture-prop" and "shotId" not in image
+    assert candidate["consistencyCheck"]["outcome"] == "consistent" and candidate["review"] == PASS
+    if outcome == "uncited-pass":
+        assert candidate["earlierReview"]["decision"] == "revise"
+    version = AssetVersion.objects.get(pk=asset.output["asset"]["versionId"])
+    assert candidate["uploadId"] == image["uploadId"] == str(version.upload_id)
+
+
+@pytest.mark.parametrize("size, expected", [
+    ((300, 750), None), ((320, 1280), (320, 800)), ((24, 32), (300, 400)), ((6100, 2440), (6000, 2400)),
+])
+def test_first_frame_normalization_uses_native_video_limits(size, expected):
+    formatted = format_frame(Image.new("RGB", size, "blue"))
+    if expected is None:
+        assert formatted is None
+    else:
+        with Image.open(BytesIO(formatted)) as image:
+            assert image.size == expected and valid_native_video_frame_size(*image.size)
+
+
+@pytest.mark.parametrize("width,height", [(256, 256), (400, 1600), (6001, 2401), (5000, 5000)])
+def test_project_rejects_incompatible_native_frame_size(width, height):
+    with pytest.raises(ValidationError):
+        validated(ImageProductionConfig, {"agent": str(uuid4()), "frameSize": {"width": width, "height": height}})
 
 
 @pytest.mark.django_db(transaction=True)
