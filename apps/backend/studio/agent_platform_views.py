@@ -28,6 +28,7 @@ SHEET_ORDER = ("front", "side", "back", "overview", "reverse", "prop")
 def review_uploads(fixed):
     """Uploads the current image reviewer may read: the candidate and the full-size views it was built from."""
     uploads = {fixed["candidateUploadId"]} if fixed.get("candidateUploadId") else set()
+    uploads.update(fixed[key] for key in ("handoffUploadId", "videoReviewUploadId") if key in fixed)
     return uploads | {item["uploadId"] for item in fixed.get("imageReviewViewUploads", ())}
 
 
@@ -56,6 +57,15 @@ class AgentExecutionView(WorkflowView):
         dispatch = get_object_or_404(execution.dispatches, kind__in=(DispatchKind.WORKFLOW, DispatchKind.MANAGED))
         fixed = dispatch.payload["input"]
         snapshot = execution.snapshot["input"]
+        if (dispatch.kind == DispatchKind.MANAGED and dispatch.payload["name"] == "native_shot_video"
+                and snapshot.get("videoProducer")):
+            checkpoint = dispatch.payload.get("checkpoint", {})
+            fixed = dict(fixed)
+            if handoff := checkpoint.get("handoff"):
+                fixed["handoffUploadId"] = handoff["uploadId"]
+            if candidate := checkpoint.get("candidate"):
+                fixed["videoReviewUploadId"] = candidate["reviewUploadId"]
+                fixed["durationMs"] = candidate["durationMs"]
         if dispatch.kind == DispatchKind.MANAGED and dispatch.payload["name"] == "episode_breakdown":
             if snapshot.get("breakdownVersion") == SOURCED_BREAKDOWN:
                 fixed = {key: value for key, value in fixed.items() if key != "script"}

@@ -60,7 +60,7 @@ def advance_workflow(request, inputs, checkpoint):
     if request.name == "shot_image":
         return advance_shot_image(request, inputs, checkpoint, _request)
     if request.name == "native_shot_video":
-        return advance_native_shot_video(request, inputs, checkpoint)
+        return advance_native_shot_video(request, inputs, checkpoint, _request)
     workflow = WORKFLOWS.get(request.name)
     if workflow is None:
         return Failed("agent_workflow_unknown")

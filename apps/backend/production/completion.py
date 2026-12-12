@@ -3,7 +3,7 @@ from django.db.models import QuerySet
 from contracts import production_v1 as v1
 from scheduler.tasks import PlanError
 
-from .models import Episode, Project, Shot
+from .models import Episode, Project, Shot, VideoSubmission
 
 
 def record_workflow_completion(execution, output, recorded):
@@ -37,6 +37,21 @@ def publish_series_plan(execution, data):
         for number, outline in enumerate(data["episodes"], 1)
     )
     return data
+
+
+def _video_report(execution, scope):
+    checkpoint = execution.dispatches.get(payload__name="native_shot_video").payload["checkpoint"]
+    parameters = dict(VideoSubmission.objects.filter(execution=execution).values_list("step", "parameters"))
+    candidates = []
+    for key, review in (("previousCandidate", "repair"), ("candidate", "check")):
+        if candidate := checkpoint.get(key):
+            step = "seedance-video" if candidate["slot"] == "main" else "seedance-video-repair"
+            candidates.append({**candidate, "parameters": parameters[step], "selfCheck": checkpoint[review]})
+    return {
+        "shotId": scope["shotDesign"]["shotId"], "producer": scope["videoProducer"],
+        "start": scope.get("firstFrame") or {"uploadId": checkpoint["handoff"]["uploadId"]},
+        "end": scope["lastFrame"], "voices": scope["voices"], "candidates": candidates,
+    }
 
 
 def _apply_v1(execution, data, refs):
@@ -83,6 +98,8 @@ def _apply_v1(execution, data, refs):
             if "nativeVideoModel" in scope:
                 result["nativeAudio"] = {"hasDialogue": bool(scope["dialogue"])}
             _set_fields(shot, video=result)
+            if scope.get("videoProducer"):
+                result["videoProduction"] = _video_report(execution, scope)
         case "shot_dialogue":
             result = {"dialogue": [
                 {

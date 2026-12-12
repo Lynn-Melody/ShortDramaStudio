@@ -17,10 +17,10 @@ from rest_framework.test import APIClient
 
 from media.models import AssetVersion, ExecutionUpload
 from media.workflow_outputs import prepare_workflow_outputs
-from production.models import CharacterVoiceDecision, Shot
+from production.models import CharacterVoiceDecision, Shot, VideoSubmission
 from production.seedream import SEEDREAM_URL
 from production.services import create_project
-from production.shot_video_workflow import TASKS_URL
+from production.shot_video_workflow import TASKS_URL, _producer_decision, _reserve_generation
 from scheduler.models import Dispatch, DispatchKind, Task, TaskState
 from scheduler.service import PROVIDER_CHECK
 from scheduler.tasks import Completed
@@ -333,6 +333,8 @@ def test_professional_storyboard_delivers_two_episodes(
         settings.IMAGE_PRODUCTION = json.dumps({
             "agent": str(uuid4()), "frameSize": {"width": 480, "height": 640},
         })
+        settings.VIDEO_PRODUCTION = {"producer": str(uuid4())}
+    video_sessions = {}
     producer_checks = []
     agent_request = agent_workflows._request
     runs, receipts = {}, {}
@@ -385,6 +387,27 @@ def test_professional_storyboard_delivers_two_episodes(
                 "dialogue": dialogue, "sound": [CUE],
             } for description, asset, transition, sources, dialogue in shots[episode]],
                 "assets": [raincoat] if episode == 2 else []}
+        elif version.startswith("video-production-"):
+            assert fixed["videoProducer"] == settings.VIDEO_PRODUCTION["producer"] == data["agentId"]
+            assert pipeline.scheduler.reserve_provider_request(request.execution_id)
+            calls = video_sessions.setdefault((episode, shot), [])
+            calls.append(data["sessionName"])
+            turn = len(calls)
+            if (episode, shot) == (1, 2):
+                assert fixed["handoffUploadId"] and not data.get("inputRefs")
+            else:
+                assert data["inputRefs"] == [fixed["firstFrame"]]
+            if version == "video-production-plan-v1":
+                assert turn == 1 and "videoReviewUploadId" not in fixed
+                output = {"decision": "produce", "instructions": "Natural breathing."}
+            else:
+                assert data["preserveTurns"] == [turn - 1]
+                preview = ExecutionUpload.objects.get(pk=fixed["videoReviewUploadId"], execution_id=request.execution_id)
+                assert b"ftyp" in pipeline.storage.objects[preview.object_key][0][:12]
+                assert fixed["durationMs"] == 4000
+                output = {"decision": "pass"}
+                if (episode, shot, turn) == (2, 2, 2):
+                    output = {"decision": "repair", "instructions": "Steady camera.", "evidence": "Camera shakes."}
         elif version == "art-asset-prompt-v1":
             assert professional_images
             brief = json.loads(data["prompt"].split("\n", 1)[1])
@@ -489,13 +512,34 @@ def test_professional_storyboard_delivers_two_episodes(
     assert [shot.spec["description"] for shot in shots_in_db] == [row[0] for rows in shots.values() for row in rows]
     assert [shot.spec["dialogue"] for shot in shots_in_db] == [[LINE], [], [], []]
     assert [episode.script for episode in project.episodes.all()] == ["\n\n".join(text) for text in scripts.values()]
-    assert len(pipeline.posts) == 4
+    assert len(pipeline.posts) == (5 if professional_images else 4)
+    if professional_images:
+        assert len(set(name for calls in video_sessions.values() for name in calls)) == len(video_sessions) == 4
+        assert sorted(map(len, video_sessions.values())) == [2, 2, 2, 3]
+        assert VideoSubmission.objects.count() == 5
+        assert all("base64" not in str(record.parameters) for record in VideoSubmission.objects.all())
+        adopted = AssetVersion.objects.get(pk=shots_in_db[-1].video["video"]["versionId"])
+        assert adopted.upload.slot == "repair"
+        report = adopted.upload.execution.task.output["videoProduction"]
+        original, revision = report["candidates"]
+        assert [original["selfCheck"]["decision"], revision["selfCheck"]["decision"]] == ["repair", "pass"]
+        assert original["cost"] is None and revision["uploadId"] == str(adopted.upload_id)
+        assert "Steady camera." in revision["parameters"]["prompt"]
+        assert report["start"] == shots_in_db[-1].image
+        assert not _reserve_generation(pipeline.scheduler, adopted.upload.execution, "seedance-video", b"{}")
+        assert not AssetVersion.objects.filter(upload__execution=adopted.upload.execution, upload__slot="main").exists()
     [spoken] = [post for post in pipeline.posts if LINE["text"] in post["content"][0]["text"]]
     assert reference_frequency(spoken["content"][2]) == pytest.approx(450, abs=2)
     for shot in shots_in_db:
         key = shot.episode.number, shot.number
         design = designs_by_shot[key]
         matches = [post for post in pipeline.posts if design["videoPrompt"] in post["content"][0]["text"]]
+        if professional_images:
+            assert "Natural breathing." in matches[0]["content"][0]["text"]
+            if key == (2, 2):
+                first_post = matches.pop(0)
+                assert first_post["content"][1:] == matches[0]["content"][1:]
+                assert "Steady camera." in matches[0]["content"][0]["text"]
         [post] = matches
         assert shot.spec["description"] in post["content"][0]["text"]
         assert design["continuityIn"] in post["content"][0]["text"]
@@ -561,6 +605,16 @@ def test_professional_storyboard_delivers_two_episodes(
     assert root.output["episodes"] == [{"episodeNumber": 1}, {"episodeNumber": 2}]
     episodes = api.get(f"/api/v1/projects/{project.pk}/episodes").json()["results"]
     assert len(episodes) == 2 and all(episode["state"] == "completed" and not episode["delivered"] for episode in episodes)
+
+
+def test_video_producer_routes_defects_and_limits_repair():
+    plan = {"decision": "produce", "instructions": "Hold steady."}
+    blocked = {"decision": "block", "owner": "image_producer", "evidence": "First frame has two clocks."}
+    assert _producer_decision({}, {"plan": blocked}).error_code == "video_needs_image_producer"
+    failed = _producer_decision({}, {
+        "plan": plan, "attempt": 1, "check": {"decision": "repair", "evidence": "Camera shakes."},
+    })
+    assert failed.error_code == "video_repair_exhausted"
 
 
 @pytest.mark.parametrize("problem", ["unknown", "missing_voice", "silent", "failed"])

@@ -512,6 +512,7 @@ class SpeakerVoice(Object):
 
 
 class NativeVideoInput(VideoInput):
+    videoProducer = UUID(required=False)
     lipSync = None
     nativeVideoModel = s.ChoiceField(choices=(NATIVE_VIDEO_MODEL,))
     visualGuide = Text()
@@ -528,6 +529,8 @@ class NativeVideoInput(VideoInput):
             raise ValidationError("Voice references must cover the speaking roles in first dialogue order.")
         if len({voice["asset"]["versionId"] for voice in voices}) != len(voices):
             raise ValidationError("Each speaking role requires its own voice reference.")
+        if data.get("videoProducer") and not data.get("shotDesign"):
+            raise ValidationError("Professional video production requires an adopted shot design.")
         if design := data.get("shotDesign"):
             shot_id = production_asset_key(data["episodeNumber"], "design", shot_number=data["shotNumber"])
             if (design["shotId"], design["sceneId"], design["estimatedDurationMs"]) != (

@@ -10,7 +10,7 @@ from . import leaves
 DIALOGUE_TAIL_MS = 250
 EPISODE_CONFIGURATION = (
     "episodeScriptAgents", "episodeBreakdown", "episodeAssetReviewer", "shotImageAgents", "nativeVideoModel",
-    "assetPromptAgents", "imageProduction",
+    "assetPromptAgents", "imageProduction", "videoProducer",
 )
 
 
@@ -236,6 +236,8 @@ class MakeEpisode(ProductionTask):
             shot_input = {**scope, "shots": breakdown["shots"], "images": self.child_output("images")["shots"]}
             if model := self.input.get("nativeVideoModel"):
                 shot_input.update(nativeVideoModel=model, voices=self.input["voices"], visualGuide=guide)
+                if producer := self.input.get("videoProducer"):
+                    shot_input["videoProducer"] = producer
             return self.wait_for_stage("shots", AllShots, shot_input)
         if self.cur_step == 5:
             edit_task = leaves.EpisodeEditPlaceholder if self.input.get("nativeVideoModel") else leaves.EpisodeEdit
@@ -337,7 +339,9 @@ class MakeShot(ProductionTask):
 
     def _native_video(self, shot, scope, continuation):
         if self.cur_step:
-            return self.finish({"shotNumber": scope["shotNumber"], "dialogue": [], "sound": [], **self.child_output("video")})
+            video = dict(self.child_output("video"))
+            video.pop("videoProduction", None)
+            return self.finish({"shotNumber": scope["shotNumber"], "dialogue": [], "sound": [], **video})
         speakers = dict.fromkeys(line["speaker"] for line in shot["dialogue"])
         voices = self.input["voices"]
         if missing := speakers.keys() - voices.keys():
@@ -350,7 +354,7 @@ class MakeShot(ProductionTask):
             "targetDurationMs": shot["estimatedDurationMs"], "dialogue": shot["dialogue"], "sound": shot["sound"],
             "voices": [{"speaker": name, "asset": voices[name]} for name in speakers],
             "nativeVideoModel": self.input["nativeVideoModel"], "visualGuide": self.input["visualGuide"],
-            **({"shotDesign": self.input["shotDesign"]} if "shotDesign" in self.input else {}),
+            **{key: self.input[key] for key in ("shotDesign", "videoProducer") if key in self.input},
         })
 
     def on_processing(self):
@@ -426,6 +430,8 @@ class AllShots(ShotBatch):
                 nativeVideoModel=model, visualGuide=self.input["visualGuide"],
                 voices={name: ref for name, ref in self.input["voices"].items() if name in speakers},
             )
+            if producer := self.input.get("videoProducer"):
+                inputs["videoProducer"] = producer
             if design := images[number - 1].get("design"):
                 inputs["shotDesign"] = design
         return inputs

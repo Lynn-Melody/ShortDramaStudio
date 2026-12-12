@@ -99,6 +99,17 @@ def create_project(idea, *, project_id=None, definition_version=None, scheduler=
             inputs["imageProduction"] = existing.input["imageProduction"]
     elif settings.IMAGE_PRODUCTION:
         inputs["imageProduction"] = _image_production_config(inputs)
+    if existing is not None:
+        if "videoProducer" in existing.input:
+            inputs["videoProducer"] = existing.input["videoProducer"]
+    elif settings.VIDEO_PRODUCTION:
+        producer = settings.VIDEO_PRODUCTION["producer"]
+        storyboard = inputs.get("shotImageAgents", {})
+        if storyboard.get("designVersion") != v1.SHOT_DESIGN:
+            raise ImproperlyConfigured("Video production requires native storyboard design and native video")
+        if producer in (storyboard["director"], storyboard["reviewer"], inputs.get("imageProduction", {}).get("agent")):
+            raise ImproperlyConfigured("Use a distinct video producer")
+        inputs["videoProducer"] = producer
     scheduler = scheduler if scheduler is not None else configured_scheduler()
     root_class = scheduler.registry.resolve(ShortDrama.task_type, definition_version)
     schedule, root = scheduler.create_schedule(root_class, inputs, schedule_id=project_id)
