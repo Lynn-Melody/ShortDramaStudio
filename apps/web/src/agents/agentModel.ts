@@ -4,7 +4,7 @@ import type { AgentSession, AgentSummary, AgentTurn } from './agentApi'
 export type Tone = 'processing' | 'error' | 'started' | ''
 type Label = { label: string; tone: Tone }
 
-export const AGENT_STATUS: Record<AgentSummary['status'], Label> = {
+const AGENT_STATUS: Record<AgentSummary['status'], Label> = {
   started: { label: '已启动', tone: 'started' },
   stopped: { label: '已停止', tone: '' },
 }
@@ -27,11 +27,20 @@ export const TURN_STATUS: Record<AgentTurn['status'], Label> = {
 
 export const isTurnOpen = (turn: Pick<AgentTurn, 'status'>) => TURN_STATUS[turn.status].tone === 'processing'
 
-/** Why the agent cannot be deleted yet, judged from what the page knows; the server re-checks. */
-export function deletionBlock(agent: Pick<AgentSummary, 'status'>, sessions: Pick<AgentSession, 'status'>[]) {
-  if (sessions.some(session => session.status === 'processing')) return '当前有请求正在处理，请等它结束后再删除。'
-  if (agent.status === 'started') return '请先停止这个 Agent，再删除。'
-  return ''
+const ROLE_ORDER: AgentSummary['role'][] = [
+  'screenwriter', 'script_reviewer', 'art_director', 'director', 'storyboard_director',
+  'image_producer', 'video_producer', 'sound_director', 'quality_reviewer',
+]
+
+export function compareRoles(left: AgentSummary, right: AgentSummary) {
+  return ROLE_ORDER.indexOf(left.role) - ROLE_ORDER.indexOf(right.role)
+}
+
+export function positionStatus(agent: Pick<AgentSummary, 'role' | 'implemented' | 'status'>): Label {
+  const status = AGENT_STATUS[agent.status]
+  if (agent.implemented) return status
+  if (agent.role === 'quality_reviewer') return { ...status, label: `图片审核${status.label}` }
+  return { label: '尚未开放', tone: '' }
 }
 
 /**
@@ -53,36 +62,11 @@ export function addOlderTurns(log: TurnLog, items: AgentTurn[], olderCursor: str
   return mergeTurns(log, items.filter(item => !known.has(item.id)), olderCursor)
 }
 
-type Fields = Record<string, unknown>
-const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
-
-/** The fields the user changed from the version the form was opened at; only these are sent. */
-export function changedFields<T extends Fields>(draft: T, base: T): Partial<T> {
-  return Object.fromEntries(Object.entries(draft).filter(([key, value]) => !same(value, base[key]))) as Partial<T>
-}
-
-/**
- * Move a draft onto a newer saved version after a version conflict: untouched fields take the
- * new values, the user's changes stay, and fields someone else also changed are reported.
- */
-export function rebaseDraft<T extends Fields>(draft: T, base: T, latest: T) {
-  const changed = changedFields(draft, base)
-  const next = { ...latest, ...changed }
-  const overlapping = Object.keys(changed).filter(key => !same(base[key], latest[key]) && !same(changed[key], latest[key]))
-  return { draft: next, overlapping }
-}
-
-/** Keep the order of skills already mounted and append newly chosen ones. */
-export function toggleSkill(ids: string[], id: string, mounted: boolean) {
-  if (!mounted) return ids.filter(item => item !== id)
-  return ids.includes(id) ? ids : [...ids, id]
-}
-
 /** A readable message for a failed Agent management call. */
 export function describeError(error: unknown) {
   if (error instanceof ApiError) {
     if (error.status === 503) return 'Agent 服务暂不可用，请稍后重试。'
-    if (error.status === 404) return '对象不存在或已被删除。'
+    if (error.status === 404) return '未找到请求的内容。'
     if (error.status === 400) {
       const messages = Object.entries(error.fields).map(([field, list]) => `${FIELD_LABELS[field] ?? field}：${list.join('；')}`)
       return messages.length ? messages.join('\n') : error.message
@@ -91,13 +75,12 @@ export function describeError(error: unknown) {
   return (error as Error | undefined)?.message || '请求失败'
 }
 
-export const FIELD_LABELS: Record<string, string> = {
-  name: '名称', modelId: '模型', prompt: '提示词', skillIds: '技能', description: '用途', content: '技能内容',
+const FIELD_LABELS: Record<string, string> = {
+  modelId: '模型', configVersion: '配置版本',
 }
 
-/** The service's code for saving against a configuration or skill version that is no longer current. */
+/** The service's code for saving against a configuration version that is no longer current. */
 export const isStaleVersion = (error: unknown) => error instanceof ApiError && error.status === 409 && error.code === 'stale_version'
-export const isMissing = (error: unknown) => error instanceof ApiError && error.status === 404
 
 const clock = new Intl.DateTimeFormat('zh-CN', {
   month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',

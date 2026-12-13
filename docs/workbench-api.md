@@ -4,7 +4,7 @@
 
 ## 身份与请求
 
-- 公开接口只接受 Django 会话。工作流和核查服务的 Bearer 凭据在这里无效，工作台会话也不能调用 `/internal/v1`。首版单工作室共用项目，任何已登录的有效账号都可读取和操作全部项目。
+- 公开接口只接受 Django 会话。Agent 和核查服务的 Bearer 凭据在这里无效，工作台会话也不能调用 `/internal/v1`。首版单工作室共用项目，任何已登录的有效账号都可读取和操作全部项目。
 - 页面启动时调用 `GET /api/v1/session`，取得登录状态和 `csrfToken`，并写入 `csrftoken` Cookie。登录用 `POST /api/v1/session` 提交 `username`、`password`，退出用 `DELETE /api/v1/session`。所有 POST 和 DELETE 都带请求头 `X-CSRFToken`，登录会轮换令牌，之后使用登录响应中的新 `csrfToken`。开发账号用 `createsuperuser` 创建，生产入口由部署环境的统一身份认证接入。关闭 `DEBUG` 的部署须用 `STUDIO_CSRF_TRUSTED_ORIGINS` 列出工作台来源，开发默认信任 `http://127.0.0.1:5173` 和 `http://localhost:5173`。
 - 未登录或缺少 CSRF 令牌返回 403。路径里的项目、任务、素材或版本不属于该项目时返回 404；查询参数中的 `episodeId` 或 `shotId` 不属于该项目时返回 400。400 的响应体按字段列出错误信息，例如 `{"episodeId": ["..."]}`、`{"cursor": ["Invalid cursor."]}`。登录失败时返回 `{"non_field_errors": [...]}`。冲突返回 409，响应体为 `{"detail": "...", "code": "..."}`。动作接口在契约中声明了必需的 `X-CSRFToken` 请求头。
 - 列表使用游标：响应的 `nextCursor` 为 `null` 表示已到末页，否则把它作为下一页的 `cursor`，其余查询参数保持不变。游标绑定首页解析出的素材范围：`scope=current` 的后续页沿用首页所在的集，即使制作已进入下一集；游标只对签发它的 `scope` 参数有效，改用其他范围（包括 `current` 实际解析出的范围）请求时返回 400。格式错误的请求体同样返回字段错误，键为 `non_field_errors`。`limit` 默认为 50，最大为 200。每个查询响应读自同一个数据库快照。
@@ -40,12 +40,12 @@
 | --- | --- |
 | `scope=current` | 默认。有当前集时等同该集，否则为全剧共用。响应的 `scope` 和 `episode` 给出实际范围 |
 | `scope=shared`、`all`、`episode` | 全剧共用、全项目，或配合 `episodeId` 的指定剧集 |
-| `kind` | `visual` 为人物、场景和道具；`image` 为分镜图；`audio`、`video`；`delivery` 为分集交付的成片、字幕和时间轴；也可用具体的 `character`、`scene`、`prop`、`subtitles`、`timeline` |
+| `kind` | `visual` 为人物、场景和道具；`image` 为分镜图；`audio`、`video`；`delivery` 为分集交付的原声粗剪、字幕和时间轴；也可用具体的 `character`、`scene`、`prop`、`subtitles`、`timeline` |
 | `shotId`、`q` | 镜头筛选，以及标题或素材键的不区分大小写搜索 |
 
 结果按集、镜和素材键排序。`GET .../assets/{assetId}/versions` 返回版本历史，新版本在前。版本的 `adopted` 从生产记录推导：分镜采用的分镜图、视频、对白和音效，分集交付，以及关键素材任务选定的版本。候选版本不标为已采用。
 
-`GET .../tasks/{taskId}/outputs` 返回该任务实际生成的全部确切版本及其所属素材，不受当前素材库范围和筛选影响。已完成的全剧规划、分集剧本和结构化任务在 `documents` 中指明文本产物所在的项目或分集。`GET .../deliveries` 按集分组返回每次交付的成片、字幕和时间轴版本，可用 `episodeId` 限定，`current` 表示分集当前采用的交付。
+`GET .../tasks/{taskId}/outputs` 返回该任务实际生成的全部确切版本及其所属素材，不受当前素材库范围和筛选影响。已完成的全剧规划、分集剧本和结构化任务在 `documents` 中指明文本产物所在的项目或分集。`GET .../deliveries` 按集分组返回每次交付的原声粗剪、字幕和时间轴版本，可用 `episodeId` 限定，`current` 表示分集当前采用的交付。
 
 `GET .../asset-versions/{versionId}/preview` 为一个版本签发 5 分钟内有效的只读 GET 地址，并返回内容类型和大小。PNG、JPEG、WebP、GIF 图片，以及音频、视频和 WebVTT 字幕以内联方式打开，其他类型（例如 SVG 和时间轴 JSON）以下载方式打开，避免在存储源上渲染可执行内容。预览接口的响应和对象读取响应都带 `no-store`，浏览器不会缓存私有素材。图片和视频可直接作为 `src` 使用，过期后重新请求。私有对象没有匿名读取，地址只授权该对象。签名地址使用 `STUDIO_S3_BROWSER_ENDPOINT`，Compose 开发环境为 `http://127.0.0.1:9000`，未设置时沿用 API 的 `STUDIO_S3_ENDPOINT`。存储未配置时返回 503。
 
@@ -69,7 +69,7 @@ Admin 面向授权运维人员，用于只读查阅项目、分集、分镜、�
   - 节点详情显示等待原因、失败或超时说明以及当前执行，可能时提供「重试」「待核查供应商任务」和「查看 N 个产出」。
 - 右栏素材库：
   - 默认显示当前制作集，支持范围、类型、镜头和名称筛选，以及游标分页，可展开为大视图。
-  - 「剧本」从项目规划和分集记录读取文本，「交付」按集列出当前采用的成片、字幕和时间轴。
+  - 「剧本」从项目规划和分集记录读取文本，「交付」按集列出当前采用的原声粗剪、字幕和时间轴。
   - 版本预览使用签名地址显示图片、视频和音频，其他类型提供下载，签名过期前自动刷新。
   - 任务产出视图返回素材库后，恢复原来的筛选和滚动位置。
 - 可见标签页每 2 秒刷新项目、任务树、详情和素材，后台标签页暂停轮询。

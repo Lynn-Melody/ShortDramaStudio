@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ApiError } from '../api'
 import type { AgentTurn } from './agentApi'
 import {
-  addOlderTurns, changedFields, deletionBlock, describeError, isTurnOpen, mergeTurns, rebaseDraft,
-  toggleSkill,
+  addOlderTurns, describeError, isTurnOpen, mergeTurns, positionStatus,
 } from './agentModel'
 
 const turn = (turnNo: number, status: AgentTurn['status'] = 'succeeded', reply: string | null = 'ok'): AgentTurn => ({
@@ -40,45 +39,21 @@ describe('turn log', () => {
   })
 })
 
-describe('agent deletion', () => {
-  it('explains why a started or busy agent cannot be deleted', () => {
-    expect(deletionBlock({ status: 'started' }, [])).toBe('请先停止这个 Agent，再删除。')
-    expect(deletionBlock({ status: 'stopped' }, [{ status: 'processing' }])).toBe('当前有请求正在处理，请等它结束后再删除。')
-    expect(deletionBlock({ status: 'stopped' }, [{ status: 'failed' }, { status: 'succeeded' }])).toBe('')
-  })
-})
-
-describe('skill mounting', () => {
-  it('keeps the existing order and appends newly mounted skills', () => {
-    expect(toggleSkill(['a', 'b'], 'c', true)).toEqual(['a', 'b', 'c'])
-    expect(toggleSkill(['a', 'b', 'c'], 'b', false)).toEqual(['a', 'c'])
-    expect(toggleSkill(['a', 'b'], 'a', true)).toEqual(['a', 'b'])
+describe('fixed positions', () => {
+  it('distinguishes an unfinished role from its available internal review duties', () => {
+    const partial = { status: 'stopped', implemented: false } as const
+    expect(positionStatus({ ...partial, role: 'sound_director' }).label).toBe('尚未开放')
+    expect(positionStatus({ ...partial, role: 'quality_reviewer' }).label).toBe('图片审核已停止')
+    expect(positionStatus({ ...partial, role: 'quality_reviewer', status: 'started' }).label).toBe('图片审核已启动')
+    expect(positionStatus({ ...partial, role: 'screenwriter', implemented: true }).label).toBe('已停止')
   })
 })
 
 describe('errors', () => {
   it('describes unavailable, missing, invalid and conflicting requests', () => {
     expect(describeError(new ApiError(503, 'Agent service unavailable.'))).toBe('Agent 服务暂不可用，请稍后重试。')
-    expect(describeError(new ApiError(404, 'Not found.'))).toBe('对象不存在或已被删除。')
-    expect(describeError(new ApiError(400, 'x', { name: ['不能为空'], modelId: ['未知模型'] }))).toBe('名称：不能为空\n模型：未知模型')
+    expect(describeError(new ApiError(404, 'Not found.'))).toBe('未找到请求的内容。')
+    expect(describeError(new ApiError(400, 'x', { modelId: ['未知模型'] }))).toBe('模型：未知模型')
     expect(describeError(new ApiError(409, 'Agent is still started.'))).toBe('Agent is still started.')
-  })
-})
-
-describe('versioned drafts', () => {
-  const base = { name: '编剧', modelId: 'a', prompt: 'p', skillIds: ['s1'] }
-
-  it('sends only the fields changed from the version the form opened at', () => {
-    expect(changedFields({ ...base, name: '主笔' }, base)).toEqual({ name: '主笔' })
-    expect(changedFields({ ...base, skillIds: ['s1', 's2'] }, base)).toEqual({ skillIds: ['s1', 's2'] })
-    expect(changedFields(base, base)).toEqual({})
-  })
-
-  it('moves a draft onto a newer version without losing either side and reports overlapping changes', () => {
-    const latest = { ...base, modelId: 'b', prompt: 'their prompt' }
-    const rebased = rebaseDraft({ ...base, name: '主笔', prompt: 'my prompt' }, base, latest)
-    expect(rebased.draft).toEqual({ name: '主笔', modelId: 'b', prompt: 'my prompt', skillIds: ['s1'] })
-    expect(rebased.overlapping).toEqual(['prompt'])
-    expect(changedFields(rebased.draft, latest)).toEqual({ name: '主笔', prompt: 'my prompt' })
   })
 })

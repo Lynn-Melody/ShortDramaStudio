@@ -29,7 +29,7 @@ export interface paths {
         };
         get: operations["agents_list"];
         put?: never;
-        post: operations["agents_create"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -46,7 +46,7 @@ export interface paths {
         get: operations["agent_read"];
         put?: never;
         post?: never;
-        delete: operations["agent_delete"];
+        delete?: never;
         options?: never;
         head?: never;
         patch: operations["agent_update"];
@@ -435,58 +435,21 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/skills": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["skills_list"];
-        put?: never;
-        post: operations["skills_create"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/skills/{skillId}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["skill_read"];
-        put?: never;
-        post?: never;
-        delete: operations["skill_delete"];
-        options?: never;
-        head?: never;
-        patch: operations["skill_update"];
-        trace?: never;
-    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        AgentCreate: {
-            name: string;
-            modelId: string;
-            prompt: string;
-            skillIds?: string[];
-        };
         AgentDetail: {
             /** Format: uuid */
             id: string;
             name: string;
+            role: components["schemas"]["RoleEnum"];
+            description: string;
+            implemented: boolean;
             modelId: string;
             modelName: string;
             status: components["schemas"]["AgentStatusEnum"];
             configVersion: number;
-            prompt: string;
-            skills: components["schemas"]["SkillSummary"][];
         };
         AgentInputRef: {
             assetKey: string;
@@ -549,6 +512,9 @@ export interface components {
             /** Format: uuid */
             id: string;
             name: string;
+            role: components["schemas"]["RoleEnum"];
+            description: string;
+            implemented: boolean;
             modelId: string;
             modelName: string;
             status: components["schemas"]["AgentStatusEnum"];
@@ -854,16 +820,7 @@ export interface components {
         OutcomeEnum: "completed" | "failed" | "expired" | "wait_for_children";
         PatchedAgentUpdate: {
             configVersion: number;
-            name?: string;
-            modelId?: string;
-            prompt?: string;
-            skillIds?: string[];
-        };
-        PatchedSkillUpdate: {
-            version: number;
-            name?: string;
-            description?: string;
-            content?: string;
+            modelId: string;
         };
         ProjectCreate: {
             /** @description Short drama idea. Leading and trailing spaces are removed. */
@@ -949,6 +906,19 @@ export interface components {
             blockedCount: number;
         };
         /**
+         * @description * `screenwriter` - screenwriter
+         *     * `script_reviewer` - script_reviewer
+         *     * `art_director` - art_director
+         *     * `director` - director
+         *     * `storyboard_director` - storyboard_director
+         *     * `image_producer` - image_producer
+         *     * `video_producer` - video_producer
+         *     * `sound_director` - sound_director
+         *     * `quality_reviewer` - quality_reviewer
+         * @enum {string}
+         */
+        RoleEnum: "screenwriter" | "script_reviewer" | "art_director" | "director" | "storyboard_director" | "image_producer" | "video_producer" | "sound_director" | "quality_reviewer";
+        /**
          * @description * `shared` - shared
          *     * `all` - all
          *     * `episode` - episode
@@ -982,31 +952,6 @@ export interface components {
             assetKeys: string[];
             dialogue: components["schemas"]["DialogueLine"][];
             sound: components["schemas"]["SoundCue"][];
-        };
-        SkillCreate: {
-            name: string;
-            description?: string;
-            content: string;
-        };
-        SkillDetail: {
-            /** Format: uuid */
-            id: string;
-            name: string;
-            description: string;
-            version: number;
-            content: string;
-            agents: components["schemas"]["AgentSummary"][];
-        };
-        SkillList: {
-            items: components["schemas"]["SkillSummary"][];
-            nextCursor: string | null;
-        };
-        SkillSummary: {
-            /** Format: uuid */
-            id: string;
-            name: string;
-            description: string;
-            version: number;
         };
         SoundCue: {
             cueId: string;
@@ -1282,72 +1227,6 @@ export interface operations {
             };
         };
     };
-    agents_create: {
-        parameters: {
-            query?: never;
-            header: {
-                /** @description csrfToken from GET /api/v1/session. */
-                "X-CSRFToken": string;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AgentCreate"];
-            };
-        };
-        responses: {
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentDetail"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FieldErrors"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-        };
-    };
     agent_read: {
         parameters: {
             query?: never;
@@ -1376,61 +1255,6 @@ export interface operations {
                 };
             };
             404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-        };
-    };
-    agent_delete: {
-        parameters: {
-            query?: never;
-            header: {
-                /** @description csrfToken from GET /api/v1/session. */
-                "X-CSRFToken": string;
-            };
-            path: {
-                agentId: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description No response body */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1657,6 +1481,14 @@ export interface operations {
                     "application/json": components["schemas"]["AgentDetail"];
                 };
             };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldErrors"];
+                };
+            };
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -1666,6 +1498,14 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentManagementError"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1705,6 +1545,14 @@ export interface operations {
                     "application/json": components["schemas"]["AgentDetail"];
                 };
             };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldErrors"];
+                };
+            };
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -1714,6 +1562,14 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentManagementError"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1854,6 +1710,14 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2699,295 +2563,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    skills_list: {
-        parameters: {
-            query?: {
-                /** @description nextCursor from the previous page. */
-                cursor?: string;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SkillList"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FieldErrors"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-        };
-    };
-    skills_create: {
-        parameters: {
-            query?: never;
-            header: {
-                /** @description csrfToken from GET /api/v1/session. */
-                "X-CSRFToken": string;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SkillCreate"];
-            };
-        };
-        responses: {
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SkillDetail"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FieldErrors"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-        };
-    };
-    skill_read: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                skillId: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SkillDetail"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-        };
-    };
-    skill_delete: {
-        parameters: {
-            query?: never;
-            header: {
-                /** @description csrfToken from GET /api/v1/session. */
-                "X-CSRFToken": string;
-            };
-            path: {
-                skillId: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description No response body */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-        };
-    };
-    skill_update: {
-        parameters: {
-            query?: never;
-            header: {
-                /** @description csrfToken from GET /api/v1/session. */
-                "X-CSRFToken": string;
-            };
-            path: {
-                skillId: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PatchedSkillUpdate"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SkillDetail"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FieldErrors"];
-                };
-            };
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
-                };
-            };
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentManagementError"];
                 };
             };
         };

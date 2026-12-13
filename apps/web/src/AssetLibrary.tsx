@@ -225,6 +225,8 @@ function Documents({ project, episodeId }: { project: ProjectDetail; episodeId: 
   )
 }
 
+const DELIVERY_LABELS = { video: '原声粗剪 MP4', subtitles: '字幕 WebVTT', timeline: '时间轴 JSON' }
+
 function Deliveries({ projectId, episodeId, onPreview }: {
   projectId: string
   episodeId: number | undefined
@@ -245,8 +247,8 @@ function Deliveries({ projectId, episodeId, onPreview }: {
             <div key={item.id} className="delivery-files">
               {(['video', 'subtitles', 'timeline'] as const).map(slot => (
                 <button key={slot} type="button" className="version"
-                  onClick={() => onPreview({ version: item[slot], title: `第 ${group.episode.number} 集 · ${KIND_LABELS[slot]}` })}>
-                  {slot === 'video' ? '成片' : KIND_LABELS[slot]} · {formatBytes(item[slot].sizeBytes)}
+                  onClick={() => onPreview({ version: item[slot], title: `第 ${group.episode.number} 集 · ${DELIVERY_LABELS[slot]}` })}>
+                  {DELIVERY_LABELS[slot]} · {formatBytes(item[slot].sizeBytes)}
                 </button>
               ))}
             </div>

@@ -2,8 +2,18 @@ import type { Page, Route } from '@playwright/test'
 import type { components } from '../src/api.d'
 
 type Schemas = components['schemas']
-type Agent = Omit<Schemas['AgentDetail'], 'skills'> & { skillIds: string[] }
-type Skill = Omit<Schemas['SkillDetail'], 'agents'>
+type Agent = Schemas['AgentDetail']
+const positions: [Agent['role'], string, string][] = [
+  ['screenwriter', '编剧', '撰写全剧故事和分集剧本，按审核意见定向修改。'],
+  ['script_reviewer', '剧本审核', '审核故事和剧本。'],
+  ['art_director', '美术总监', '规划视觉风格和关键素材。'],
+  ['director', '导演', '按集拆分镜头。'],
+  ['storyboard_director', '分镜导演', '负责镜头画面设计。'],
+  ['image_producer', '图片制作', '制作关键素材和首帧。'],
+  ['video_producer', '视频制作', '制作带声视频。'],
+  ['sound_director', '配音音效', '配音音效尚未开放。'],
+  ['quality_reviewer', '质量审核', '审核素材提示词与候选图片，成片质量审核尚未开放。'],
+]
 type Session = Schemas['AgentSession'] & { agentId: string; turns: Schemas['AgentTurn'][] }
 
 const OPEN = new Set(['queued', 'running', 'reconciling'])
@@ -17,8 +27,6 @@ const now = () => new Date((clock += 60_000)).toISOString()
  */
 export class AgentFake {
   readonly models = [{ id: 'fixture-text-a', name: '测试模型 A' }, { id: 'fixture-text-b', name: '测试模型 B' }]
-  agents: Agent[] = []
-  skills: Skill[] = []
   sessions: Session[] = []
   /** Status to answer every Agent call with, e.g. 503 while the service is down. */
   outage: number | null = null
@@ -29,38 +37,27 @@ export class AgentFake {
     return `00000000-0000-4000-8000-${(++this.ids).toString().padStart(12, '0')}`
   }
 
-  addSkill(name: string, content = `${name}的技能正文`, description = '') {
-    const skill: Skill = { id: this.id(), name, description, content, version: 1 }
-    this.skills.push(skill)
-    return skill
-  }
+  readonly agents: Agent[] = positions.map(([role, name, description]) => ({
+    id: this.id(), role, name, description, implemented: !['sound_director', 'quality_reviewer'].includes(role),
+    modelId: '', modelName: '', status: 'stopped', configVersion: 1,
+  }))
 
-  addAgent(name: string, options: { status?: Agent['status']; skillIds?: string[] } = {}) {
-    const agent: Agent = {
-      id: this.id(), name, modelId: this.models[0].id, modelName: this.models[0].name, prompt: `${name}的提示词`,
-      status: options.status ?? 'stopped', configVersion: 1, skillIds: options.skillIds ?? [],
-    }
-    this.agents.push(agent)
-    return agent
-  }
-
-  agentNamed(name: string) {
-    const agent = this.agents.find(item => item.name === name)
-    if (!agent) throw new Error(`No agent ${name}`)
+  position(role: Agent['role'], started = false) {
+    const agent = this.agents.find(item => item.role === role)!
+    if (started) Object.assign(agent, { modelId: this.models[0].id, modelName: this.models[0].name, status: 'started' })
     return agent
   }
 
   /** An upstream request. Returns the new turn; rejects like the service when the agent is stopped. */
-  request(agentId: string, prompt: string, sessionName = '') {
+  request(agentId: string, prompt: string, sessionName: string) {
     const agent = this.agents.find(item => item.id === agentId)!
     if (agent.status !== 'started') throw new Error('Agent is stopped')
     const own = this.sessions.filter(item => item.agentId === agentId)
     const requested = sessionName.trim()
-    let session = requested ? own.find(item => item.name === requested) : undefined
+    if (!requested) throw new Error('Session name is required')
+    let session = own.find(item => item.name === requested)
     if (!session) {
-      const base = requested || Array.from(prompt.trim().replace(/\s+/gu, ' ')).slice(0, 18).join('')
-      let name = base
-      for (let index = 2; own.some(item => item.name === name); index++) name = `${base} (${index})`
+      const name = requested
       session = { id: this.id(), agentId, name, lastActivityAt: now(), status: 'processing', turns: [] }
       this.sessions.push(session)
     }
@@ -93,24 +90,6 @@ export class AgentFake {
       : last?.status === 'failed' ? 'failed' : last?.status === 'expired' ? 'expired' : 'succeeded'
   }
 
-  private summary = (agent: Agent): Schemas['AgentSummary'] => ({
-    id: agent.id, name: agent.name, modelId: agent.modelId, modelName: agent.modelName,
-    status: agent.status, configVersion: agent.configVersion,
-  })
-
-  private skillSummary = (skill: Skill): Schemas['SkillSummary'] => ({
-    id: skill.id, name: skill.name, description: skill.description, version: skill.version,
-  })
-
-  private agentDetail = (agent: Agent): Schemas['AgentDetail'] => ({
-    ...this.summary(agent), prompt: agent.prompt,
-    skills: agent.skillIds.map(id => this.skillSummary(this.skills.find(skill => skill.id === id)!)),
-  })
-
-  private skillDetail = (skill: Skill): Schemas['SkillDetail'] => ({
-    ...skill, agents: this.agents.filter(agent => agent.skillIds.includes(skill.id)).map(this.summary),
-  })
-
   private page<T>(items: T[], url: URL) {
     const start = Number(url.searchParams.get('cursor') ?? 0)
     const size = this.pageSize
@@ -133,7 +112,6 @@ export class AgentFake {
     return { items: all.slice(start, end).reverse(), nextCursor: start > 0 ? String(start + 1) : null, hasMoreAfter: false }
   }
 
-  /** Conflicts carry the service's stable codes (stale_version, agent_started, agent_busy, skill_mounted). */
   private conflict(route: Route, code: string, detail: string) {
     return route.fulfill({ status: 409, json: { code, detail } })
   }
@@ -142,7 +120,7 @@ export class AgentFake {
     await page.route('**/api/v1/session', route => route.fulfill({ json: { authenticated: true, username, csrfToken: 'fixture' } }))
     await page.route('**/api/v1/projects?*', route => route.fulfill({ json: { results: [], nextCursor: null } }))
     await page.route('**/api/v1/projects', route => route.fulfill({ json: { results: [], nextCursor: null } }))
-    await page.route(/\/api\/v1\/(agents|skills|agent-models)(\/|\?|$)/, route => this.handle(route))
+    await page.route(/\/api\/v1\/(agents|agent-models)(\/|\?|$)/, route => this.handle(route))
   }
 
   private async handle(route: Route) {
@@ -155,36 +133,9 @@ export class AgentFake {
     const missing = () => route.fulfill({ status: 404, json: { detail: 'Not found.' } })
 
     if (parts[0] === 'agent-models') return route.fulfill({ json: { items: this.models } })
-    if (parts[0] === 'skills') {
-      if (parts.length === 1) {
-        if (method === 'POST') {
-          const skill = this.addSkill(body.name, body.content, body.description ?? '')
-          return route.fulfill({ status: 201, json: this.skillDetail(skill) })
-        }
-        return route.fulfill({ json: this.page(this.skills.map(this.skillSummary), url) })
-      }
-      const skill = this.skills.find(item => item.id === parts[1])
-      if (!skill) return missing()
-      if (method === 'PATCH') {
-        if (body.version !== skill.version) return this.conflict(route, 'stale_version', 'Skill has changed. Reload it before saving.')
-        Object.assign(skill, pick(body, ['name', 'description', 'content']), { version: skill.version + 1 })
-      }
-      if (method === 'DELETE') {
-        if (this.agents.some(agent => agent.skillIds.includes(skill.id))) return this.conflict(route, 'skill_mounted', 'Detach the skill from all Agents before deleting it.')
-        this.skills = this.skills.filter(item => item !== skill)
-        return route.fulfill({ status: 204 })
-      }
-      return route.fulfill({ json: this.skillDetail(skill) })
-    }
-
     if (parts.length === 1) {
-      if (method === 'POST') {
-        const model = this.models.find(item => item.id === body.modelId)!
-        const agent = this.addAgent(body.name, { skillIds: body.skillIds ?? [] })
-        Object.assign(agent, { prompt: body.prompt, modelId: model.id, modelName: model.name })
-        return route.fulfill({ status: 201, json: this.agentDetail(agent) })
-      }
-      return route.fulfill({ json: this.page(this.agents.map(this.summary), url) })
+      if (method !== 'GET') return route.fulfill({ status: 405 })
+      return route.fulfill({ json: this.page(this.agents, url) })
     }
     const agent = this.agents.find(item => item.id === parts[1])
     if (!agent) return missing()
@@ -195,28 +146,19 @@ export class AgentFake {
       return session ? route.fulfill({ json: this.turns(session, url) }) : missing()
     }
     if (parts[2] === 'start' || parts[2] === 'stop') {
+      if (method !== 'POST') return route.fulfill({ status: 405 })
+      if (parts[2] === 'start' && (!agent.modelId || agent.role === 'sound_director')) {
+        return this.conflict(route, 'unavailable', '岗位暂不可启动。')
+      }
       agent.status = parts[2] === 'start' ? 'started' : 'stopped'
-      return route.fulfill({ json: this.agentDetail(agent) })
+      return route.fulfill({ json: agent })
     }
     if (method === 'PATCH') {
-      if (body.configVersion !== agent.configVersion) return this.conflict(route, 'stale_version', 'Agent configuration has changed. Reload it before saving.')
-      const model = body.modelId ? this.models.find(item => item.id === body.modelId)! : undefined
-      Object.assign(agent, pick(body, ['name', 'prompt', 'skillIds']), model ? { modelId: model.id, modelName: model.name } : {},
-        { configVersion: agent.configVersion + 1 })
-    }
-    if (method === 'DELETE') {
-      if (agent.status === 'started') return this.conflict(route, 'agent_started', 'Stop the Agent before deleting it.')
-      if (this.sessionsOf(agent.id).some(session => session.status === 'processing')) {
-        return this.conflict(route, 'agent_busy', 'The Agent still has unfinished or unverified runs.')
-      }
-      this.agents = this.agents.filter(item => item !== agent)
-      this.sessions = this.sessions.filter(item => item.agentId !== agent.id)
-      return route.fulfill({ status: 204 })
-    }
-    return route.fulfill({ json: this.agentDetail(agent) })
+      if (body.configVersion !== agent.configVersion) return this.conflict(route, 'stale_version', '请重新读取配置。')
+      const model = this.models.find(item => item.id === body.modelId)
+      if (!model || Object.keys(body).length !== 2) return route.fulfill({ status: 400, json: { modelId: ['配置无效'] } })
+      Object.assign(agent, { modelId: model.id, modelName: model.name, configVersion: agent.configVersion + 1 })
+    } else if (method !== 'GET') return route.fulfill({ status: 405 })
+    return route.fulfill({ json: agent })
   }
-}
-
-function pick(body: Record<string, unknown>, keys: string[]) {
-  return Object.fromEntries(keys.filter(key => key in body).map(key => [key, body[key]]))
 }

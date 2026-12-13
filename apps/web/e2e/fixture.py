@@ -1,12 +1,17 @@
 """Browser-test fixture, piped to `manage.py shell` in the API environment.
 
-It creates the test account and stands in for the fixed sample n8n workflows: it accepts a
-project's dispatched workflow executions and submits the fixed two-episode, four-shot results
-used by the backend production tests. Media goes through the T04 upload grant into private
-storage, so the workbench previews real signed objects.
+Use only with the isolated Compose override. The worker runs local decisions, and this fixture
+leases managed dispatches for one test project without submitting anything to a provider.
 """
 
-import json
+import os
+from datetime import timedelta
+from uuid import uuid4
+
+import httpx
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
 import struct
 import sys
 import zlib
@@ -21,10 +26,10 @@ from django.contrib.auth import get_user_model  # noqa: E402
 from media.uploads import authorize_upload  # noqa: E402
 from media.storage import storage_client  # noqa: E402
 from media.workflow_outputs import prepare_workflow_outputs  # noqa: E402
-from scheduler.models import Execution, ExecutionState, Task, TaskState  # noqa: E402
-from scheduler.tasks import Completed, Failed  # noqa: E402
+from scheduler.models import Dispatch, DispatchKind, Execution, ExecutionState, Task, TaskState  # noqa: E402
+from scheduler.tasks import Failed  # noqa: E402
 from scheduler.worker import configured_scheduler  # noqa: E402
-from test_production import fake_result  # noqa: E402
+from professional_sample import prepare_sample  # noqa: E402
 
 USERNAME = "e2e-director"
 PASSWORD = "e2e-studio-password"
@@ -53,6 +58,18 @@ CONTENT_TYPES = {
 
 
 def ensure_user():
+    with httpx.Client(base_url=settings.AGENT_SERVICE_URL + "/internal/v1/manage/", trust_env=False,
+                      headers={"Authorization": "Bearer " + settings.AGENT_MANAGEMENT_TOKEN}) as client:
+        agents = client.get("agents").raise_for_status().json()["items"]
+        assert len(agents) == 9
+        for agent in agents:
+            if agent["role"] == "sound_director":
+                continue
+            path = f"agents/{agent['id']}"
+            if agent["modelId"] != "browser":
+                client.patch(path, json={"configVersion": agent["configVersion"], "modelId": "browser"}).raise_for_status()
+            if agent["status"] != "started":
+                client.post(path + "/start").raise_for_status()
     user, _ = get_user_model().objects.get_or_create(username=USERNAME)
     user.set_password(PASSWORD)
     user.save()
@@ -68,6 +85,7 @@ def _upload(execution, outputs):
             grant = authorize_upload(execution, slot=item["slot"], size_bytes=len(body), content_type=content_type)
             upload = execution.uploads.get(pk=grant["uploadId"])
             client.put_object(Bucket=upload.bucket, Key=upload.object_key, Body=body, ContentType=content_type)
+            yield item["uploadId"], grant["uploadId"]
             item["uploadId"] = grant["uploadId"]
 
 
@@ -75,23 +93,35 @@ def advance(project_id, task_types=None, fail=None):
     """Answer every dispatched workflow of the project once, optionally limited to task types."""
     scheduler = configured_scheduler()
     done = []
-    executions = (
-        Execution.objects.filter(task__schedule_id=project_id, state__in=[ExecutionState.QUEUED, ExecutionState.ACCEPTED],
-                                 dispatches__kind="workflow")
-        .select_related("task").order_by("started_at").distinct()
+    dispatches = Dispatch.objects.filter(
+        kind=DispatchKind.MANAGED, delivered_at=None, execution__task__schedule_id=project_id,
+        execution__state=ExecutionState.ACCEPTED, lease_id=None,
     )
-    for execution in executions:
+    if task_types:
+        dispatches = dispatches.filter(execution__task__task_type__in=task_types)
+    for pk in list(dispatches.values_list("pk", flat=True)):
+        with transaction.atomic():
+            dispatch = dispatches.select_for_update().select_related("execution__task").get(pk=pk)
+            dispatch.lease_id = uuid4()
+            dispatch.lease_until = timezone.now() + timedelta(minutes=1)
+            dispatch.save(update_fields=["lease_id", "lease_until"])
+            if not scheduler.begin_managed_workflow(dispatch):
+                raise RuntimeError("Managed fixture lease was rejected")
+        execution = dispatch.execution
         task = execution.task
-        if task.current_execution_id != execution.pk or (task_types and task.task_type not in task_types):
-            continue
-        if scheduler.accept_workflow(execution.pk).status not in ("accepted", "already_accepted"):
-            continue
         if fail == task.task_type:
-            outcome = Failed("fixture_rejected", "The fixture workflow rejected this request")
+            outcome = Failed("fixture_rejected", "The fixture rejected this request")
         else:
-            outcome = fake_result(task.task_type, execution.snapshot["input"])
-            _upload(execution, outcome.output["outputs"])
-        status = scheduler.submit_workflow_result(execution.pk, outcome, prepare_outputs=prepare_workflow_outputs)
+            outcome = prepare_sample(dispatch)
+            for old_id, new_id in _upload(execution, outcome.output.get("outputs", [])):
+                for records in outcome.output["data"].get("imageProduction", {}).values():
+                    for record in records:
+                        if record.get("uploadId") == old_id:
+                            record["uploadId"] = new_id
+        status = scheduler.submit_workflow_result(
+            execution.pk, outcome, managed_lease=dispatch.lease_id, prepare_outputs=prepare_workflow_outputs,
+        )
+        assert status == "applied"
         done.append({"taskType": task.task_type, "status": status})
     return done
 
@@ -107,6 +137,8 @@ def state(project_id):
 
 
 def run(command):
+    if os.getenv("STUDIO_BROWSER_FIXTURE") != "1":
+        raise RuntimeError("Start the isolated compose.e2e.yaml stack first.")
     action = command["action"]
     if action == "user":
         return ensure_user()

@@ -10,20 +10,17 @@ for (const file of ['docs/production-flow.md', 'docs/product-design.md']) {
   test(`${file} keeps the agreed shot workflow consistent`, () => {
     const text = readFileSync(resolve(__dirname, '..', file), 'utf8');
     assert.ok(text.includes('制作所有分镜'));
+    assert.match(text, /每镜只创建「制作分镜视频」/);
+    assert.match(text, /粗剪 MP4、镜头级 WebVTT 字幕和 JSON 时间轴/);
+    assert.doesNotMatch(text, /制作分镜对话音频|制作音频 n8n 工作流/);
+    assert.match(text, /成片质量审核尚未实现/);
     assert.ok(!text.includes('生成所有分镜视频及音频'));
-    assert.match(text, /无输入对话[\s\S]*?直接完成/);
-    assert.match(text, /对话音频任务完成后，再并行创建「制作分镜视频」[和与]「制作分镜音效」/);
-    assert.match(text, /视频[和与]音效[\s\S]*?全部完成后/);
-    assert.match(text, /所有分镜完成后[，进]/);
-    assert.ok(text.includes('`dialogue`'));
-    assert.ok(text.includes('`sound`'));
-    assert.match(text, /同一条「制作音频 n8n 工作流」/);
   });
 }
 
 test('production rules document independent cuts and versioned continuation inputs', () => {
   const flow = readFileSync(resolve(__dirname, 'production-flow.md'), 'utf8');
-  const section = flow.match(/^### 分镜视频的衔接\r?\n([\s\S]*?)^### /m)?.[1];
+  const section = flow.match(/^### 分镜视频的衔接\r?\n([\s\S]*?)^##+ /m)?.[1];
   assert.ok(section);
   assert.match(section, /普通切镜是默认方式[\s\S]*?自己采用的分镜图作首帧[\s\S]*?可并行生成/);
   assert.match(section, /续拍需明确标记[\s\S]*?整个分镜任务等待上一镜完成[\s\S]*?视频版本选定[\s\S]*?FFmpeg[\s\S]*?作为后镜的首帧/);
@@ -154,7 +151,6 @@ test('PR CI selects documentation checks or the cached test jobs', () => {
   assert.match(quick, /git diff --check HEAD\^1 HEAD/);
   assert.match(quick, /docker\/bake-action@v6[\s\S]*?targets: api[\s\S]*?api\.cache-from=type=gha,scope=python/);
   assert.match(quick, /docker run --rm --network host[\s\S]*STUDIO_DB_HOST=127\.0\.0\.1 short-drama-studio-python:dev/);
-  assert.match(quick, /source=\$GITHUB_WORKSPACE\/workflows\/n8n\/t08,target=\/workspace\/workflows\/n8n\/t08,readonly/);
   assert.match(quick, /^ {12}pytest\s*$/m);
   assert.match(quick, /key: pnpm-.*hashFiles\('apps\/web\/pnpm-lock.yaml'\)/);
   assert.doesNotMatch(quick, /docker compose|test:e2e/);
@@ -162,21 +158,21 @@ test('PR CI selects documentation checks or the cached test jobs', () => {
   assert.ok(fullPattern);
   const fullStack = new RegExp(fullPattern);
   for (const path of ['compose.yaml', 'infra/python.Dockerfile', 'apps/agents/urls.py', 'apps/render/urls.py',
-    'workflows/n8n/README.md', 'pyproject.toml', 'uv.lock', '.python-version', '.dockerignore',
+    'compose.e2e.yaml', 'pyproject.toml', 'uv.lock', '.python-version', '.dockerignore',
     '.github/workflows/development.yml']) {
     assert.match(path, fullStack, path);
   }
   for (const path of ['apps/backend/scheduler/service.py', 'apps/web/src/main.tsx', 'docs/production-flow.test.cjs']) {
     assert.doesNotMatch(path, fullStack, path);
   }
-  assert.match(verify, /services=postgres minio api worker web/);
+  assert.match(verify, /services=postgres minio api worker agents web/);
   assert.match(verify, /key: studio-minio-v1-.*hashFiles\('infra\/minio.Dockerfile'\)/);
   assert.match(verify, /docker image load -i/);
   assert.match(verify, /targets: \$\{\{ steps.stack.outputs.targets \}\}/);
   for (const target of ['api', 'render', 'web']) {
     assert.match(verify, new RegExp(String.raw`${target}\.cache-to=type=gha,scope=`));
   }
-  assert.match(verify, /name: Start development stack\s+if: needs.scope.outputs.docs-only == 'false' && github.event_name != 'push'\s+run: docker compose up --no-build --wait/);
+  assert.match(verify, /name: Start development stack\s+if: needs.scope.outputs.docs-only == 'false' && github.event_name != 'push'\s+run: docker compose -f compose.yaml -f compose.e2e.yaml up --no-build --wait/);
   assert.match(verify, /name: Check object storage\s+if: needs.scope.outputs.docs-only == 'false' && github.event_name != 'push'\s+run: \|\s+docker compose run --rm --no-deps storage-init\s+docker compose exec -T api pytest apps\/backend\/tests\/test_storage.py/);
   assert.match(verify, /PLAYWRIGHT_CHANNEL: chrome[\s\S]*?pnpm test:e2e/);
   const compose = readFileSync(resolve(root, 'compose.yaml'), 'utf8');
@@ -213,7 +209,7 @@ test('technical design retains agreed generic lifecycle and equal-weight progres
 
 test('technical design closes the reviewed scheduling gaps', () => {
   const text = readFileSync(resolve(__dirname, 'technical-design.md'), 'utf8');
-  for (const term of ['on_workflow_result(result)', '无副作用', 'max_attempts', 'retry_at', 'blocked_reason', '晚到收养', '/status', 'FFmpeg', 'MinIO', '首版不做', 'child_output']) {
+  for (const term of ['on_workflow_result(result)', '无副作用', 'max_attempts', 'retry_at', 'blocked_reason', '晚到收养', '原生执行器', 'FFmpeg', 'MinIO', '首版不做', 'child_output']) {
     assert.ok(text.includes(term), term);
   }
   assert.ok(!text.includes('失败或已超时的任务可重试'));
