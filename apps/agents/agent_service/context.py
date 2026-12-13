@@ -49,7 +49,7 @@ def plan(run):
     required_turns = set(snapshot["preserveTurns"])
     pinned = [row for row in history if row["turnNo"] in required_turns]
     base = {
-        "systemPrompt": snapshot["systemPrompt"], "skills": snapshot["skills"], "fixedInput": snapshot["fixedInput"],
+        "systemPrompt": snapshot["systemPrompt"], "fixedInput": snapshot["fixedInput"],
         "inputRefs": snapshot["inputRefs"], "prompt": snapshot["prompt"], "role": snapshot["role"],
         "schema": snapshot["schema"], "history": [], "summary": None,
     }
@@ -61,7 +61,7 @@ def plan(run):
     required_turns.update(row["turnNo"] for row in history[-RECENT_TURNS:])
     recent = [row for row in history if row["turnNo"] in required_turns]
     if not _fits({**base, "history": recent}, model):
-        if snapshot["role"] not in ("director", "storyboard_director", "video_producer") or not snapshot.get("productionPromptVersion"):
+        if snapshot["role"] not in ("director", "storyboard_director", "video_producer"):
             raise ContextLimit
         # Published shot workflows receive their authoritative inputs again. Compact unpinned drafts.
         required_turns = set(snapshot["preserveTurns"])
@@ -126,8 +126,7 @@ def manifest(run, payload, phase, summary=None):
     used_summary = payload.get("summary")
     return {
         "phase": phase, "configVersion": snapshot["configVersion"], "modelId": snapshot["model"]["id"],
-        **({"productionPromptVersion": snapshot["productionPromptVersion"]} if "productionPromptVersion" in snapshot else {}),
-        "skillVersions": [{"id": skill["id"], "version": skill["version"]} for skill in snapshot["skills"]],
+        "productionPromptVersion": snapshot["productionPromptVersion"],
         "inputRefs": snapshot["inputRefs"], "historyTurns": [row["turnNo"] for row in payload.get("history", [])],
         "summarySourceTurns": sorted({
             turn for item in (payload.get("summary") or {}).get("items", []) for turn in item["sourceTurns"]

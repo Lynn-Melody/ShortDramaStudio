@@ -17,11 +17,13 @@ from rest_framework.test import APIClient
 
 from agent_service import image_producer, intake, queue
 from agent_service.adapters import Evidence, FixedAdapter
-from agent_service.models import Attempt, Run, Summary
+from agent_service.models import Agent, AgentConfig, Attempt, Run, Summary
+from agent_service.output_schemas import ROLE_VERSIONS
 from agent_service.platform import PlatformClient, PlatformUnavailable
 from agent_service.worker import Worker
 from contracts.agent_platform_v1 import MAX_REVIEW_IMAGE_BYTES
-from contracts.agent_run_v1 import AgentRunRequest
+from contracts.agent_management_v1 import POSITIONS
+from contracts.agent_run_v1 import RUN_POSITIONS, AgentRunRequest
 from contracts.production_v1 import validated
 
 
@@ -61,17 +63,21 @@ def harness(settings, monkeypatch, transactional_db):
     settings.AGENT_PLATFORM_TOKEN = "platform"
     settings.AGENT_MODEL_REGISTRY = {"fixed": {
         "name": "Fixed", "adapter": "fixed", "pool": "shared", "provider": "fixed",
-        "parallelism": 2, "response": {"reply": "Fixed reply"},
+        "parallelism": 2, "response": {"script": "Fixed reply", "nextEpisodeHandoff": ""},
     }}
-    settings.AGENT_ROLE_REGISTRY = {"screenwriter": {"1": SCHEMA}}
+    # transactional_db flushes data between tests, including migration seeds.
+    for role in POSITIONS:
+        agent, _ = Agent.objects.get_or_create(role=role)
+        AgentConfig.objects.get_or_create(agent=agent, version=1)
     return platform, APIClient(HTTP_AUTHORIZATION="Bearer management"), APIClient(HTTP_AUTHORIZATION="Bearer runs")
 
 
-def create_agent(client, skills=()):
-    response = client.post(f"{MANAGE}/agents", {
-        "name": "Writer", "modelId": "fixed", "prompt": "original", "skillIds": skills,
+def activate(client, role="screenwriter"):
+    agent = Agent.objects.get(role=RUN_POSITIONS[role])
+    response = client.patch(f"{MANAGE}/agents/{agent.id}", {
+        "modelId": "fixed", "configVersion": agent.config_version,
     }, format="json")
-    assert response.status_code == 201, response.json()
+    assert response.status_code == 200, response.json()
     data = response.json()
     assert data["status"] == "stopped"
     assert client.post(f"{MANAGE}/agents/{data['id']}/start").json()["status"] == "started"
@@ -82,6 +88,7 @@ def request(agent_id, platform, **kwargs):
     return {
         "schemaVersion": "1", "executionId": str(uuid4()), "taskId": str(uuid4()), "projectId": str(uuid4()),
         "deadlineAt": platform.deadline.isoformat(), "agentId": agent_id,
+        "stepVersion": "episode-script-draft-v2", "sessionName": str(uuid4()),
         "role": "screenwriter", "stepKey": "write", "prompt": "Write a short scene.", **kwargs,
     }
 
@@ -96,11 +103,16 @@ def scope(body):
     return {key: body[key] for key in ("schemaVersion", "projectId", "taskId")}
 
 
-@pytest.mark.parametrize("role, version", [("image_reviewer", "1"), ("image_producer", image_producer.CHECK_VERSION)])
+@pytest.mark.parametrize("role, version", [
+    ("image_reviewer", "global-image-review-v2"), ("image_producer", image_producer.CHECK_VERSION),
+])
 def test_image_agents_read_the_authorized_upload_and_pass_actual_bytes(harness, settings, monkeypatch, role, version):
     platform, manage, runner = harness
-    settings.AGENT_ROLE_REGISTRY[role] = {version: SCHEMA}
-    agent = create_agent(manage)
+    settings.AGENT_MODEL_REGISTRY["fixed"].update(
+        capabilities=["text", "image"], response={"decision": "pass", "issues": []}
+        if role == "image_reviewer" else {"outcome": "consistent", "findings": []},
+    )
+    agent = activate(manage, role)
     body = request(agent, platform, role=role, stepVersion=version)
     assert runner.post(RUNS, body, format="json").status_code == 400
 
@@ -111,7 +123,7 @@ def test_image_agents_read_the_authorized_upload_and_pass_actual_bytes(harness, 
         "fixedInput": {"candidateUploadId": candidate, "imageProductionAgentId": agent},
     })
     if role == "image_producer":
-        rejected = runner.post(RUNS, {**body, "agentId": create_agent(manage)}, format="json")
+        rejected = runner.post(RUNS, {**body, "agentId": activate(manage)}, format="json")
         assert rejected.status_code == 400
     raw = b"image-file-payload"
     read_url = "http://object-storage:9000/private/test.png"
@@ -145,15 +157,15 @@ def test_image_agents_read_the_authorized_upload_and_pass_actual_bytes(harness, 
     assert "base64" not in str(saved.snapshot) and read_url not in str(saved.snapshot)
     if role == "image_producer":
         assert saved.snapshot["productionPromptVersion"] == image_producer.PROMPT_VERSION
-        assert "生产协作规则" in saved.snapshot["systemPrompt"] and not saved.snapshot["skills"]
+    assert "生产协作规则" in saved.snapshot["systemPrompt"] and "skills" not in saved.snapshot
 
 
 def test_image_reviewer_adds_full_size_views_within_the_byte_budget(harness, settings, monkeypatch):
     platform, manage, runner = harness
-    settings.AGENT_ROLE_REGISTRY["image_reviewer"] = {"1": SCHEMA}
+    settings.AGENT_MODEL_REGISTRY["fixed"]["response"] = {"decision": "pass", "issues": []}
     settings.AGENT_MODEL_REGISTRY["fixed"]["capabilities"] = ["text", "image"]
-    agent = create_agent(manage)
-    body = request(agent, platform, role="image_reviewer")
+    agent = activate(manage, "image_reviewer")
+    body = request(agent, platform, role="image_reviewer", stepVersion="global-image-review-v2")
     candidate, front, side = (str(uuid4()) for _ in range(3))
     views = [{"view": "front", "uploadId": front}, {"view": "side", "uploadId": side}]
     monkeypatch.setattr(PlatformClient, "context", lambda self, *args, **kwargs: {
@@ -197,14 +209,10 @@ def test_image_review_views_are_validated_against_the_current_candidate(
     platform, manage, runner = harness
     model = settings.AGENT_MODEL_REGISTRY["fixed"]
     model["capabilities"] = ["text", "image"]
-    model["response"] = {"decision": "revise", "issues": [{"view": returned_view}]}
-    schema = {"type": "object", "required": ["decision", "issues"], "properties": {
-        "decision": {"const": "revise"},
-        "issues": {"type": "array", "items": {"properties": {
-            "view": {"enum": ["front", "overview", "all"]},
-        }}},
-    }}
-    settings.AGENT_ROLE_REGISTRY["image_reviewer"] = {"1": schema}
+    model["response"] = {"decision": "revise", "issues": [{
+        "view": returned_view, "criterion": "color", "location": "face", "evidence": "blue", "acceptance": "red",
+    }]}
+    schema = ROLE_VERSIONS["image_reviewer"]["global-image-review-v2"]
     fixed = {"candidateUploadId": str(uuid4())}
     if views:
         fixed["imageReviewViews"] = views
@@ -212,7 +220,8 @@ def test_image_review_views_are_validated_against_the_current_candidate(
         **platform.context(*args, **kwargs), "fixedInput": fixed,
     })
     monkeypatch.setattr(PlatformClient, "review_images", lambda self, run: [])
-    run = post_run(runner, request(create_agent(manage), platform, role="image_reviewer"))
+    run = post_run(runner, request(activate(manage, "image_reviewer"), platform,
+                                  role="image_reviewer", stepVersion="global-image-review-v2"))
     assert Worker().tick()
     saved = Run.objects.get(pk=run["id"])
     assert saved.status == status
@@ -224,38 +233,67 @@ def test_image_review_views_are_validated_against_the_current_candidate(
         assert saved.result["data"] == model["response"]
 
 
-def test_management_snapshots_history_and_stopped_replay(harness):
+def test_fixed_roles_and_binding_guards(harness, settings):
     platform, manage, runner = harness
-    skill = manage.post(f"{MANAGE}/skills", {"name": "Formatting", "content": "old"}, format="json").json()
-    first_id = create_agent(manage, [skill["id"]])
-    second_id = create_agent(manage, [skill["id"]])
+    base = f"{MANAGE}/agents"
+    rows = {row["role"]: row for row in manage.get(base).json()["items"]}
+    assert rows.keys() == POSITIONS.keys()
+    assert {k for k, v in rows.items() if not v["implemented"]} == {"quality_reviewer", "sound_director"}
+    assert all(row["description"] and not row["modelId"] for row in rows.values())
+    assert manage.post(base, {}, format="json").status_code == 405
+    assert manage.get(f"{MANAGE}/skills").status_code == 404
+    url = f"{base}/{rows['screenwriter']['id']}"
+    assert manage.delete(url).status_code == 405
+    assert manage.post(f"{url}/start").status_code == 409
+    update = {"configVersion": 1, "modelId": "fixed"}
+    for field in ("name", "role", "prompt", "skillIds"):
+        assert manage.patch(url, {**update, field: "ignored"}, format="json").status_code == 400
+    for role in ("image_producer", "quality_reviewer", "video_producer"):
+        assert manage.patch(f"{base}/{rows[role]['id']}", update, format="json").status_code == 400
+    sound = f"{base}/{rows['sound_director']['id']}"
+    assert manage.patch(sound, update, format="json").status_code == 200
+    assert manage.post(f"{sound}/start").status_code == 409
+    body = request(activate(manage), platform)
+    for change in ({"stepVersion": "episode-script-draft-v1"}, {"role": "director", "stepVersion": "episode-breakdown-v4"},
+                   {"role": "sound_director"}, {"role": "quality_reviewer"}):
+        assert runner.post(RUNS, {**body, **change}, format="json").status_code == 400
+    post_run(runner, body)
+    other_task = {**body, "executionId": str(uuid4()), "taskId": str(uuid4())}
+    assert runner.post(RUNS, other_task, format="json").json()["code"] == "session_mismatch"
+    settings.AGENT_MODEL_REGISTRY = {}
+    assert manage.get(url).json()["status"] == "stopped"
+    assert runner.post(RUNS, {**body, "stepKey": "new"}, format="json").json()["code"] == "agent_model_unavailable"
+
+
+def test_management_snapshots_history_and_stopped_replay(harness, settings):
+    platform, manage, runner = harness
+    first_id = activate(manage)
+    second_id = activate(manage, "script_reviewer")
     assert APIClient().get(f"{MANAGE}/agent-models").status_code == 401
     assert manage.get(f"{MANAGE}/agent-models").json() == {"items": [{"id": "fixed", "name": "Fixed"}]}
-    skill_url = f"{MANAGE}/skills/{skill['id']}"
-    assert len(manage.get(skill_url).json()["agents"]) == 2
-    assert manage.delete(skill_url).json()["code"] == "skill_mounted"
 
     first_body = request(first_id, platform, sessionName="Project A")
     first = post_run(runner, first_body)
     agent_url = f"{MANAGE}/agents/{first_id}"
-    assert manage.patch(agent_url, {"configVersion": 1, "prompt": "updated"}, format="json").status_code == 200
-    assert manage.patch(agent_url, {"configVersion": 1, "prompt": "stale"}, format="json").json()["code"] == "stale_version"
-    assert manage.patch(skill_url, {"version": 1, "content": "new"}, format="json").json()["version"] == 2
+    settings.AGENT_MODEL_REGISTRY["other"] = {**settings.AGENT_MODEL_REGISTRY["fixed"], "name": "Other"}
+    update = {"configVersion": 2, "modelId": "other"}
+    assert manage.patch(agent_url, update, format="json").status_code == 200
+    assert manage.patch(agent_url, update, format="json").json()["code"] == "stale_version"
 
     second = post_run(runner, {**first_body, "stepKey": "revise"})
-    cross_agent = post_run(runner, request(second_id, platform, sessionName="Project A"))
+    cross_agent = post_run(runner, request(second_id, platform, sessionName="Project A",
+                                           role="script_reviewer", stepVersion="episode-script-review-v3"))
     assert first["sessionId"] == second["sessionId"] != cross_agent["sessionId"]
     snapshots = [Run.objects.get(pk=item["id"]).snapshot for item in (first, second, cross_agent)]
-    assert [(item["systemPrompt"], item["skills"][0]["content"]) for item in snapshots] == [
-        ("original", "old"), ("updated", "new"), ("original", "new"),
-    ]
+    assert [item["model"]["id"] for item in snapshots] == ["fixed", "other", "fixed"]
+    assert all("skills" not in item for item in snapshots)
 
     manage.post(f"{agent_url}/stop")
     platform.unavailable = True
     replay = runner.post(RUNS, first_body, format="json")
     assert replay.status_code == 200 and replay.json()["id"] == first["id"]
     assert runner.post(RUNS, {**first_body, "prompt": "changed"}, format="json").status_code == 409
-    assert manage.delete(agent_url).json()["code"] == "agent_busy"
+    assert manage.delete(agent_url).status_code == 405
     platform.unavailable = False
     assert runner.post(RUNS, {**first_body, "stepKey": "new"}, format="json").json()["code"] == "agent_stopped"
     assert runner.get(f"{RUNS}/{first['id']}", {**scope(first_body), "taskId": str(uuid4())}).status_code == 404
@@ -269,17 +307,13 @@ def test_management_snapshots_history_and_stopped_replay(harness):
     assert [turn["turnNo"] for turn in latest["items"]] == [2]
     assert manage.get(turn_url, {"cursor": latest["nextCursor"]}).json()["items"][0]["id"] == first["turnId"]
     assert manage.get(turn_url, {"fromTurn": 1, "limit": 1}).json()["hasMoreAfter"]
-    assert manage.get(turn_url, {"afterTurn": 1}).json()["items"][0]["reply"] == "Fixed reply"
+    assert "Fixed reply" in manage.get(turn_url, {"afterTurn": 1}).json()["items"][0]["reply"]
     assert manage.get(f"{MANAGE}/agents/{second_id}/sessions/{first['sessionId']}/turns").status_code == 404
-    assert manage.delete(agent_url).status_code == 204
-    assert runner.post(RUNS, first_body, format="json").status_code == 410
-    assert manage.patch(f"{MANAGE}/agents/{second_id}", {"configVersion": 1, "skillIds": []}, format="json").status_code == 200
-    assert manage.delete(skill_url).status_code == 204
 
 
 def test_real_pg_concurrent_admission_and_distinct_session_leases(harness):
     platform, manage, runner = harness
-    agent_id = create_agent(manage)
+    agent_id = activate(manage)
     identical = request(agent_id, platform, sessionName="Named")
     body = validated(AgentRunRequest, identical)
     barrier = Barrier(2)
@@ -314,7 +348,7 @@ def test_real_pg_concurrent_admission_and_distinct_session_leases(harness):
 
 def test_restart_never_resubmits_unknown_and_late_jobs_are_registered(harness):
     platform, manage, runner = harness
-    body = request(create_agent(manage), platform, sessionName="Named")
+    body = request(activate(manage), platform, sessionName="Named")
     created = post_run(runner, body)
     run_id, generation = queue.claim()
     attempt = queue.prepare_call(run_id, generation, body["executionId"], "answer", {})
@@ -360,7 +394,7 @@ def test_restart_never_resubmits_unknown_and_late_jobs_are_registered(harness):
 
 def test_worker_losing_lease_after_intent_cannot_submit(harness, monkeypatch):
     platform, manage, runner = harness
-    created = post_run(runner, request(create_agent(manage), platform))
+    created = post_run(runner, request(activate(manage), platform))
     original = queue.prepare_call
 
     def pause_after_intent(*args, **kwargs):
@@ -380,7 +414,7 @@ def test_worker_losing_lease_after_intent_cannot_submit(harness, monkeypatch):
 
 def test_verifier_requires_closed_submission_and_resolves_exact_late_conflict(harness):
     platform, manage, runner = harness
-    body = request(create_agent(manage), platform)
+    body = request(activate(manage), platform)
     post_run(runner, body)
     run_id, generation = queue.claim()
     attempt = queue.prepare_call(run_id, generation, body["executionId"], "answer", {})
@@ -415,10 +449,10 @@ def test_verifier_requires_closed_submission_and_resolves_exact_late_conflict(ha
 
 def test_reopened_predecessor_delays_successor_without_wasting_its_intent(harness, monkeypatch):
     platform, manage, runner = harness
-    agent_id = create_agent(manage)
+    agent_id = activate(manage)
     first_body = request(agent_id, platform, sessionName="Long running")
     first = post_run(runner, first_body)
-    successor = post_run(runner, request(agent_id, platform, sessionName="Long running"))
+    successor = post_run(runner, {**first_body, "executionId": str(uuid4())})
     first_id, generation = queue.claim()
     attempt = queue.prepare_call(first_id, generation, first_body["executionId"], "answer", {})
     Run.objects.filter(pk=first_id).update(lease_until=timezone.now() - timedelta(seconds=1))
@@ -459,7 +493,7 @@ def test_reopened_predecessor_delays_successor_without_wasting_its_intent(harnes
 
 def test_platform_outage_inactive_execution_and_late_completion(harness):
     platform, manage, runner = harness
-    agent_id = create_agent(manage)
+    agent_id = activate(manage)
     body = request(agent_id, platform)
     created = post_run(runner, body)
     platform.unavailable = True
@@ -496,11 +530,7 @@ def test_platform_outage_inactive_execution_and_late_completion(harness):
 
 def test_production_writer_uses_published_prompts_and_the_preserved_draft(harness, settings):
     platform, manage, runner = harness
-    versions = settings.AGENT_ROLE_REGISTRY["screenwriter"]
-    versions.update({"episode-script-draft-v2": SCHEMA, "episode-script-revision-v2": SCHEMA,
-                     "series-plan-draft-v1": SCHEMA})
-    skill = manage.post(f"{MANAGE}/skills", {"name": "Formatting", "content": "Mounted rule"}, format="json").json()
-    agent_id = create_agent(manage, [skill["id"]])
+    agent_id = activate(manage)
     seen = []
 
     class Spy(FixedAdapter):
@@ -512,6 +542,7 @@ def test_production_writer_uses_published_prompts_and_the_preserved_draft(harnes
     body = request(agent_id, platform, sessionName="Episode 1")
     draft = post_run(runner, {**body, "stepVersion": "episode-script-draft-v2"})
     assert worker.tick()
+    settings.AGENT_MODEL_REGISTRY["fixed"]["response"] = {"action": "retain", "rationale": "No changes"}
     revision = post_run(runner, {
         **body, "stepKey": "revise", "stepVersion": "episode-script-revision-v2",
         "prompt": '根据第 1 轮的原稿处理审核意见。\n{"draftTurn":1,"review":"补齐钥匙去向"}', "preserveTurns": [1],
@@ -521,8 +552,8 @@ def test_production_writer_uses_published_prompts_and_the_preserved_draft(harnes
     assert "nextEpisodeHandoff" in seen[0]["systemPrompt"]
     assert "定向改稿" in seen[1]["systemPrompt"]
     assert "Fixed reply" not in seen[1]["prompt"]
-    assert seen[1]["history"][0]["reply"] == "Fixed reply"
-    assert all(payload["skills"] == [] and "## 生产协作规则" in payload["systemPrompt"] for payload in seen)
+    assert "Fixed reply" in seen[1]["history"][0]["reply"]
+    assert all("skills" not in payload and "## 生产协作规则" in payload["systemPrompt"] for payload in seen)
     assert Attempt.objects.get(run_id=revision["id"], phase="answer").manifest["productionPromptVersion"] == "screenwriter-v1"
     planning = post_run(runner, request(agent_id, platform, stepVersion="series-plan-draft-v1"))
     planning_prompt = Run.objects.get(pk=planning["id"]).snapshot["systemPrompt"]
@@ -530,18 +561,11 @@ def test_production_writer_uses_published_prompts_and_the_preserved_draft(harnes
     assert "## 分集剧本" not in planning_prompt
 
 
-def test_published_art_reuses_the_authorized_session_and_stores_its_rules(harness, settings, monkeypatch):
+def test_published_art_reuses_the_authorized_session_and_stores_its_rules(harness, settings):
     platform, manage, runner = harness
-    workflows = Path(__file__).resolve().parents[3] / "workflows/n8n/t08"
-    monkeypatch.syspath_prepend(str(workflows))
-    from generate import fixed_models, role_registry
-
-    roles = role_registry()["art_director"]
-    settings.AGENT_ROLE_REGISTRY["art_director"] = roles
     model = settings.AGENT_MODEL_REGISTRY["fixed"]
     model["response"] = {"views": [{"view": "side", "baseView": "front", "prompt": "侧面全身", "checks": []}]}
-    skill = manage.post(f"{MANAGE}/skills", {"name": "Old rules", "content": "Mounted rule"}, format="json").json()
-    agent = create_agent(manage, [skill["id"]])
+    agent = activate(manage, "art_director")
     seen = []
 
     class Inspector(FixedAdapter):
@@ -560,35 +584,31 @@ def test_published_art_reuses_the_authorized_session_and_stores_its_rules(harnes
     assert "baseView" in seen[1]["history"][0]["reply"]
     saved = Run.objects.get(pk=revision["id"])
     assert saved.result["data"] == model["response"]
-    assert saved.snapshot["skills"] == []
+    assert "skills" not in saved.snapshot
     assert "## 生产协作规则" in saved.snapshot["systemPrompt"] and "## 关键素材出图提示词" in saved.snapshot["systemPrompt"]
     assert saved.attempts.get(phase="answer").manifest["productionPromptVersion"] == "art-director-v1"
 
-    models = fixed_models("approved")
-    for suffix, step in (("artDirectorV2", "series-plan-art-v2"), ("artDirector", "series-plan-art-v1")):
-        model["response"] = models[f"t08-{suffix}"]["response"]
-        run = post_run(runner, request(agent, platform, role="art_director", stepVersion=step))
-        assert worker.tick()
-        planning = Run.objects.get(pk=run["id"])
-        assert planning.status == "succeeded"
-        if step == "series-plan-art-v2":
-            assert "characterDesigns" in planning.snapshot["systemPrompt"]
-            assert planning.snapshot["productionPromptVersion"] == "art-director-v1"
-        else:
-            assert planning.snapshot["systemPrompt"] == "original"
-            assert planning.snapshot["skills"][0]["id"] == skill["id"]
+    model["response"] = {"visualGuide": "Dusk", "assets": [], "characterDesigns": []}
+    plan = request(agent, platform, role="art_director", stepVersion="series-plan-art-v2")
+    run = post_run(runner, plan)
+    assert worker.tick()
+    planning = Run.objects.get(pk=run["id"])
+    assert planning.status == "succeeded"
+    assert "characterDesigns" in planning.snapshot["systemPrompt"]
+    assert planning.snapshot["productionPromptVersion"] == "art-director-v1"
+    assert runner.post(RUNS, {**plan, "stepVersion": "series-plan-art-v1", "stepKey": "old"}, format="json").status_code == 400
 
 
 @pytest.mark.parametrize("role, version", [
     ("art_director", "art-asset-prompt-v1"),
-    ("storyboard_director", "shot-composition-v2"),
     ("storyboard_director", "shot-design-v1"),
 ])
 def test_visual_agent_receives_bytes_only_for_fixed_reference_versions(harness, settings, monkeypatch, role, version):
     platform, manage, runner = harness
-    settings.AGENT_ROLE_REGISTRY[role] = {version: SCHEMA}
+    monkeypatch.setitem(ROLE_VERSIONS[role], version, SCHEMA)
     settings.AGENT_MODEL_REGISTRY["fixed"]["capabilities"] = ["text", "image"]
-    agent = create_agent(manage)
+    settings.AGENT_MODEL_REGISTRY["fixed"]["response"] = {"reply": "ok"}
+    agent = activate(manage, role)
     ref = {"assetKey": "mei-uniform", "kind": "character", "versionId": str(uuid4())}
     body = request(agent, platform, role=role, stepVersion=version, inputRefs=[ref])
     monkeypatch.setattr(PlatformClient, "context", lambda self, *args, **kwargs: {
@@ -620,8 +640,9 @@ def test_visual_agent_receives_bytes_only_for_fixed_reference_versions(harness, 
 def test_video_producer_reads_bound_frames_and_current_clip(harness, settings, monkeypatch, continuation):
     platform, manage, runner = harness
     versions = ("video-production-plan-v1", "video-production-check-v1")
-    settings.AGENT_ROLE_REGISTRY["video_producer"] = dict.fromkeys(versions, SCHEMA)
-    agent = create_agent(manage)
+    model = settings.AGENT_MODEL_REGISTRY["fixed"]
+    model.update(capabilities=["text", "image", "video"], response={"decision": "produce", "instructions": "shoot"})
+    agent = activate(manage, "video_producer")
     frame, clip = str(uuid4()), str(uuid4())
     ref = {"versionId": frame, "assetKey": "first", "kind": "image"}
     fixed = {"videoProducer": agent, **({"handoffUploadId": frame} if continuation else {"firstFrame": ref})}
@@ -630,8 +651,9 @@ def test_video_producer_reads_bound_frames_and_current_clip(harness, settings, m
         **platform.context(*args, **kwargs), "inputRefs": refs, "fixedInput": dict(fixed),
     })
     body = request(agent, platform, role="video_producer", stepVersion=versions[0], sessionName="shot", inputRefs=refs)
-    assert runner.post(RUNS, body, format="json").status_code == 400
-    settings.AGENT_MODEL_REGISTRY["fixed"]["capabilities"] = ["text", "image", "video"]
+    model["capabilities"] = ["text"]
+    assert runner.post(RUNS, body, format="json").status_code == 409
+    model["capabilities"] = ["text", "image", "video"]
 
     def read(self, execution, read_scope, source, limit, deadline, **kwargs):
         return {**source, "contentType": "video/mp4" if kwargs.get("video") else "image/png"}, 4
@@ -647,6 +669,7 @@ def test_video_producer_reads_bound_frames_and_current_clip(harness, settings, m
     initial = post_run(runner, body)
     assert Worker(adapters=Inspector).tick()
     fixed["videoReviewUploadId"] = clip
+    model["response"] = {"decision": "pass"}
     checked = post_run(runner, {**body, "stepKey": "review", "stepVersion": versions[1]})
     assert Worker(adapters=Inspector).tick()
     assert initial["sessionId"] == checked["sessionId"]
@@ -654,45 +677,39 @@ def test_video_producer_reads_bound_frames_and_current_clip(harness, settings, m
     assert calls[1]["inputVideo"] == {"uploadId": clip, "contentType": "video/mp4"}
     assert calls[1]["inputImages"][0]["uploadId" if continuation else "versionId"] == frame
     saved = Run.objects.get(pk=checked["id"])
-    assert saved.snapshot["productionPromptVersion"] == "video-producer-v1" and not saved.snapshot["skills"]
+    assert saved.snapshot["productionPromptVersion"] == "video-producer-v1" and "skills" not in saved.snapshot
+    assert saved.status == "succeeded"
 
 
 def test_director_uses_published_rules_for_current_contracts(harness, settings):
     platform, manage, runner = harness
-    versions = ("episode-breakdown-v2", "episode-breakdown-v3", "episode-breakdown-v4")
-    settings.AGENT_ROLE_REGISTRY = {
-        **settings.AGENT_ROLE_REGISTRY, "director": dict.fromkeys(versions, SCHEMA),
-    }
-    skill = manage.post(f"{MANAGE}/skills", {"name": "Old production rule", "content": "Old rule"}, format="json").json()
-    agent_id = create_agent(manage, [skill["id"]])
-    worker = Worker(platform)
-    for version in versions:
-        accepted = post_run(runner, request(agent_id, platform, role="director", stepVersion=version))
-        assert worker.tick()
-        run = Run.objects.get(pk=accepted["id"])
-        assert run.status == "succeeded"
-        assert run.snapshot["skills"] == []
-        prompt = run.snapshot["systemPrompt"]
-        assert "## 生产协作规则" in prompt and "逐句保留台词" in prompt and "maxShotDurationMs" in prompt
-        assert ("characterId" in prompt) == (version != "episode-breakdown-v2")
-        assert ("sourceParagraphs" in prompt) == version.endswith("-v4")
-        assert run.attempts.get(phase="answer").manifest["productionPromptVersion"] == "director-v1"
+    agent_id = activate(manage, "director")
+    settings.AGENT_MODEL_REGISTRY["fixed"]["response"] = {"assets": [], "shots": [{
+        "sceneId": "room", "description": "door", "estimatedDurationMs": 1200, "assetKeys": [],
+        "dialogue": [], "sound": [], "transition": "cut", "sourceParagraphs": [1],
+    }]}
+    accepted = post_run(runner, request(agent_id, platform, role="director", stepVersion="episode-breakdown-v4"))
+    assert Worker(platform).tick()
+    run = Run.objects.get(pk=accepted["id"])
+    assert run.status == "succeeded"
+    prompt = run.snapshot["systemPrompt"]
+    assert "## 生产协作规则" in prompt and "逐句保留台词" in prompt and "maxShotDurationMs" in prompt
+    assert "characterId" in prompt and "sourceParagraphs" in prompt
+    assert run.attempts.get(phase="answer").manifest["productionPromptVersion"] == "director-v1"
 
 
 @pytest.mark.parametrize(("role", "version", "prompt_version"), [
-    ("director", "episode-breakdown-v3", "director-v1"),
+    ("director", "episode-breakdown-v4", "director-v1"),
     ("storyboard_director", "shot-design-v1", "storyboard-director-v1"),
 ])
-def test_shot_retry_compacts_an_oversized_previous_draft(harness, settings, role, version, prompt_version):
+def test_shot_retry_compacts_an_oversized_previous_draft(harness, settings, role, version, prompt_version, monkeypatch):
     platform, manage, runner = harness
-    settings.AGENT_ROLE_REGISTRY = {
-        **settings.AGENT_ROLE_REGISTRY, role: {version: SCHEMA},
-    }
+    monkeypatch.setitem(ROLE_VERSIONS[role], version, SCHEMA)
     previous_draft = "previous shot " * 300
     settings.AGENT_MODEL_REGISTRY["fixed"].update(
         contextLimit=5400, outputLimit=200, response={"reply": previous_draft},
     )
-    agent_id = create_agent(manage)
+    agent_id = activate(manage, role)
     body = request(agent_id, platform, role=role, stepVersion=version,
                    sessionName="Episode 1 shot 1", stepKey="shot-design.0")
     worker = Worker(platform)
@@ -723,9 +740,7 @@ def test_production_script_review_uses_read_only_contract(harness, settings):
     platform, manage, runner = harness
     contract_path = Path(__file__).resolve().parents[3] / "contracts/script-review-v2.schema.json"
     review_contract = json.loads(contract_path.read_text(encoding="utf-8"))
-    settings.AGENT_ROLE_REGISTRY = {
-        **settings.AGENT_ROLE_REGISTRY, "script_reviewer": {"episode-script-review-v3": review_contract},
-    }
+    assert ROLE_VERSIONS["script_reviewer"]["episode-script-review-v3"] == review_contract
     issue = {
         "location": "Episode 1, scene 2", "description": "Mei identifies someone she has not seen",
         "severity": "major", "evidence": "Mei: I saw your mother.",
@@ -734,8 +749,7 @@ def test_production_script_review_uses_read_only_contract(harness, settings):
     }
     review = {"decision": "REVISE", "suggestions": [], "requiredChanges": [issue]}
     settings.AGENT_MODEL_REGISTRY["fixed"]["response"] = review
-    skill = manage.post(f"{MANAGE}/skills", {"name": "Old rules", "content": "Mounted rule"}, format="json").json()
-    agent_id = create_agent(manage, [skill["id"]])
+    agent_id = activate(manage, "script_reviewer")
     body = {**request(agent_id, platform, sessionName="Episode 1 review"), "role": "script_reviewer",
             "stepVersion": "episode-script-review-v3"}
     accepted = post_run(runner, body)
@@ -743,7 +757,7 @@ def test_production_script_review_uses_read_only_contract(harness, settings):
     assert worker.tick()
     saved = Run.objects.get(pk=accepted["id"])
     assert saved.result["data"] == review
-    assert saved.snapshot["skills"] == []
+    assert "skills" not in saved.snapshot
     assert "## 分集剧本审核" in saved.snapshot["systemPrompt"]
     assert "## 生产协作规则" in saved.snapshot["systemPrompt"]
     assert saved.attempts.get(phase="answer").manifest["productionPromptVersion"] == "script-reviewer-v1"
@@ -758,8 +772,8 @@ def test_production_script_review_uses_read_only_contract(harness, settings):
 
 def test_summary_records_sources_and_preserves_original_history(harness, settings):
     platform, manage, runner = harness
-    settings.AGENT_MODEL_REGISTRY["fixed"].update(contextLimit=2450, outputLimit=200)
-    agent_id = create_agent(manage)
+    settings.AGENT_MODEL_REGISTRY["fixed"].update(contextLimit=5200, outputLimit=200)
+    agent_id = activate(manage)
     body = request(agent_id, platform, sessionName="Long session")
     seen = []
 
@@ -782,6 +796,45 @@ def test_summary_records_sources_and_preserves_original_history(harness, setting
     stored = manage.get(f"{MANAGE}/agents/{agent_id}/sessions/{last['sessionId']}/turns").json()
     assert len(stored["items"]) == 7
     assert all(turn["status"] == "succeeded" for turn in stored["items"])
+
+
+def test_prompt_review_and_image_review_share_binding_but_not_history(harness, settings, monkeypatch):
+    platform, manage, runner = harness
+    settings.AGENT_MODEL_REGISTRY["fixed"].update(
+        capabilities=["text", "image"], response={"decision": "pass", "issues": []},
+    )
+    agent = activate(manage, "image_prompt_reviewer")
+    body = request(agent, platform, role="image_prompt_reviewer", stepVersion="asset-prompt-review-v2")
+    first = post_run(runner, body)
+    assert Worker(platform).tick()
+    review = Run.objects.get(pk=first["id"])
+    assert review.status == "succeeded"
+    assert "关键素材提示词审核" in review.snapshot["systemPrompt"]
+    again = post_run(runner, {**body, "stepKey": "recheck", "preserveTurns": [1]})
+    assert again["sessionId"] == first["sessionId"] and again["turnNo"] == 2
+    monkeypatch.setattr(PlatformClient, "context", lambda self, *args, **kwargs: {
+        **platform.context(*args, **kwargs), "fixedInput": {"candidateUploadId": str(uuid4())},
+    })
+    image = {**body, "role": "image_reviewer", "stepKey": "image", "stepVersion": "global-image-review-v2"}
+    assert runner.post(RUNS, image, format="json").json()["code"] == "session_mismatch"
+    accepted = post_run(runner, {**image, "sessionName": "separate image review"})
+    assert accepted["sessionId"] != first["sessionId"]
+
+
+def test_builtin_output_contracts_and_examples():
+    assert ROLE_VERSIONS.keys() == RUN_POSITIONS.keys() == intake.PRODUCTION_PROMPTS.keys()
+    for role, versions in ROLE_VERSIONS.items():
+        for version, schema in versions.items():
+            Draft202012Validator.check_schema(schema)
+            assert "生产协作规则" in intake.PRODUCTION_PROMPTS[role].system_prompt(version)
+    source = Path(__file__).resolve().parents[3] / "contracts/agent-v1.examples.json"
+    examples = json.loads(source.read_text(encoding="utf-8"))
+    submit = validated(AgentRunRequest, examples["execution"]["submit"])
+    result = examples["execution"]["result"]["result"]
+    assert result["schemaVersion"] == submit["stepVersion"]
+    Draft202012Validator(ROLE_VERSIONS[submit["role"]][submit["stepVersion"]]).validate(result["data"])
+    review = examples["imageReview"]["result"]
+    Draft202012Validator(ROLE_VERSIONS["image_reviewer"][review["schemaVersion"]]).validate(review["data"])
 
 
 def test_agent_runtime_openapi_is_current():

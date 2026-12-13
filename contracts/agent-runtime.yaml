@@ -439,17 +439,13 @@ components:
         stepVersion:
           type: string
           minLength: 1
-          default: '1'
           maxLength: 100
           pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$
         agentId:
           type: string
           format: uuid
         role:
-          type: string
-          minLength: 1
-          maxLength: 100
-          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$
+          $ref: '#/components/schemas/RoleEnum'
         sessionName:
           type: string
           minLength: 1
@@ -477,7 +473,9 @@ components:
       - prompt
       - role
       - schemaVersion
+      - sessionName
       - stepKey
+      - stepVersion
       - taskId
     AgentRunStatusEnum:
       enum:
@@ -612,6 +610,28 @@ components:
         * `video` - video
         * `subtitles` - subtitles
         * `timeline` - timeline
+    RoleEnum:
+      enum:
+      - screenwriter
+      - script_reviewer
+      - art_director
+      - director
+      - storyboard_director
+      - image_producer
+      - video_producer
+      - image_reviewer
+      - image_prompt_reviewer
+      type: string
+      description: |-
+        * `screenwriter` - screenwriter
+        * `script_reviewer` - script_reviewer
+        * `art_director` - art_director
+        * `director` - director
+        * `storyboard_director` - storyboard_director
+        * `image_producer` - image_producer
+        * `video_producer` - video_producer
+        * `image_reviewer` - image_reviewer
+        * `image_prompt_reviewer` - image_prompt_reviewer
     RunResult:
       type: object
       properties:

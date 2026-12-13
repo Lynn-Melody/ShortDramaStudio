@@ -5,22 +5,33 @@
       "adapter": "fixed",
       "provider": "fixed",
       "pool": "demo",
-      "response": { "reply": "A character finds a key." }
-    }
-  },
-  "roleRegistry": {
-    "storyboard_director": {
-      "1": {
-        "type": "object",
-        "required": ["reply"],
-        "properties": { "reply": { "type": "string" } }
+      "response": {
+        "shotSize": "Medium close-up",
+        "cameraAngle": "Eye level, from behind Mei",
+        "blocking": "Mei faces the booth door, hand at the latch",
+        "action": "She closes the booth door",
+        "expression": "Her shoulders relax once the latch catches",
+        "background": "Station booth and south entrance",
+        "lightingMood": "Cool dusk, light spilling from the booth",
+        "cameraMovement": "Fixed frame centered on the latch and hand",
+        "prompt": "Eye-level medium close-up from behind Mei in a yellow raincoat, reaching for the open booth door.",
+        "videoPrompt": "Hold the camera as Mei pulls the door closed. Her shoulders relax at the click.",
+        "continuityIn": "Mei wears the yellow raincoat and faces the open booth door.",
+        "continuityOut": "The booth door is closed, Mei's hand still on the latch.",
+        "references": [
+          {
+            "assetKey": "mei-raincoat",
+            "versionId": "00000000-0000-4000-8000-000000001002",
+            "view": "back"
+          }
+        ]
       }
     }
   },
   "shotDesign": {
     "role": "storyboard_director",
     "stepVersion": "shot-design-v1",
-    "sessionName": "00000000-0000-4000-8000-000000000002/storyboard/2/1",
+    "sessionName": "00000000-0000-4000-8000-000000000003/storyboard_director",
     "stepKey": "shot-design.0",
     "result": {
       "schemaVersion": "shot-design-v1",
@@ -37,11 +48,13 @@
         "videoPrompt": "Hold the camera as Mei pulls the door closed. Her shoulders relax at the click.",
         "continuityIn": "Mei wears the yellow raincoat and faces the open booth door.",
         "continuityOut": "The booth door is closed, Mei's hand still on the latch.",
-        "references": [{
-          "assetKey": "mei-raincoat",
-          "versionId": "00000000-0000-4000-8000-000000001002",
-          "view": "back"
-        }]
+        "references": [
+          {
+            "assetKey": "mei-raincoat",
+            "versionId": "00000000-0000-4000-8000-000000001002",
+            "view": "back"
+          }
+        ]
       }
     }
   },
@@ -54,28 +67,30 @@
       "uploadId": "00000000-0000-4000-8000-000000001001"
     },
     "result": {
-      "schemaVersion": "global-image-review-v1",
+      "schemaVersion": "global-image-review-v2",
       "data": {
         "decision": "revise",
-        "issues": [{
-          "view": "side",
-          "location": "Bag strap",
-          "evidence": "The side view shows the strap on a different shoulder than the front view.",
-          "acceptance": "Use the same shoulder as the approved front view."
-        }]
+        "issues": [
+          {
+            "view": "side",
+            "location": "Bag strap",
+            "evidence": "The side view shows the strap on a different shoulder than the front view.",
+            "acceptance": "Use the same shoulder as the approved front view.",
+            "criterion": "Bag strap is on the left shoulder."
+          }
+        ]
       }
     }
   },
   "management": {
-    "createSkill": { "name": "Shot notes", "description": "", "content": "Describe action and composition." },
-    "createAgent": {
-      "name": "Storyboard",
-      "modelId": "fixed-demo",
-      "prompt": "Plan the next shot.",
-      "skillIds": ["00000000-0000-4000-8000-000000000001"]
+    "updateAgent": {
+      "configVersion": 1,
+      "modelId": "fixed-demo"
     },
-    "updateAgent": { "configVersion": 1, "skillIds": [] },
-    "conflict": { "code": "stale_version", "detail": "Agent configuration has changed. Reload it before saving." }
+    "conflict": {
+      "code": "stale_version",
+      "detail": "Agent configuration has changed. Reload it before saving."
+    }
   },
   "execution": {
     "submit": {
@@ -84,12 +99,19 @@
       "taskId": "00000000-0000-4000-8000-000000000003",
       "executionId": "00000000-0000-4000-8000-000000000004",
       "deadlineAt": "2030-01-01T00:00:00Z",
-      "stepKey": "design-shot",
+      "stepKey": "shot-design.0",
       "agentId": "00000000-0000-4000-8000-000000000005",
       "role": "storyboard_director",
-      "sessionName": "Project A / Episode 1 / Shot 3",
-      "prompt": "Plan how the character finds the key.",
-      "inputRefs": []
+      "sessionName": "00000000-0000-4000-8000-000000000003/storyboard_director",
+      "prompt": "Design the first frame and camera movement for Mei closing the booth door.",
+      "inputRefs": [
+        {
+          "assetKey": "mei-raincoat",
+          "kind": "character",
+          "versionId": "00000000-0000-4000-8000-000000001002"
+        }
+      ],
+      "stepVersion": "shot-design-v1"
     },
     "result": {
       "id": "00000000-0000-4000-8000-000000000006",
@@ -99,7 +121,30 @@
       "turnNo": 1,
       "status": "succeeded",
       "deadlineAt": "2030-01-01T00:00:00Z",
-      "result": { "schemaVersion": "1", "data": { "reply": "A character finds a key." } },
+      "result": {
+        "schemaVersion": "shot-design-v1",
+        "data": {
+          "shotSize": "Medium close-up",
+          "cameraAngle": "Eye level, from behind Mei",
+          "blocking": "Mei faces the booth door, hand at the latch",
+          "action": "She closes the booth door",
+          "expression": "Her shoulders relax once the latch catches",
+          "background": "Station booth and south entrance",
+          "lightingMood": "Cool dusk, light spilling from the booth",
+          "cameraMovement": "Fixed frame centered on the latch and hand",
+          "prompt": "Eye-level medium close-up from behind Mei in a yellow raincoat, reaching for the open booth door.",
+          "videoPrompt": "Hold the camera as Mei pulls the door closed. Her shoulders relax at the click.",
+          "continuityIn": "Mei wears the yellow raincoat and faces the open booth door.",
+          "continuityOut": "The booth door is closed, Mei's hand still on the latch.",
+          "references": [
+            {
+              "assetKey": "mei-raincoat",
+              "versionId": "00000000-0000-4000-8000-000000001002",
+              "view": "back"
+            }
+          ]
+        }
+      },
       "error": null
     }
   }
