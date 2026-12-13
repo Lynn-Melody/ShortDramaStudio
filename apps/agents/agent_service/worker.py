@@ -112,7 +112,6 @@ class Worker:
                 (run.snapshot["role"], run.snapshot["stepVersion"])
                 in (
                     ("art_director", "art-asset-prompt-v1"),
-                    ("storyboard_director", "shot-composition-v2"),
                     ("storyboard_director", "shot-design-v1"),
                 )
             ):

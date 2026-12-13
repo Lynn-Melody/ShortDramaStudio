@@ -8,69 +8,78 @@
       "description": "Mei continues stepping onto the train.",
       "firstFrame": null,
       "lastFrame": null,
-      "lipSync": [],
       "targetDurationMs": 1600,
       "continuation": {
-        "source": {"assetKey": "production:e1:s1:video", "kind": "video", "versionId": "00000000-0000-4000-8000-000000000021"},
+        "source": {
+          "assetKey": "production:e1:s1:video",
+          "kind": "video",
+          "versionId": "00000000-0000-4000-8000-000000000021"
+        },
         "durationMs": 2400,
         "outMs": 2000
+      },
+      "videoProducer": "00000000-0000-4000-8000-000000000043",
+      "nativeVideoModel": "doubao-seedance-2-5-260628",
+      "visualGuide": "Cool fluorescent light",
+      "dialogue": [],
+      "voices": [],
+      "sound": [],
+      "shotDesign": {
+        "shotId": "production:e1:s2:design",
+        "scriptParagraphs": [
+          {
+            "number": 3,
+            "text": "Mei steps onto the train."
+          }
+        ],
+        "sceneId": "station",
+        "characterIds": [
+          "mei"
+        ],
+        "estimatedDurationMs": 1600,
+        "prompt": "Mei starts running towards the train.",
+        "references": [],
+        "shotSize": "Medium",
+        "cameraAngle": "Eye level",
+        "blocking": "Mei faces the train.",
+        "action": "Running",
+        "expression": "Wary",
+        "background": "A station platform",
+        "lightingMood": "Cool fluorescent light",
+        "cameraMovement": "Fixed",
+        "videoPrompt": "Mei steps onto the train.",
+        "continuityIn": "Mei holds a ticket.",
+        "continuityOut": "Mei stops as the doors close."
       }
     },
     "result": {
-      "data": {"selectedSlot": "main", "durationMs": 1600, "handoff": {"frameMs": 1960, "outMs": 2000}},
+      "data": {
+        "selectedSlot": "main",
+        "durationMs": 1600,
+        "handoff": {
+          "frameMs": 1960,
+          "outMs": 2000
+        }
+      },
       "outputs": [
-        {"slot": "main", "assetKey": "production:e1:s2:video", "kind": "video", "title": "Shot 2 video", "uploadId": "00000000-0000-4000-8000-000000000024"},
-        {"slot": "handoff", "assetKey": "production:e1:s2:handoff", "kind": "image", "title": "Shot 2 handoff", "uploadId": "00000000-0000-4000-8000-000000000025"}
+        {
+          "slot": "main",
+          "assetKey": "production:e1:s2:video",
+          "kind": "video",
+          "title": "Shot 2 video",
+          "uploadId": "00000000-0000-4000-8000-000000000024"
+        },
+        {
+          "slot": "handoff",
+          "assetKey": "production:e1:s2:handoff",
+          "kind": "image",
+          "title": "Shot 2 handoff",
+          "uploadId": "00000000-0000-4000-8000-000000000025"
+        }
       ]
     }
   },
   "tasks": {
-    "series_plan": {
-      "workflow": "series_plan",
-      "input": {
-        "idea": "A ghost train returns."
-      },
-      "result": {
-        "data": {
-          "title": "Night Service",
-          "world": "An abandoned subway line reopens after midnight.",
-          "visualGuide": "Cool fluorescent light and fixed camera.",
-          "characters": [
-            {
-              "name": "Mei",
-              "profile": "A pragmatic transit engineer who investigates unexplained events."
-            }
-          ],
-          "episodes": [
-            {
-              "title": "Last Train",
-              "outline": "Mei discovers a train that should not exist."
-            }
-          ],
-          "assets": [
-            {
-              "assetKey": "station",
-              "kind": "scene",
-              "title": "Station",
-              "description": "A quiet underground station"
-            },
-            {
-              "assetKey": "mei",
-              "kind": "character",
-              "title": "Mei",
-              "description": "Transit engineer in a grey jacket"
-            },
-            {
-              "assetKey": "pass",
-              "kind": "prop",
-              "title": "Transit pass",
-              "description": "Worn green card"
-            }
-          ]
-        },
-        "outputs": []
-      }
-    },
     "episode_script": {
       "workflow": "episode_script",
       "input": {
@@ -89,7 +98,8 @@
             "assetKey": "mei",
             "kind": "character",
             "title": "Mei",
-            "description": "Transit engineer in a grey jacket"
+            "description": "Transit engineer in a grey jacket",
+            "characterId": "mei"
           },
           {
             "assetKey": "pass",
@@ -101,7 +111,8 @@
         "characters": [
           {
             "name": "Mei",
-            "profile": "A pragmatic transit engineer who investigates unexplained events."
+            "profile": "A pragmatic transit engineer who investigates unexplained events.",
+            "voiceDescription": "An adult contralto with measured, clear speech and a gentle timbre."
           }
         ],
         "episode": {
@@ -111,7 +122,7 @@
       },
       "result": {
         "data": {
-          "script": "INT. STATION - NIGHT\\nMei: Wait for me!",
+          "script": "INT. STATION - NIGHT\nMei: Wait for me!",
           "nextEpisodeHandoff": "Mei calls after the last train. Why it has returned is still unknown."
         },
         "outputs": []
@@ -121,7 +132,7 @@
       "workflow": "episode_breakdown",
       "input": {
         "episodeNumber": 1,
-        "script": "Mei: Wait for me!",
+        "script": "INT. STATION - NIGHT\nMei: Wait for me!",
         "visualGuide": "Cool fluorescent light and fixed camera.",
         "maxShotDurationMs": 8000,
         "assets": [
@@ -135,7 +146,27 @@
             "assetKey": "mei",
             "kind": "character",
             "title": "Mei",
-            "description": "Transit engineer in a grey jacket"
+            "description": "Transit engineer in a grey jacket",
+            "characterId": "mei"
+          }
+        ],
+        "characterDesigns": [
+          {
+            "characterId": "mei",
+            "name": "Mei",
+            "ageAppearance": "Adult",
+            "face": "Oval face",
+            "hair": "Short black hair",
+            "build": "Medium build",
+            "wardrobe": "Grey jacket",
+            "palette": "Cool grey and black",
+            "threeView": "Neutral stance",
+            "expressions": [
+              "Wary"
+            ],
+            "poses": [
+              "Running"
+            ]
           }
         ]
       },
@@ -145,7 +176,7 @@
             {
               "sceneId": "station",
               "description": "Mei is at the foot of the platform stairs. She runs up as the doors slide shut and stops at the edge.",
-              "estimatedDurationMs": 1200,
+              "estimatedDurationMs": 4000,
               "transition": "cut",
               "assetKeys": [
                 "mei",
@@ -164,6 +195,10 @@
                   "cueId": "cue-1",
                   "description": "Train door closes"
                 }
+              ],
+              "sourceParagraphs": [
+                1,
+                2
               ]
             }
           ],
@@ -180,7 +215,7 @@
       }
     },
     "scene_asset": {
-      "workflow": "visual_asset",
+      "workflow": "global_visual_asset",
       "input": {
         "asset": {
           "assetKey": "station",
@@ -192,7 +227,24 @@
       },
       "result": {
         "data": {
-          "selectedSlot": "main"
+          "selectedSlot": "main",
+          "imageProduction": {
+            "images": [
+              {
+                "view": "overview",
+                "uploadId": "00000000-0000-4000-8000-000000000005"
+              }
+            ],
+            "candidates": [
+              {
+                "uploadId": "00000000-0000-4000-8000-000000000005",
+                "review": {
+                  "decision": "pass",
+                  "issues": []
+                }
+              }
+            ]
+          }
         },
         "outputs": [
           {
@@ -206,19 +258,37 @@
       }
     },
     "character_asset": {
-      "workflow": "visual_asset",
+      "workflow": "global_visual_asset",
       "input": {
         "asset": {
           "assetKey": "mei",
           "kind": "character",
           "title": "Mei",
-          "description": "Transit engineer in a grey jacket"
+          "description": "Transit engineer in a grey jacket",
+          "characterId": "mei"
         },
         "visualGuide": "Cool fluorescent light and fixed camera."
       },
       "result": {
         "data": {
-          "selectedSlot": "main"
+          "selectedSlot": "main",
+          "imageProduction": {
+            "images": [
+              {
+                "view": "front",
+                "uploadId": "00000000-0000-4000-8000-000000000005"
+              }
+            ],
+            "candidates": [
+              {
+                "uploadId": "00000000-0000-4000-8000-000000000005",
+                "review": {
+                  "decision": "pass",
+                  "issues": []
+                }
+              }
+            ]
+          }
         },
         "outputs": [
           {
@@ -232,7 +302,7 @@
       }
     },
     "prop_asset": {
-      "workflow": "visual_asset",
+      "workflow": "global_visual_asset",
       "input": {
         "episodeNumber": 1,
         "asset": {
@@ -245,7 +315,24 @@
       },
       "result": {
         "data": {
-          "selectedSlot": "main"
+          "selectedSlot": "main",
+          "imageProduction": {
+            "images": [
+              {
+                "view": "prop",
+                "uploadId": "00000000-0000-4000-8000-000000000005"
+              }
+            ],
+            "candidates": [
+              {
+                "uploadId": "00000000-0000-4000-8000-000000000005",
+                "review": {
+                  "decision": "pass",
+                  "issues": []
+                }
+              }
+            ]
+          }
         },
         "outputs": [
           {
@@ -266,7 +353,7 @@
         "shot": {
           "sceneId": "station",
           "description": "Mei reaches the platform as the doors close.",
-          "estimatedDurationMs": 1200,
+          "estimatedDurationMs": 4000,
           "assetKeys": [
             "mei",
             "pass"
@@ -284,7 +371,8 @@
               "cueId": "cue-1",
               "description": "Train door closes"
             }
-          ]
+          ],
+          "transition": "cut"
         },
         "visualGuide": "Cool fluorescent light and fixed camera.",
         "assets": [
@@ -307,7 +395,55 @@
       },
       "result": {
         "data": {
-          "selectedSlot": "main"
+          "selectedSlot": "main",
+          "imageProduction": {
+            "images": [
+              {
+                "view": "frame",
+                "uploadId": "00000000-0000-4000-8000-000000000007"
+              }
+            ],
+            "candidates": [
+              {
+                "uploadId": "00000000-0000-4000-8000-000000000007",
+                "review": {
+                  "decision": "pass",
+                  "issues": []
+                }
+              }
+            ]
+          },
+          "design": {
+            "shotId": "production:e1:s1:design",
+            "scriptParagraphs": [
+              {
+                "number": 1,
+                "text": "INT. STATION - NIGHT"
+              },
+              {
+                "number": 2,
+                "text": "Mei: Wait for me!"
+              }
+            ],
+            "sceneId": "station",
+            "characterIds": [
+              "mei"
+            ],
+            "estimatedDurationMs": 4000,
+            "prompt": "Mei starts running towards the train.",
+            "references": [],
+            "shotSize": "Medium",
+            "cameraAngle": "Eye level",
+            "blocking": "Mei faces the train.",
+            "action": "Running",
+            "expression": "Wary",
+            "background": "A station platform",
+            "lightingMood": "Cool fluorescent light",
+            "cameraMovement": "Fixed",
+            "videoPrompt": "Mei runs as the train doors close.",
+            "continuityIn": "Mei holds a ticket.",
+            "continuityOut": "Mei stops as the doors close."
+          }
         },
         "outputs": [
           {
@@ -318,47 +454,39 @@
             "uploadId": "00000000-0000-4000-8000-000000000007"
           }
         ]
-      }
-    },
-    "shot_dialogue": {
-      "workflow": "shot_audio",
-      "input": {
-        "episodeNumber": 1,
-        "shotNumber": 1,
-        "dialogue": [
-          {
-            "lineId": "line-1",
-            "speaker": "Mei",
-            "text": "Wait for me!",
-            "delivery": "lip_sync"
-          }
-        ]
       },
-      "result": {
-        "data": {
-          "takes": [
-            {
-              "lineId": "line-1",
-              "startMs": 100,
-              "endMs": 1500,
-              "durationMs": 1400,
-              "slot": "line-1"
-            }
-          ]
-        },
-        "outputs": [
-          {
-            "slot": "line-1",
-            "assetKey": "production:e1:s1:dialogue:1",
-            "kind": "audio",
-            "title": "e1.s1.line1",
-            "uploadId": "00000000-0000-4000-8000-000000000011"
+      "metadata": {
+        "shotDesignContext": {
+          "identity": {
+            "shotId": "production:e1:s1:design",
+            "scriptParagraphs": [
+              {
+                "number": 1,
+                "text": "INT. STATION - NIGHT"
+              },
+              {
+                "number": 2,
+                "text": "Mei: Wait for me!"
+              }
+            ],
+            "sceneId": "station",
+            "characterIds": [
+              "mei"
+            ],
+            "estimatedDurationMs": 4000
           }
-        ]
+        },
+        "shotImageAgents": {
+          "storyboard_director": "00000000-0000-4000-8000-000000000040",
+          "quality_reviewer": "00000000-0000-4000-8000-000000000041"
+        },
+        "imageProduction": {
+          "agent": "00000000-0000-4000-8000-000000000042"
+        }
       }
     },
     "shot_video": {
-      "workflow": "shot_video",
+      "workflow": "native_shot_video",
       "input": {
         "episodeNumber": 1,
         "shotNumber": 1,
@@ -369,32 +497,71 @@
           "kind": "image",
           "versionId": "00000000-0000-4000-8000-000000000008"
         },
-        "lastFrame": {
-          "assetKey": "production:e1:s2:image",
-          "kind": "image",
-          "versionId": "00000000-0000-4000-8000-000000000009"
-        },
-        "lipSync": [
+        "lastFrame": null,
+        "targetDurationMs": 4000,
+        "nativeVideoModel": "doubao-seedance-2-5-260628",
+        "visualGuide": "Cool fluorescent light",
+        "dialogue": [
           {
             "lineId": "line-1",
-            "startMs": 100,
-            "endMs": 1500,
-            "durationMs": 1400,
-            "delivery": "lip_sync",
+            "speaker": "Mei",
             "text": "Wait for me!",
-            "audio": {
-              "assetKey": "production:e1:s1:dialogue:1",
+            "delivery": "lip_sync"
+          }
+        ],
+        "sound": [
+          {
+            "cueId": "cue-1",
+            "description": "Train door closes"
+          }
+        ],
+        "voices": [
+          {
+            "speaker": "Mei",
+            "asset": {
+              "assetKey": "production:voice:51a82f2e-fcb1-50b9-a72e-c0fdae1d7889",
               "kind": "audio",
-              "versionId": "00000000-0000-4000-8000-000000000010"
+              "versionId": "00000000-0000-4000-8000-000000000020"
             }
           }
         ],
-        "targetDurationMs": 1750
+        "videoProducer": "00000000-0000-4000-8000-000000000043",
+        "shotDesign": {
+          "shotId": "production:e1:s1:design",
+          "scriptParagraphs": [
+            {
+              "number": 1,
+              "text": "INT. STATION - NIGHT"
+            },
+            {
+              "number": 2,
+              "text": "Mei: Wait for me!"
+            }
+          ],
+          "sceneId": "station",
+          "characterIds": [
+            "mei"
+          ],
+          "estimatedDurationMs": 4000,
+          "prompt": "Mei starts running towards the train.",
+          "references": [],
+          "shotSize": "Medium",
+          "cameraAngle": "Eye level",
+          "blocking": "Mei faces the train.",
+          "action": "Running",
+          "expression": "Wary",
+          "background": "A station platform",
+          "lightingMood": "Cool fluorescent light",
+          "cameraMovement": "Fixed",
+          "videoPrompt": "Mei runs as the train doors close.",
+          "continuityIn": "Mei holds a ticket.",
+          "continuityOut": "Mei stops as the doors close."
+        }
       },
       "result": {
         "data": {
           "selectedSlot": "main",
-          "durationMs": 1750
+          "durationMs": 4000
         },
         "outputs": [
           {
@@ -407,41 +574,8 @@
         ]
       }
     },
-    "shot_sound": {
-      "workflow": "shot_audio",
-      "input": {
-        "episodeNumber": 1,
-        "shotNumber": 1,
-        "sound": [
-          {
-            "cueId": "cue-1",
-            "description": "Train door closes"
-          }
-        ],
-        "targetDurationMs": 1750
-      },
-      "result": {
-        "data": {
-          "takes": [
-            {
-              "cueId": "cue-1",
-              "slot": "cue-1"
-            }
-          ]
-        },
-        "outputs": [
-          {
-            "slot": "cue-1",
-            "assetKey": "production:e1:s1:sound:1",
-            "kind": "audio",
-            "title": "e1.s1.cue1",
-            "uploadId": "00000000-0000-4000-8000-000000000015"
-          }
-        ]
-      }
-    },
     "episode_edit": {
-      "workflow": "episode_edit",
+      "workflow": "native_rough_cut",
       "input": {
         "episodeNumber": 1,
         "title": "Last Train",
@@ -453,32 +587,10 @@
               "kind": "video",
               "versionId": "00000000-0000-4000-8000-000000000014"
             },
-            "durationMs": 1750,
-            "dialogue": [
-              {
-                "lineId": "line-1",
-                "startMs": 100,
-                "endMs": 1500,
-                "durationMs": 1400,
-                "delivery": "lip_sync",
-                "text": "Wait for me!",
-                "audio": {
-                  "assetKey": "production:e1:s1:dialogue:1",
-                  "kind": "audio",
-                  "versionId": "00000000-0000-4000-8000-000000000010"
-                }
-              }
-            ],
-            "sound": [
-              {
-                "cueId": "cue-1",
-                "audio": {
-                  "assetKey": "production:e1:s1:sound:1",
-                  "kind": "audio",
-                  "versionId": "00000000-0000-4000-8000-000000000016"
-                }
-              }
-            ]
+            "durationMs": 4000,
+            "nativeAudio": {
+              "hasDialogue": true
+            }
           }
         ]
       },
@@ -508,87 +620,6 @@
           }
         ]
       }
-    }
-  },
-  "nativeShotVideo": {
-    "workflow": "native_shot_video",
-    "input": {
-      "episodeNumber": 1,
-      "shotNumber": 1,
-      "sceneId": "station",
-      "description": "Mei reaches the platform as the doors close.",
-      "firstFrame": {
-        "assetKey": "production:e1:s1:image",
-        "kind": "image",
-        "versionId": "00000000-0000-4000-8000-000000000008"
-      },
-      "lastFrame": {
-        "assetKey": "production:e1:s2:image",
-        "kind": "image",
-        "versionId": "00000000-0000-4000-8000-000000000009"
-      },
-      "targetDurationMs": 4000,
-      "nativeVideoModel": "doubao-seedance-2-5-260628",
-      "visualGuide": "Cool fluorescent light",
-      "dialogue": [
-        {
-          "lineId": "line-1",
-          "speaker": "Mei",
-          "text": "Wait for me!",
-          "delivery": "lip_sync"
-        }
-      ],
-      "sound": [
-        {
-          "cueId": "cue-1",
-          "description": "Train door closes"
-        }
-      ],
-      "voices": [
-        {
-          "speaker": "Mei",
-          "asset": {
-            "assetKey": "production:voice:51a82f2e-fcb1-50b9-a72e-c0fdae1d7889",
-            "kind": "audio",
-            "versionId": "00000000-0000-4000-8000-000000000020"
-          }
-        }
-      ]
-    },
-    "result": {
-      "data": {
-        "selectedSlot": "main",
-        "durationMs": 4000
-      },
-      "outputs": [
-        {
-          "slot": "main",
-          "assetKey": "production:e1:s1:video",
-          "kind": "video",
-          "title": "e1.s1.video",
-          "uploadId": "00000000-0000-4000-8000-000000000013"
-        }
-      ]
-    },
-    "episodeEditInput": {
-      "episodeNumber": 1,
-      "title": "Last Train",
-      "shots": [
-        {
-          "shotNumber": 1,
-          "video": {
-            "assetKey": "production:e1:s1:video",
-            "kind": "video",
-            "versionId": "00000000-0000-4000-8000-000000000014"
-          },
-          "durationMs": 4000,
-          "dialogue": [],
-          "sound": [],
-          "nativeAudio": {
-            "hasDialogue": true
-          }
-        }
-      ]
     }
   }
 }

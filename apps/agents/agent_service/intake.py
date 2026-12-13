@@ -9,9 +9,15 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from . import art_director, director, image_producer, registry, screenwriter, script_reviewer, storyboard_director, video_producer
+from contracts.agent_run_v1 import RUN_POSITIONS
+
+from . import (
+    art_director, director, image_producer, quality_reviewer, registry, screenwriter, script_reviewer,
+    storyboard_director, video_producer,
+)
 from .errors import AgentError, conflict
-from .configuration import current_config, current_skills
+from .configuration import current_config
+from .output_schemas import ROLE_VERSIONS
 from .models import Agent, ExecutionFence, Pool, RequestReceipt, Run, Session
 from .platform import PlatformClient, PlatformUnavailable
 from .redact import redact
@@ -21,6 +27,7 @@ REPLAY_RETENTION = timedelta(days=7)
 PRODUCTION_PROMPTS = {
     "art_director": art_director, "director": director, "screenwriter": screenwriter, "script_reviewer": script_reviewer,
     "storyboard_director": storyboard_director, "image_producer": image_producer, "video_producer": video_producer,
+    "image_reviewer": quality_reviewer, "image_prompt_reviewer": quality_reviewer,
 }
 
 
@@ -50,16 +57,6 @@ def _replay(fence, step_key, digest):
     if receipt.digest != digest:
         raise conflict("step_conflict", "This execution step already has a different request.")
     return receipt.run
-
-
-def _fresh_session(agent, prompt):
-    prefix = " ".join(prompt.split())[:60].strip()
-    sessions = Session.objects.filter(agent=agent)
-    name, suffix = prefix, 2
-    while sessions.filter(name=name).exists():
-        name = f"{prefix} ({suffix})"
-        suffix += 1
-    return sessions.create(agent=agent, name=name)
 
 
 def _ref_key(ref):
@@ -104,15 +101,20 @@ def accept(data, caller, platform=None):
             raise ValidationError({"inputRefs": ["All references must be fixed inputs for this execution."]})
 
         agent = get_object_or_404(Agent.objects.select_for_update(), pk=data["agentId"])
+        role, version = data["role"], data["stepVersion"]
+        if RUN_POSITIONS.get(role) != agent.role:
+            raise ValidationError({"agentId": ["This Agent is not assigned to the requested role."]})
+        role_schema = ROLE_VERSIONS.get(role, {}).get(version)
+        prompt_definition = PRODUCTION_PROMPTS[role]
+        system_prompt = prompt_definition.system_prompt(version)
+        if role_schema is None or not system_prompt:
+            raise ValidationError({"role": ["Unsupported role and step version."]})
         if not agent.started:
             raise conflict("agent_stopped", "The Agent is stopped.")
         config = current_config(agent)
         model = registry.models().get(config.model_key)
-        if model is None:
+        if not registry.supports(agent.role, model):
             raise conflict("agent_model_unavailable", "The Agent model is no longer configured.")
-        role_schema = registry.role(data["role"], data["stepVersion"]) if data["role"] in registry.ROLES else None
-        if role_schema is None:
-            raise ValidationError({"role": ["No output contract is registered for this role and step version."]})
         fixed_input = permitted["fixedInput"]
         if data["role"] == "video_producer" and data["stepVersion"] in (video_producer.PLAN, video_producer.CHECK):
             checking = data["stepVersion"] == video_producer.CHECK
@@ -129,29 +131,21 @@ def accept(data, caller, platform=None):
                 raise ValidationError({"role": ["Image review requires a visual model and an authorized candidate upload."]})
             if data["role"] == "image_reviewer" and (views := fixed_input.get("imageReviewViews")):
                 role_schema = registry.restrict_image_review_views(role_schema, views)
-        prompt_definition = PRODUCTION_PROMPTS.get(data["role"])
-        production_prompt = prompt_definition.system_prompt(data["stepVersion"]) if prompt_definition else None
-        system_prompt = config.prompt if production_prompt is None else production_prompt
-        skill_ids = config.skill_ids if production_prompt is None else []
-        skills = current_skills(skill_ids, lock=True) if skill_ids else {}
         prompt = redact(data["prompt"])
-        if "sessionName" in data:
-            if redact(data["sessionName"]) != data["sessionName"]:
-                raise ValidationError({"sessionName": ["Session names cannot contain signed grants or credentials."]})
-            session, _ = Session.objects.get_or_create(agent=agent, name=data["sessionName"])
-        else:
-            session = _fresh_session(agent, prompt)
-        session = Session.objects.select_for_update().get(pk=session.pk)
+        if redact(data["sessionName"]) != data["sessionName"]:
+            raise ValidationError({"sessionName": ["Session names cannot contain signed grants or credentials."]})
+        session, created = Session.objects.select_for_update().get_or_create(agent=agent, name=data["sessionName"])
+        if not created and session.runs.exclude(
+            receipt__execution__project_id=scope["projectId"],
+            receipt__execution__task_id=scope["taskId"], snapshot__role=role,
+        ).exists():
+            raise conflict("session_mismatch", "A session belongs to one task and role.")
         if data["preserveTurns"] and max(data["preserveTurns"]) >= session.next_turn:
             raise ValidationError({"preserveTurns": ["Preserved turns must already exist in this session."]})
         pool, _ = Pool.objects.get_or_create(key=model["pool"])
         receipt = RequestReceipt.objects.create(
             execution=fence, step_key=step_key, digest=digest, expires_at=permitted["deadlineAt"] + REPLAY_RETENTION,
         )
-        logged_skills = [
-            {"id": key, "version": skills[key].version, "name": redact(skills[key].name),
-             "content": redact(skills[key].content)} for key in skill_ids
-        ]
         now = timezone.now()
         run = Run.objects.create(
             receipt=receipt, session=session, pool=pool, turn_no=session.next_turn, deadline=permitted["deadlineAt"],
@@ -160,8 +154,7 @@ def accept(data, caller, platform=None):
                 "fixedInput": redact(fixed_input), "preserveTurns": data["preserveTurns"],
                 "role": data["role"], "stepVersion": data["stepVersion"], "schema": role_schema,
                 "configVersion": config.version, "systemPrompt": redact(system_prompt),
-                **({"productionPromptVersion": prompt_definition.PROMPT_VERSION} if production_prompt is not None else {}),
-                "skills": logged_skills, "model": model, "tools": [],
+                "productionPromptVersion": prompt_definition.PROMPT_VERSION, "model": model, "tools": [],
             },
         )
         session.next_turn += 1

@@ -28,14 +28,14 @@ test('progress reflects completed nodes and project status', () => {
 
 test('an active task may finish during pause without releasing its dependent task', () => {
   const project = makeProject(1, '午夜来电');
-  const voice = project.tasks.find(task => task.id === 'voice2');
+  const firstShot = project.tasks.find(task => task.id === 'shot21');
   project.paused = true;
-  voice.state = 'complete';
+  firstShot.state = 'complete';
   assert.equal(progress(project), 71);
   assert.deepEqual(ready(project), []);
-  assert.equal(project.tasks.find(task => task.id === 'video2').state, 'waiting');
+  assert.equal(project.tasks.find(task => task.id === 'shot22').state, 'waiting');
   project.paused = false;
-  assert.deepEqual(ready(project).map(task => task.id), ['video2']);
+  assert.deepEqual(ready(project).map(task => task.id), ['shot22']);
 });
 
 test('a new project has a waiting root and starts with planning', () => {
@@ -65,7 +65,7 @@ test('task output preserves exact versions and works independently of library fi
 
 test('the running tree merges shared ancestors and keeps its root when nothing runs', () => {
   const { tasks } = makeProject(1, '午夜来电');
-  assert.deepEqual(visibleTasks(tasks).map(task => task.id), ['root', 'episodes', 'ep2', 'av2', 'voice2', 'silent2']);
+  assert.deepEqual(visibleTasks(tasks).map(task => task.id), ['root', 'episodes', 'ep2', 'av2', 'shot21', 'shot23']);
   for (const task of tasks.filter(task => task.state === 'running')) task.state = 'complete';
   assert.deepEqual(visibleTasks(tasks).map(task => task.id), ['root']);
 });
@@ -74,16 +74,16 @@ test('the selected subtree includes children and grandchildren across every stat
   const { tasks } = makeProject(1, '午夜来电');
   const visible = visibleTasks(tasks, 'ep2');
   assert.deepEqual([...new Set(visible.map(task => task.state))].sort(), ['complete', 'running', 'timeout', 'waiting']);
-  assert.ok(visible.some(task => task.id === 'voice2'));
-  assert.ok(!visibleTasks(tasks, 'episodes').some(task => task.id === 'voice2'));
-  assert.deepEqual(visibleTasks(tasks, 'voice2').map(task => task.id), ['voice2']);
+  assert.ok(visible.some(task => task.id === 'shot21'));
+  assert.ok(!visibleTasks(tasks, 'episodes').some(task => task.id === 'shot21'));
+  assert.deepEqual(visibleTasks(tasks, 'shot21').map(task => task.id), ['shot21']);
 });
 
 test('the narrow task canvas fits all visible circles without clipping', () => {
   const { tasks } = makeProject(1, '午夜来电');
   const width = 445;
   const height = 530;
-  for (const subtree of [null, 'root', 'ep2', 'voice2']) {
+  for (const subtree of [null, 'root', 'ep2', 'shot21']) {
     const graph = graphLayout(tasks, subtree);
     const view = fitGraph(graph, width, height);
     for (const node of graph.nodes) {
@@ -108,7 +108,7 @@ test('asset scope and keyword search can be combined', () => {
 test('delivery filtering includes the episode video, captions, and editable timeline', () => {
   const project = makeProject(1, '午夜来电');
   const delivery = ['视频', '交付', '交付'].map(type => ({ task: 'deliver', type, episode: '1' }));
-  project.assets.push(...delivery, { task: 'video2', type: '视频', episode: '2' });
+  project.assets.push(...delivery, { task: 'shot22', type: '视频', episode: '2' });
   assert.deepEqual(libraryAssets(project, { type: '交付', episode: '1' }), delivery);
 });
 
@@ -116,7 +116,7 @@ test('the subtree return connector is above its root, inside the fitted canvas',
   const { tasks } = makeProject(1, '午夜来电');
   assert.equal(graphLayout(tasks, null).back, null);
 
-  for (const id of ['root', 'ep2', 'voice2']) {
+  for (const id of ['root', 'ep2', 'shot21']) {
     const width = 350;
     const height = 390;
     const graph = graphLayout(tasks, id);
@@ -143,13 +143,13 @@ test('opening task details keeps the card opposite the clicked node', () => {
 
 test('only a timed-out task can be retried, which makes it dispatchable again', () => {
   const project = makeProject(1, '午夜来电');
-  assert.equal(retryTask(project, 'voice2'), false);
+  assert.equal(retryTask(project, 'shot21'), false);
   assert.equal(retryTask(project, 'ep1'), false);
-  assert.ok(!ready(project).some(task => task.id === 'sound'));
-  assert.equal(retryTask(project, 'sound'), true);
-  assert.equal(project.tasks.find(task => task.id === 'sound').state, 'waiting');
-  assert.ok(ready(project).some(task => task.id === 'sound'));
-  assert.equal(retryTask(project, 'sound'), false);
+  assert.ok(!ready(project).some(task => task.id === 'shot24'));
+  assert.equal(retryTask(project, 'shot24'), true);
+  assert.equal(project.tasks.find(task => task.id === 'shot24').state, 'waiting');
+  assert.ok(ready(project).some(task => task.id === 'shot24'));
+  assert.equal(retryTask(project, 'shot24'), false);
 });
 
 test('the Agent workspace is included in the offline prototype and starts hidden', () => {
@@ -165,23 +165,17 @@ test('an explicit session name creates or reuses a session scoped to the specifi
   const { sessionFor } = require('./agent.js');
   const first = [];
   const second = [];
-  const named = sessionFor(first, '清晨回放', '改写开场', 1);
+  const named = sessionFor(first, '清晨回放', 1);
   assert.equal(named.name, '清晨回放');
-  assert.equal(sessionFor(first, ' 清晨回放 ', '继续改写', 2), named);
-  assert.notEqual(sessionFor(second, '清晨回放', '拆分镜头', 3), named);
+  assert.equal(sessionFor(first, ' 清晨回放 ', 2), named);
+  assert.notEqual(sessionFor(second, '清晨回放', 3), named);
   assert.equal(first.length, 1);
   assert.equal(second.length, 1);
 });
 
-test('an unnamed request derives a unique session name from its own opening prompt', () => {
+test('an unnamed request cannot create a task session', () => {
   const { sessionFor } = require('./agent.js');
-  const sessions = [];
-  const prompt = '   同一个开场。\n继续补写远处的门铃，但保留第一个悬念。';
-  const first = sessionFor(sessions, '', prompt, 1);
-  const second = sessionFor(sessions, ' ', prompt, 2);
-  assert.equal(first.name, '同一个开场。 继续补写远处的门铃，但');
-  assert.equal(second.name, first.name + '（2）');
-  assert.notEqual(first, second);
+  assert.throws(() => sessionFor([], ' ', 1), /任务会话名称/);
 });
 
 test('sessions are listed by recent activity and show the latest request outcome', () => {
@@ -197,14 +191,14 @@ test('sessions are listed by recent activity and show the latest request outcome
   assert.deepEqual(sessionState(current), ['已完成', '']);
 });
 
-test('only stopped agents without unfinished requests can be removed', () => {
-  const { agentDeletionBlock } = require('./agent.js');
-  const agent = { active: true, sessions: [] };
-  assert.match(agentDeletionBlock(agent), /先停止/);
-  agent.sessions = [{ turns: [{ state: 'processing' }] }];
-  assert.match(agentDeletionBlock(agent), /正在处理/);
-  agent.active = false;
-  assert.match(agentDeletionBlock(agent), /正在处理/);
-  agent.sessions[0].turns[0].state = 'complete';
-  assert.equal(agentDeletionBlock(agent), '');
+test('the prototype exposes nine fixed positions and marks incomplete duties', () => {
+  const { positions, positionStatus } = require('./agent.js');
+  const html = readFileSync(join(__dirname, 'index.html'), 'utf8');
+  assert.doesNotMatch(html, /add-agent|skills-tab|skills-page/);
+  assert.deepEqual(positions.map(([, name]) => name),
+    ['编剧', '剧本审核', '美术总监', '导演', '分镜导演', '图片制作', '视频制作', '配音音效', '质量审核']);
+  assert.equal(new Set(positions.map(([id]) => id)).size, 9);
+  assert.equal(positionStatus({ id: 'sound_director' }), '尚未开放');
+  assert.equal(positionStatus({ id: 'quality_reviewer', active: true }), '图片审核已启动');
+  assert.match(positions.at(-1)[2], /成片质量审核尚未开放/);
 });

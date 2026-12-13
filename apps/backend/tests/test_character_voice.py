@@ -10,7 +10,6 @@ from media.models import AssetVersion
 from media.workflow_outputs import prepare_workflow_outputs
 from production.character_voice import _design_voice
 from production.models import Project
-from production.services import create_project
 from production.tasks import GlobalAssets
 from scheduler.models import Dispatch, DispatchKind, Task, TaskState
 from scheduler.service import PROVIDER_CHECK
@@ -151,14 +150,3 @@ def test_minimax_response_errors_are_terminal(settings, monkeypatch, result, cod
     with pytest.raises(DeliveryError) as failure:
         _design_voice(VOICE["description"])
     assert failure.value.code == code and not failure.value.retryable
-
-
-@pytest.mark.django_db
-def test_voice_opt_in_stays_fixed_on_project_replay(settings):
-    settings.SERIES_PLAN_AGENTS = {key: str(uuid4()) for key in ("writer", "reviewer", "artDirector")}
-    settings.CHARACTER_VOICES = True
-    project, initial = create_project("Voice-enabled project")
-    assert initial.input["characterVoices"] is True
-    settings.CHARACTER_VOICES = False
-    _, replayed = create_project("Voice-enabled project", project_id=project.pk)
-    assert replayed.input == initial.input

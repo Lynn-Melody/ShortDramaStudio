@@ -4,10 +4,11 @@ from django.db import models
 from django.db.models import Q
 from django.utils import timezone
 
+from contracts.agent_management_v1 import POSITIONS
+
 
 ACTIVE = ("queued", "running", "reconciling")
 UNSETTLED = ("intent", "submitted", "unknown", "disputed")
-
 
 
 def unresolved_attempts():
@@ -18,47 +19,22 @@ def unresolved_attempts():
 
 class Agent(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    role = models.CharField(max_length=50, unique=True, choices=POSITIONS, editable=False)
     started = models.BooleanField(default=False)
     config_version = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=Q(role__in=tuple(POSITIONS)), name="agent_fixed_position")]
 
 
 class AgentConfig(models.Model):
     agent = models.ForeignKey(Agent, on_delete=models.CASCADE, related_name="configs")
     version = models.PositiveIntegerField()
-    name = models.CharField(max_length=200)
-    model_key = models.CharField(max_length=100)
-    model_name = models.CharField(max_length=200)
-    prompt = models.TextField()
-    skill_ids = models.JSONField(default=list)
+    model_key = models.CharField(max_length=100, blank=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=("agent", "version"), name="agent_config_version_unique")]
-
-
-class Skill(models.Model):
-    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    version = models.PositiveIntegerField(default=1)
-    created_at = models.DateTimeField(default=timezone.now)
-
-
-class SkillVersion(models.Model):
-    skill = models.ForeignKey(Skill, on_delete=models.CASCADE, related_name="versions")
-    version = models.PositiveIntegerField()
-    name = models.CharField(max_length=200)
-    description = models.TextField(blank=True)
-    content = models.TextField()
-
-    class Meta:
-        constraints = [models.UniqueConstraint(fields=("skill", "version"), name="skill_version_unique")]
-
-
-class Mount(models.Model):
-    agent = models.ForeignKey(Agent, on_delete=models.CASCADE, related_name="mounts")
-    skill = models.ForeignKey(Skill, on_delete=models.PROTECT, related_name="mounts")
-
-    class Meta:
-        constraints = [models.UniqueConstraint(fields=("agent", "skill"), name="agent_skill_unique")]
 
 
 class Session(models.Model):

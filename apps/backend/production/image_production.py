@@ -92,8 +92,6 @@ def format_frame(pixels, size=None):
 
 
 def add_image_record(checkpoint, report):
-    if report is None:
-        return checkpoint
     return {**checkpoint, "imageProductionRecords": [*checkpoint.get("imageProductionRecords", ()), report]}
 
 
@@ -114,8 +112,6 @@ def production_result(checkpoint):
 
 
 def production_repair(checkpoint):
-    if "imageProductionRecords" not in checkpoint:
-        return {}
     return {
         "imageProvider": checkpoint["imageProvider"],
         "imageProductionRecords": checkpoint["imageProductionRecords"],

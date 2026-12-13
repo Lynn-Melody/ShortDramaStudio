@@ -6,10 +6,9 @@ import pytest
 from rest_framework.exceptions import ValidationError
 
 from contracts.production_v1 import (
-    AssetRef, LEAVES, NativeVideoInput, ShotDesign, SourcedShotSpec, VERSION, validate_breakdown_sources,
+    LEAVES, NativeVideoInput, ShotDesign, SourcedShotSpec, VERSION, validate_breakdown_sources,
     validate_leaf_input, validate_leaf_success, validated,
 )
-from contracts.workflow_v1 import ContinuationReadGrant, ExecutionIdentity, WorkflowCompleted, WorkflowUploadRequest
 
 
 CONTRACTS_DIR = Path(__file__).resolve().parents[3] / "contracts"
@@ -26,20 +25,9 @@ def test_published_v1_example(task_type):
     assert validate_leaf_success(task_type, example["input"], example["result"]) == example["result"]
 
 
-def test_published_shot_design_example_matches_registered_schema(monkeypatch):
-    from importlib.util import module_from_spec, spec_from_file_location
-
-    from jsonschema import Draft202012Validator
-
-    workflows = CONTRACTS_DIR.parent / "workflows/n8n/t08"
-    monkeypatch.syspath_prepend(str(workflows))
-    spec = spec_from_file_location("n8n_media", workflows / "media.py")
-    module = module_from_spec(spec)
-    spec.loader.exec_module(module)
+def test_published_shot_design_example():
     example = json.loads((CONTRACTS_DIR / "agent-v1.examples.json").read_text(encoding="utf-8"))["shotDesign"]
     result = example["result"]
-    schema = module.ROLE_VERSIONS[example["role"]][example["stepVersion"]]
-    Draft202012Validator(schema).validate(result["data"])
     assert validated(ShotDesign, result["data"]) == result["data"]
 
 
@@ -65,46 +53,25 @@ def test_sourced_breakdown_cannot_splice_dialogue_across_an_uncited_paragraph():
     validate_breakdown_sources([{**shot, "sourceParagraphs": [1, 2]}], "Mei: Don't\nmove.")
 
 
-def test_published_media_delivery_example():
-    sample = json.loads((CONTRACTS_DIR / "media-v1.examples.json").read_text(encoding="utf-8"))
-    assert sample["schemaVersion"] == VERSION
-    example = sample["episodeEdit"]
-    uploads = [validated(WorkflowUploadRequest, body) for body in example["uploadRequests"]]
-    completed = validated(WorkflowCompleted, example["completion"])
-    assert [body["slot"] for body in uploads] == [item["slot"] for item in completed["outputs"]]
-    assert example["videoUploadGrant"]["uploadId"] == completed["outputs"][0]["uploadId"]
-    case = SAMPLES["tasks"]["episode_edit"]
-    assert validate_leaf_success("episode_edit", case["input"], {
-        "data": completed["data"], "outputs": completed["outputs"],
-    }) == case["result"]
-    for output in completed["outputs"]:
-        ref = validated(AssetRef, example["persistedDeliveryRefs"][output["slot"]])
-        assert (ref["assetKey"], ref["kind"]) == (output["assetKey"], output["kind"])
-
-
 def test_published_continuation_example():
     example = SAMPLES["continuationVideo"]
     inputs = validate_leaf_input("shot_video", example["input"])
     assert inputs == example["input"]
     assert validate_leaf_success("shot_video", inputs, example["result"]) == example["result"]
-    workflow = json.loads((CONTRACTS_DIR / "workflow-v1.examples.json").read_text(encoding="utf-8"))
-    grant = workflow["continuationSource"]
-    assert validated(ExecutionIdentity, grant["body"]) == grant["body"]
-    assert validated(ContinuationReadGrant, grant["response"])["versionId"] == inputs["continuation"]["source"]["versionId"]
 
 
 def test_published_native_video_example():
-    example = SAMPLES["nativeShotVideo"]
+    example = SAMPLES["tasks"]["shot_video"]
     inputs = validated(NativeVideoInput, example["input"])
     assert inputs == example["input"]
     assert validate_leaf_success("shot_video", inputs, example["result"]) == example["result"]
-    edit_input = example["episodeEditInput"]
+    edit_input = SAMPLES["tasks"]["episode_edit"]["input"]
     assert validate_leaf_input("episode_edit", edit_input) == edit_input
     with pytest.raises(ValidationError, match="speaking roles in first dialogue order"):
         validated(NativeVideoInput, {**inputs, "voices": []})
     shot, = edit_input["shots"]
-    mixed = {**shot, "sound": SAMPLES["tasks"]["episode_edit"]["input"]["shots"][0]["sound"]}
-    with pytest.raises(ValidationError, match="cannot also have independent audio takes"):
+    mixed = {**shot, "sound": []}
+    with pytest.raises(ValidationError, match="Unknown field"):
         validate_leaf_input("episode_edit", {**edit_input, "shots": [mixed]})
 
 
@@ -127,7 +94,6 @@ def test_continuation_rejects_the_wrong_previous_video_and_cut_point():
     ("episode_breakdown", "shots", []),
     ("episode_script", "nextEpisodeHandoff", "x" * 2001),
     ("shot_image", "selectedSlot", "missing"),
-    ("shot_dialogue", "takes", [{"lineId": "line-1", "startMs": 1, "endMs": 20, "durationMs": 1, "slot": "line-1"}]),
     ("shot_video", "durationMs", 1),
     ("shot_video", "durationMs", "1750"),
     ("episode_edit", "unexpected", True),
@@ -154,8 +120,6 @@ def test_duplicate_delivery_slot_and_wrong_kind_are_rejected():
     ("shot_image", "station"),
     ("shot_image", "production:e1:s2:image"),
     ("shot_video", "production:e1:s1:image"),
-    ("shot_dialogue", "production:e1:s1:sound:1"),
-    ("shot_sound", "production:e1:s1:sound:2"),
     ("episode_edit", "production:e2:video"),
 ])
 def test_derived_artifacts_reject_keys_from_other_assets(task_type, wrong_key):
@@ -181,3 +145,16 @@ def test_shot_image_candidates_share_one_asset_key():
     candidate["assetKey"] = "production:e1:s2:image"
     with pytest.raises(ValidationError, match="must match the output scope and role"):
         validate_leaf_success("shot_image", example["input"], result)
+
+@pytest.mark.parametrize("tamper", ["upload", "verdict", "missing"])
+def test_image_adoption_requires_pass_for_the_selected_upload(tamper):
+    example = deepcopy(SAMPLES["tasks"]["shot_image"])
+    candidate = example["result"]["data"]["imageProduction"]["candidates"][-1]
+    if tamper == "upload":
+        candidate["uploadId"] = "00000000-0000-4000-8000-000000000099"
+    elif tamper == "verdict":
+        candidate["review"]["decision"] = "revise"
+    else:
+        del candidate["review"]
+    with pytest.raises(ValidationError, match="independently approved"):
+        validate_leaf_success("shot_image", example["input"], example["result"])

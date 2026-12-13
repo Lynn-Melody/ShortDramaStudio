@@ -7,10 +7,10 @@ from rest_framework.views import APIView
 
 from contracts.production_v1 import validated
 from studio.api_helpers import FieldErrorBodies
-from studio.workflow_auth import WorkflowServiceAuthentication
+from studio.workflow_auth import ServiceAuthentication
 
 
-class AgentAuthentication(WorkflowServiceAuthentication):
+class AgentAuthentication(ServiceAuthentication):
     token_setting = ""
     identity = ""
 

@@ -36,7 +36,7 @@ def _timeline(project_id, inputs):
     offset = 0
     for index, (row, shot) in enumerate(zip(rows, shots, strict=True)):
         if (not row.video or "nativeAudio" not in row.video
-                or shot != {"shotNumber": row.number, "dialogue": [], "sound": [], **row.video}):
+                or shot != {"shotNumber": row.number, **row.video}):
             raise DeliveryError("rough_cut_unadopted_shot", retryable=False)
         # EditInput already validates the exact handoff source and protects spoken dialogue.
         following = shots[index + 1] if index + 1 < len(shots) else {}

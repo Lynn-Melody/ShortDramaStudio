@@ -212,14 +212,14 @@ def _body(execution, inputs, checkpoint, directory):
         "分镜音效要求：" + dump(inputs["sound"]),
         "lip_sync 表示画内说话并与口型同步；voiceover 表示画外旁白；in_world 表示场景内声源。",
     ]
-    if design := inputs.get("shotDesign"):
-        prompt.extend((
-            "分镜导演的运动及表演设计（服从上述固定对白、音效和目标时长）：" + design["videoPrompt"],
-            "承接要求：" + design["continuityIn"],
-            "结束状态与下镜衔接：" + design["continuityOut"],
-        ))
-    if plan := checkpoint.get("plan"):
-        prompt.append("视频制作执行要求（保留固定分镜、动作与台词）：" + plan["instructions"])
+    design = inputs["shotDesign"]
+    prompt.extend((
+        "分镜导演的运动及表演设计（服从上述固定对白、音效和目标时长）：" + design["videoPrompt"],
+        "承接要求：" + design["continuityIn"],
+        "结束状态与下镜衔接：" + design["continuityOut"],
+    ))
+    plan = checkpoint["plan"]
+    prompt.append("视频制作执行要求（保留固定分镜、动作与台词）：" + plan["instructions"])
     if repair := checkpoint.get("repair"):
         prompt.append("只修正下列生成缺陷，其余执行要求保持不变。冲突处以本次修正为准：" + repair["instructions"])
     if not inputs["dialogue"]:
@@ -361,30 +361,29 @@ def _candidate(execution, inputs, job_id, directory, url, slot):
                                 metadata={"seedance-job": job_id, "duration-ms": str(duration)})
 
     candidate = {"slot": slot, "uploadId": upload_id, "durationMs": duration, "jobId": job_id}
-    if inputs.get("videoProducer"):
-        review_slot = slot + "-preview"
-        if saved := _stored_object(execution, review_slot, VIDEO_TYPE):
-            review_id, metadata = saved
-            if metadata.get("source-upload") != upload_id:
-                raise DeliveryError("native_video_upload_conflict", retryable=False)
-        else:
-            if not path.exists():
-                _copy_private(execution.uploads.get(pk=upload_id), path, MAX_VIDEO_BYTES)
-            preview = directory / "review.mp4"
-            _ffmpeg([
-                "ffmpeg", "-v", "error", "-nostdin", "-xerror", "-protocol_whitelist", "file",
-                "-f", "mov", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0",
-                "-vf", "scale=480:480:force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2",
-                "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-b:v", "800k",
-                "-maxrate", "1200k", "-bufsize", "1200k", "-c:a", "aac", "-b:a", "96k",
-                "-t", str(duration / 1000), "-movflags", "+faststart", str(preview),
-            ], "video_preview_failed")
-            size = preview.stat().st_size
-            if not 0 < size <= MAX_REVIEW_IMAGE_BYTES:
-                raise DeliveryError("video_preview_too_large", retryable=False)
-            with preview.open("rb") as data:
-                review_id = _upload(execution, review_slot, data, size, VIDEO_TYPE, metadata={"source-upload": upload_id})
-        candidate["reviewUploadId"] = review_id
+    review_slot = slot + "-preview"
+    if saved := _stored_object(execution, review_slot, VIDEO_TYPE):
+        review_id, metadata = saved
+        if metadata.get("source-upload") != upload_id:
+            raise DeliveryError("native_video_upload_conflict", retryable=False)
+    else:
+        if not path.exists():
+            _copy_private(execution.uploads.get(pk=upload_id), path, MAX_VIDEO_BYTES)
+        preview = directory / "review.mp4"
+        _ffmpeg([
+            "ffmpeg", "-v", "error", "-nostdin", "-xerror", "-protocol_whitelist", "file",
+            "-f", "mov", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0",
+            "-vf", "scale=480:480:force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-b:v", "800k",
+            "-maxrate", "1200k", "-bufsize", "1200k", "-c:a", "aac", "-b:a", "96k",
+            "-t", str(duration / 1000), "-movflags", "+faststart", str(preview),
+        ], "video_preview_failed")
+        size = preview.stat().st_size
+        if not 0 < size <= MAX_REVIEW_IMAGE_BYTES:
+            raise DeliveryError("video_preview_too_large", retryable=False)
+        with preview.open("rb") as data:
+            review_id = _upload(execution, review_slot, data, size, VIDEO_TYPE, metadata={"source-upload": upload_id})
+    candidate["reviewUploadId"] = review_id
     return candidate
 
 
@@ -455,7 +454,7 @@ def _reserve_generation(scheduler, execution, step, body):
     return created
 
 
-def advance_native_shot_video(request, inputs, checkpoint, agent_request=None):
+def advance_native_shot_video(request, inputs, checkpoint, agent_request):
     if not settings.SEEDANCE_API_KEY:
         return Failed("seedance_not_configured", "请为 Worker 配置 STUDIO_SEEDANCE_API_KEY。")
     if not which("ffmpeg") or not which("ffprobe"):
@@ -471,20 +470,18 @@ def advance_native_shot_video(request, inputs, checkpoint, agent_request=None):
         execution = Execution.objects.select_related("task").get(pk=request.execution_id)
         with TemporaryDirectory() as temp:
             directory = Path(temp)
-            professional = bool(inputs.get("videoProducer"))
-            if professional:
-                if "continuation" in inputs and "handoff" not in checkpoint:
-                    return {"handoff": _handoff(execution, inputs["continuation"], directory)}
-                if "plan" not in checkpoint:
-                    return _producer_turn(request, inputs, checkpoint, agent_request, checking=False)
-                if checkpoint["plan"]["decision"] != "produce" or "check" in checkpoint:
-                    decision = _producer_decision(inputs, checkpoint)
-                    if isinstance(decision, Failed):
-                        # A completed Agent turn rejected the work. All generation jobs have terminated.
-                        scheduler.settle_provider_requests(execution.pk, jobs=execution.provider_jobs)
-                    return decision
-                if "candidate" in checkpoint:
-                    return _producer_turn(request, inputs, checkpoint, agent_request, checking=True)
+            if "continuation" in inputs and "handoff" not in checkpoint:
+                return {"handoff": _handoff(execution, inputs["continuation"], directory)}
+            if "plan" not in checkpoint:
+                return _producer_turn(request, inputs, checkpoint, agent_request, checking=False)
+            if checkpoint["plan"]["decision"] != "produce" or "check" in checkpoint:
+                decision = _producer_decision(inputs, checkpoint)
+                if isinstance(decision, Failed):
+                    # A completed Agent turn rejected the work. All generation jobs have terminated.
+                    scheduler.settle_provider_requests(execution.pk, jobs=execution.provider_jobs)
+                return decision
+            if "candidate" in checkpoint:
+                return _producer_turn(request, inputs, checkpoint, agent_request, checking=True)
             step = STEP + "-repair" if checkpoint.get("attempt") else STEP
             slot = "repair" if checkpoint.get("attempt") else "main"
             if job := execution.provider_jobs.get(step):
@@ -498,31 +495,21 @@ def advance_native_shot_video(request, inputs, checkpoint, agent_request=None):
                         or not isinstance(result.get("content"), dict)):
                     return Failed("seedance_invalid_response", "Seedance 未返回可用的视频结果。")
                 candidate = _candidate(execution, inputs, job["job_id"], directory, result["content"].get("video_url"), slot)
-                if professional:
-                    cost = result.get("cost")
-                    candidate["cost"] = None
-                    if (isinstance(cost, dict) and type(cost.get("amountMinor")) is int and cost["amountMinor"] >= 0
-                            and isinstance(cost.get("currency"), str) and re.fullmatch("[A-Z]{3}", cost["currency"])):
-                        candidate["cost"] = {"amountMinor": cost["amountMinor"], "currency": cost["currency"]}
-                    usage = result.get("usage")
-                    if isinstance(usage, dict):
-                        candidate["usage"] = {
-                            key: usage[key] for key in ("completion_tokens", "total_tokens")
-                            if type(usage.get(key)) is int and usage[key] >= 0
-                        }
-                    return {**checkpoint, "candidate": candidate}
-                return _output(inputs, checkpoint, candidate)
-            if not professional and execution.provider_requests_reserved:
-                # Ark does not document idempotent submission. Never send a second POST for this reservation.
-                return Failed("seedance_submit_unknown", "需要核查 Seedance 是否接单。")
-            if "continuation" in inputs and "handoff" not in checkpoint:
-                return {"handoff": _handoff(execution, inputs["continuation"], directory)}
+                cost = result.get("cost")
+                candidate["cost"] = None
+                if (isinstance(cost, dict) and type(cost.get("amountMinor")) is int and cost["amountMinor"] >= 0
+                        and isinstance(cost.get("currency"), str) and re.fullmatch("[A-Z]{3}", cost["currency"])):
+                    candidate["cost"] = {"amountMinor": cost["amountMinor"], "currency": cost["currency"]}
+                usage = result.get("usage")
+                if isinstance(usage, dict):
+                    candidate["usage"] = {
+                        key: usage[key] for key in ("completion_tokens", "total_tokens")
+                        if type(usage.get(key)) is int and usage[key] >= 0
+                    }
+                return {**checkpoint, "candidate": candidate}
             body = _body(execution, inputs, checkpoint, directory)
-            if professional:
-                if not _reserve_generation(scheduler, execution, step, body):
-                    return Failed("seedance_submit_unknown", "需要核查 Seedance 是否接单。")
-            elif not scheduler.reserve_provider_request(execution.pk):
-                return Failed("native_video_execution_inactive")
+            if not _reserve_generation(scheduler, execution, step, body):
+                return Failed("seedance_submit_unknown", "需要核查 Seedance 是否接单。")
             result = _ark(request, "POST", body=body)
             scheduler.register_provider_job(execution.pk, step, PROVIDER, result["id"], allow_failed_reconciliation=True)
             return checkpoint

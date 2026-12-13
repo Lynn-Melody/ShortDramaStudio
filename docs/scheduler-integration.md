@@ -14,24 +14,22 @@ T02 从 `scheduler.tasks` 使用 `BaseTask`、`Completed`、`Failed` 和 `RetryP
 
 ## 接入工作流与素材
 
-T03 将 `SCHEDULER_WORKFLOW_DISPATCHER` 配置为接收 `WorkflowRequest` 的函数路径。请求包含工作流名、项目及任务 ID、任务类型、定义版本、执行 ID 和截止时间。`idempotency_key` 在同一次执行内保持不变。请求体的业务输入由接收接口提供。
+生产 Worker 通过 `SCHEDULER_MANAGED_WORKFLOW` 调用 `studio.agent_workflows.advance_workflow`。每轮从数据库读取固定输入和派发检查点。
 
-| 对接点 | 调用方式 |
+| 操作 | 约定 |
 | --- | --- |
-| 工作流接收 | `accept_workflow(execution_id)` 返回 `WorkflowAcceptance`。仅首次 `accepted` 携带业务输入，其他状态用来结束重复、过期或未就绪的调用 |
+| 步骤领取 | `begin_managed_workflow(dispatch)` 检查执行、截止时间和租约，`continue_managed_workflow` 提交检查点并安排下一轮 |
 | 执行有效性 | `workflow_is_current(execution_id)` 在已接收的工作流仍是当前执行且未到期时返回真 |
-| 工作流结果 | `submit_workflow_result(execution_id, Completed(...) 或 Failed(...))`。结果先经任务类的 `on_workflow_result()` 映射，当前有效结果才可在项目锁内提交。映射异常或无效结果会将当前执行记为 `invalid_workflow_result`，等待人工处理 |
+| 工作流结果 | `submit_workflow_result(execution_id, Completed(...) 或 Failed(...), managed_lease=dispatch.lease_id)`。结果先经任务类的 `on_workflow_result()` 映射，当前有效结果才可在项目锁内提交。映射异常或无效结果会将当前执行记为 `invalid_workflow_result`，等待人工处理 |
 | 素材登记 | T03 和 T04 可以传入 `record_outputs(execution, output) -> dict`。函数仅写数据库并返回最终引用，与任务完成同事务。任务类可注册数据库内的 `workflow_completion_handler(execution, mapped, recorded)`，在登记后写入领域数据并返回保存到任务的产出。`mapped` 是任务类映射出的结果字典，`recorded` 是登记函数返回的字典。服务身份、上传与对象验证在调用前由接入层完成 |
 | 供应商任务 | `register_provider_job(execution_id, step_key, provider, job_id)` 幂等登记，也接收仍是当前执行的超时工作流补报的作业 ID。已接收的工作流超时后，接入层核查工作流不会再发起请求、在途请求已查清且供应商作业无后续结果，再调用 `confirm_provider_jobs_inactive(execution_id, jobs=已核查的快照)` 恢复重试策略。登记列表为空时仍需核查工作流与在途请求 |
 | 传输失败 | 派发函数用 `DeliveryError(code, retryable=True)` 表示可重传，同一执行退避重发。确定不可重试时传 `retryable=False` |
-
-T03 在 HTTP 入口负责服务授权、关联任务与执行 ID、接口版本和请求字段校验。响应 `applied` 表示结果已入库，包括任务类判定的业务失败。重复回调返回 `already_processed`。已超时的有效成功结果只有仍对应当前执行时才可被接纳。素材登记异常会回滚本次写入，回调可使用同一执行 ID 重试提交。派发函数的网络请求应设置超时，并受 `deadline_at` 约束。工作流派发器尚未配置时，Worker 仍可执行本地任务。
 
 ## 接入工作台
 
 T05 通过 `set_enabled(schedule_id, enabled)` 暂停或继续，首次启动时间在 `Schedule.started_at`。项目完成以根任务 `state` 为准。用 `retry(schedule_id, task_id)` 重试失败阻塞或已超时的任务，`StateConflict` 表示当前状态不允许操作。`provider_jobs_unverified` 表示接入层需核查工作流和供应商活动，核查完成后恢复重试。
 
-读取任务和历史时按 `Task.schedule_id` 限定查询范围。`parent_id` 用于展示任务树，`dependencies` 与 `waits` 用于说明阻塞，`executions` 提供执行历史。执行的 `accepted` 表示本地 Worker 已接收，外部工作流接收时间使用 `workflow_accepted_at`。项目进度取根任务的 `progress`，其值是 0 到 1 的小数，在界面转换为百分比。收尾时进度可以先达到 100%，后续任务只在当前任务完成后才启动。
+读取任务和历史时按 `Task.schedule_id` 限定查询范围。`parent_id` 用于展示任务树，`dependencies` 与 `waits` 用于说明阻塞，`executions` 提供执行历史。执行的 `accepted` 表示本地 Worker 已接收，托管步骤首次执行时间使用 `workflow_accepted_at`。项目进度取根任务的 `progress`，其值是 0 到 1 的小数，在界面转换为百分比。收尾时进度可以先达到 100%，后续任务只在当前任务完成后才启动。
 
 ## 运行与验证
 

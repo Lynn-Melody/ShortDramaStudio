@@ -21,9 +21,9 @@ docker compose ps
 | MinIO 控制台 | http://127.0.0.1:9001 |
 | PostgreSQL | 127.0.0.1:5432 |
 
-首次启动会构建固定版本的 MinIO 社区版，创建平台和 Agent 的数据库与角色、运行 Django 迁移并初始化私有开发桶。用 `docker compose exec api python apps/backend/manage.py createsuperuser` 创建 Admin 账号。Agent 和 FFmpeg 服务通过 Compose 内网访问。
+已有安装请先阅读[升级与旧项目退役](docs/production-integration.md#旧项目退役)和[岗位迁移](docs/agent-service-api.md#部署与恢复)。首次启动会构建固定版本的 MinIO 社区版，创建平台和 Agent 的数据库与角色、运行 Django 迁移并初始化私有开发桶。用 `docker compose exec api python apps/backend/manage.py createsuperuser` 创建 Admin 账号。Agent 和 FFmpeg 服务通过 Compose 内网访问。
 
-React 工作台用 Django 账号登录，提供项目列表与创建、任务树与进度、暂停继续、重试和素材库，公开 API 见 [T05 工作台 API 接入](docs/workbench-api.md)。Agent 的管理、运行、模型配置和恢复见 [T07 Agent 服务接入](docs/agent-service-api.md)。根目录 Compose 启动平台原生服务，创建原生项目所需的模型和 Agent 绑定见[生产后端接入](docs/production-integration.md)。仍需执行旧 n8n 任务的项目使用[旧工作流兼容配置](workflows/n8n/README.md)。
+React 工作台用 Django 账号登录，提供项目列表与创建、任务树与进度、暂停继续、重试和素材库，公开 API 见 [T05 工作台 API 接入](docs/workbench-api.md)。Agent 的管理、运行、模型配置和恢复见 [T07 Agent 服务接入](docs/agent-service-api.md)。根目录 Compose 启动平台原生服务，创建原生项目所需的模型和 Agent 绑定见[生产后端接入](docs/production-integration.md)。
 
 `docker compose down` 停止默认服务并保留数据库和对象。数据库角色和密码在数据卷首次初始化时写入，已有卷上的角色密码需通过 PostgreSQL 更新。
 
@@ -50,10 +50,13 @@ pnpm types:check
 pnpm test
 pnpm build
 pnpm exec playwright install chromium
+Set-Location ../..
+docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait
+Set-Location apps/web
 pnpm test:e2e
 ```
 
-Playwright 访问运行中的工作台和真实 Django API。浏览器测试通过 `docker compose exec api python apps/backend/manage.py shell` 运行 `apps/web/e2e/fixture.py`，创建测试账号 `e2e-director`，并代替固定样例 n8n 工作流回传两集四镜的样例结果，素材经 T04 上传授权写入私有存储。不使用 Compose 时设置 `STUDIO_FIXTURE_SHELL=local`，改用本机 uv 环境运行。如果只启动了 PostgreSQL，先在一个终端从仓库根目录运行 `uv run --locked python apps/backend/manage.py runserver`，再在另一终端进入 `apps/web` 运行 `pnpm dev`。本地数据库设置默认连接 Compose 的 `studio` 库。如修改了开发密码，请在本机后端或 pytest 进程中设置对应的 `STUDIO_DB_PASSWORD`。
+Playwright 使用独立的 `studio-e2e` 栈，启动前请释放开发端口。在仓库根目录用 `docker compose -f compose.yaml -f compose.e2e.yaml down` 停止测试服务。请单独运行测试栈，避免复用生产项目名、卷和凭据。测试栈使用固定模型，Worker 只推进本地任务。`apps/web/e2e/fixture.py` 检查测试标记后创建测试账号、通过管理接口绑定测试模型并给指定测试项目提交固定步骤结果。素材写入私有测试桶。后端两集四镜样例另测 FFmpeg 与 Worker 恢复。
 
 Agent 测试也使用 PostgreSQL 18。可用本地测试角色（需创建和删除测试库的权限），或在开发 Compose 环境借用平台测试角色：
 

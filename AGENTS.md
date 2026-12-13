@@ -49,7 +49,7 @@ gh run view "<CI 运行 ID>" --json headSha,status,conclusion,url
 
 PR CI 在 GitHub 生成的合并提交上按路径选择检查。改动仅涉及根目录的 `AGENTS.md`、`README.md` 或 `docs/` 下的 Markdown 文件时，`verify` 校验合并父提交、补丁空白、文档和原型，`quick` 按配置跳过。路径分类作业 `scope` 未成功时，`quick` 和 `verify` 都会明确失败，不会因跳过而被视为通过。
 
-其他 PR 并行运行 `quick` 和 `verify`。`quick` 验证补丁空白、文档、原型、Django/PostgreSQL 和前端。`verify` 核对合并父提交，启动 Compose，验证私有对象存储的授权读写与匿名访问拒绝，并测试浏览器链路。默认启动 PostgreSQL、MinIO、API、Worker 和工作台。改动 `compose.yaml`、`infra/`、Agent、渲染、n8n 工作流、Python 依赖与版本、`.dockerignore` 或 CI 工作流时启动完整 Compose。镜像层、pnpm 依赖和 MinIO 镜像都有缓存，`main` 的推送会预热缓存。
+其他 PR 并行运行 `quick` 和 `verify`。`quick` 验证补丁空白、文档、原型、Django/PostgreSQL 和前端。`verify` 核对合并父提交，启动 Compose，验证私有对象存储的授权读写与匿名访问拒绝，并测试浏览器链路。默认启动 PostgreSQL、MinIO、API、Worker、Agent 服务和工作台。改动 `compose.yaml`、`infra/`、`compose.e2e.yaml`、Agent、渲染、Python 依赖与版本、`.dockerignore` 或 CI 工作流时启动完整 Compose。镜像层、pnpm 依赖和 MinIO 镜像都有缓存，`main` 的推送会预热缓存。
 
 ## 审核 Agent
 

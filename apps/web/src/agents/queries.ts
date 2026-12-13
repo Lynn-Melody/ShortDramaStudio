@@ -1,7 +1,7 @@
 import { type InfiniteData, type QueryClient, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 import { usePollInterval } from '../hooks'
-import { agentApi, agentKeys, type AgentDetail, type SkillDetail, type SkillSummary } from './agentApi'
+import { agentApi, agentKeys, type AgentDetail } from './agentApi'
 import { addOlderTurns, mergeTurns, type TurnLog } from './agentModel'
 import { pollTurns } from './turnPolling'
 
@@ -21,19 +21,8 @@ function useCursorList<T>(queryKey: readonly unknown[], read: (cursor?: string) 
 }
 
 export const useAgents = () => useCursorList(agentKeys.agents, agentApi.agents)
-export const useSkills = () => useCursorList(agentKeys.skills, agentApi.skills)
 export const useSessions = (agentId: string | null) =>
   useCursorList(agentKeys.sessions(agentId ?? ''), cursor => agentApi.sessions(agentId!, cursor), agentId !== null)
-
-export function useAgent(id: string | null) {
-  const interval = usePollInterval()
-  return useQuery({ queryKey: agentKeys.agent(id ?? ''), queryFn: () => agentApi.agent(id!), enabled: id !== null, refetchInterval: interval })
-}
-
-export function useSkill(id: string | null) {
-  const interval = usePollInterval()
-  return useQuery({ queryKey: agentKeys.skill(id ?? ''), queryFn: () => agentApi.skill(id!), enabled: id !== null, refetchInterval: interval })
-}
 
 export const useModels = () => useQuery({ queryKey: agentKeys.models, queryFn: agentApi.models, staleTime: 60_000 })
 
@@ -74,61 +63,14 @@ export function useTurnLog(agentId: string, sessionId: string) {
   return { query, loadOlder }
 }
 
-/**
- * Read every page of the skill library, outside the cached list: polls of that list keep their own
- * pages, and a failed page fails the whole read.
- */
-export async function readAllSkills() {
-  const items: SkillSummary[] = []
-  let cursor: string | undefined
-  do {
-    const page = await agentApi.skills(cursor)
-    items.push(...page.items)
-    cursor = page.nextCursor ?? undefined
-  } while (cursor)
-  return items
-}
-
-/** Remove a deleted item from a cached cursor list at once, before the list is read again. */
-function dropFromList(client: QueryClient, queryKey: readonly unknown[], id: string) {
-  client.setQueryData<InfiniteData<Page<{ id: string }>>>(queryKey, data => data && {
-    ...data, pages: data.pages.map(page => ({ ...page, items: page.items.filter(item => item.id !== id) })),
-  })
-}
-
-/** Write a saved agent, then refresh lists and the skills whose mount lists may have changed. */
+/** Keep the revised position visible immediately, then refresh the directory. */
 export async function afterAgentSaved(client: QueryClient, detail: AgentDetail) {
-  client.setQueryData(agentKeys.agent(detail.id), detail)
-  await Promise.all([
-    client.invalidateQueries({ queryKey: agentKeys.agents }),
-    client.invalidateQueries({ queryKey: agentKeys.allSkills }),
-  ])
-}
-
-export async function afterAgentDeleted(client: QueryClient, agentId: string) {
   await client.cancelQueries({ queryKey: agentKeys.agents })
-  dropFromList(client, agentKeys.agents, agentId)
-  client.removeQueries({ queryKey: agentKeys.agent(agentId) })
-  client.removeQueries({ queryKey: agentKeys.sessions(agentId) })
-  client.removeQueries({ queryKey: ['agent-turns', agentId] })
-  await Promise.all([
-    client.invalidateQueries({ queryKey: agentKeys.agents }),
-    client.invalidateQueries({ queryKey: agentKeys.allSkills }),
-  ])
-}
-
-export async function afterSkillDeleted(client: QueryClient, skillId: string) {
-  await client.cancelQueries({ queryKey: agentKeys.skills })
-  dropFromList(client, agentKeys.skills, skillId)
-  client.removeQueries({ queryKey: agentKeys.skill(skillId) })
-  await afterSkillChanged(client)
-}
-
-/** A saved or deleted skill changes the skill summaries shown on agent details. */
-export async function afterSkillChanged(client: QueryClient, detail?: SkillDetail) {
-  if (detail) client.setQueryData(agentKeys.skill(detail.id), detail)
-  await Promise.all([
-    client.invalidateQueries({ queryKey: agentKeys.skills }),
-    client.invalidateQueries({ queryKey: agentKeys.allAgents }),
-  ])
+  client.setQueryData<InfiniteData<Page<AgentDetail>>>(agentKeys.agents, data => data && {
+    ...data,
+    pages: data.pages.map(page => ({
+      ...page, items: page.items.map(item => item.id === detail.id ? detail : item),
+    })),
+  })
+  await client.invalidateQueries({ queryKey: agentKeys.agents })
 }

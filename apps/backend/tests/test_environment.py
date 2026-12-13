@@ -46,8 +46,6 @@ def test_readiness_and_worker_use_postgresql_18(client):
         "/api/v1/agents/{agentId}/stop",
         "/api/v1/agents/{agentId}/sessions",
         "/api/v1/agents/{agentId}/sessions/{sessionId}/turns",
-        "/api/v1/skills",
-        "/api/v1/skills/{skillId}",
         "/api/v1/projects",
         "/api/v1/projects/{projectId}",
         "/api/v1/projects/{projectId}/pause",
@@ -68,13 +66,8 @@ def test_readiness_and_worker_use_postgresql_18(client):
     }),
     ("internal", {
         "/internal/v1/health",
-        "/internal/v1/executions/{executionId}/accept",
-        "/internal/v1/executions/{executionId}/status",
-        "/internal/v1/executions/{executionId}/continuation-source",
         "/internal/v1/executions/{executionId}/agent-context",
         "/internal/v1/executions/{executionId}/agent-input-reads",
-        "/internal/v1/executions/{executionId}/uploads",
-        "/internal/v1/executions/{executionId}/result",
         "/internal/v1/executions/{executionId}/provider-jobs/{stepKey}",
         "/internal/v1/executions/{executionId}/provider-check",
     }),
@@ -87,5 +80,7 @@ def test_openapi_contract_is_current(kind, paths):
     assert set(schema["paths"]) == paths
     if kind == "public":
         models = schema["components"]["schemas"]
-        assert models["PatchedAgentUpdate"]["required"] == ["configVersion"]
-        assert models["PatchedSkillUpdate"]["required"] == ["version"]
+        assert set(models["PatchedAgentUpdate"]["properties"]) == {"modelId", "configVersion"}
+        assert "post" not in schema["paths"]["/api/v1/agents"]
+        assert "delete" not in schema["paths"]["/api/v1/agents/{agentId}"]
+        assert not any("Skill" in key for key in models)

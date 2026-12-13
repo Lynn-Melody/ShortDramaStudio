@@ -36,8 +36,6 @@ REVISION = """\
 STEPS = {
     "series-plan-draft-v1": (SERIES_PLAN,),
     "series-plan-revision-v1": (SERIES_PLAN, REVISION),
-    "episode-script-draft-v1": (EPISODE_SCRIPT,),
-    "episode-script-revision-v1": (EPISODE_SCRIPT, REVISION),
     "episode-script-draft-v2": (EPISODE_SCRIPT, HANDOFF),
     "episode-script-revision-v2": (EPISODE_SCRIPT, HANDOFF, REVISION),
 }

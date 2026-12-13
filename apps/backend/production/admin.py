@@ -1,5 +1,7 @@
 from django import forms
 from django.contrib import admin, messages
+from django.core.exceptions import ImproperlyConfigured
+from django.shortcuts import redirect
 from rest_framework.exceptions import ValidationError
 
 from contracts import production_v1 as v1
@@ -20,7 +22,7 @@ class ProjectCreationForm(forms.ModelForm):
         if len(idea.strip()) > IDEA_MAX_LENGTH:
             raise forms.ValidationError(f"Ideas are limited to {IDEA_MAX_LENGTH} characters.")
         try:
-            return v1.validate_leaf_input("series_plan", {"idea": idea})["idea"]
+            return v1.validated(v1.SeriesPlanInput, {"idea": idea})["idea"]
         except ValidationError as exc:
             raise forms.ValidationError("Enter a nonblank idea.") from exc
 
@@ -64,6 +66,13 @@ class ProjectAdmin(ReadOnlyAdmin):
 
     def get_inlines(self, request, obj):
         return () if obj is None else self.inlines
+
+    def add_view(self, request, form_url="", extra_context=None):
+        try:
+            return super().add_view(request, form_url, extra_context)
+        except ImproperlyConfigured as exc:
+            self.message_user(request, str(exc), messages.ERROR)
+            return redirect("admin:production_project_add")
 
     def save_model(self, request, obj, form, change):
         # Creation goes through the production service so the paused schedule and root task exist.

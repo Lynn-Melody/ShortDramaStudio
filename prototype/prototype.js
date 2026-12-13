@@ -5,32 +5,32 @@ const types = ['全部', '剧本', '角色、场景与道具', '分镜', '音频
 const blueprint = [
   ['root', '短剧制作', null, [], 'waiting'],
   ['plan', '全剧规划', 'root', [], 'complete'],
-  ['idea', '创意与世界观', 'plan', [], 'complete'],
-  ['outline', '分集大纲', 'plan', ['idea'], 'complete'],
-  ['global', '全局关键素材生成', 'root', ['plan'], 'complete'],
+  ['idea', '全剧故事定稿', 'plan', [], 'complete'],
+  ['visual', '全剧视觉规划', 'plan', ['idea'], 'complete'],
+  ['global', '全局关键素材', 'root', ['plan'], 'complete'],
   ['cast', '人物与场景', 'global', ['plan'], 'complete'],
   ['props', '关键道具', 'global', ['plan'], 'complete'],
-  ['episodes', '全部剧集制作', 'root', ['global'], 'waiting'],
+  ['voice', '制作人物声线 · 林夏', 'global', ['plan'], 'complete'],
+  ['episodes', '制作全部剧集', 'root', ['global'], 'waiting'],
   ['ep1', '第 1 集制作', 'episodes', ['global'], 'complete'],
   ['script', '制作分集剧本', 'ep1', ['global'], 'complete'],
   ['structure1', '分集剧本结构化', 'ep1', ['script'], 'complete'],
   ['key1', '分集关键素材制作', 'ep1', ['structure1'], 'complete'],
   ['board1', '制作分集全部分镜图', 'ep1', ['key1'], 'complete'],
-  ['av1', '生成所有分镜视频及音频', 'ep1', ['board1'], 'complete'],
-  ['voice', '角色试音', 'av1', ['board1'], 'complete'],
-  ['video', '第 1 集镜头生成', 'av1', ['voice'], 'complete'],
-  ['deliver', '剪辑与合成', 'ep1', ['av1'], 'complete'],
+  ['av1', '制作所有分镜', 'ep1', ['board1'], 'complete'],
+  ['video', '第 1 集镜头生成', 'av1', ['board1'], 'complete'],
+  ['deliver', '原声粗剪', 'ep1', ['av1'], 'complete'],
   ['ep2', '第 2 集制作', 'episodes', ['ep1'], 'waiting'],
   ['script2', '制作分集剧本', 'ep2', ['ep1'], 'complete'],
   ['structure2', '分集剧本结构化', 'ep2', ['script2'], 'complete'],
   ['key2', '分集关键素材制作', 'ep2', ['structure2'], 'complete'],
   ['board2', '制作分集全部分镜图', 'ep2', ['key2'], 'complete'],
-  ['av2', '生成所有分镜视频及音频', 'ep2', ['board2'], 'waiting'],
-  ['voice2', '镜头 01 · 对白配音', 'av2', ['board2'], 'running'],
-  ['video2', '镜头 01 · 视频生成', 'av2', ['voice2'], 'waiting'],
-  ['silent2', '镜头 02 · 视频生成', 'av2', ['board2'], 'running'],
-  ['sound', '环境音与动作音效', 'av2', ['board2'], 'timeout'],
-  ['deliver2', '剪辑与合成', 'ep2', ['av2'], 'waiting'],
+  ['av2', '制作所有分镜', 'ep2', ['board2'], 'waiting'],
+  ['shot21', '镜头 01 · 视频', 'av2', ['board2'], 'running'],
+  ['shot22', '镜头 02 · 续拍视频', 'av2', ['shot21'], 'waiting'],
+  ['shot23', '镜头 03 · 视频', 'av2', ['board2'], 'running'],
+  ['shot24', '镜头 04 · 视频', 'av2', ['board2'], 'timeout'],
+  ['deliver2', '原声粗剪', 'ep2', ['av2'], 'waiting'],
 ];
 
 const rootId = 'root';
@@ -185,11 +185,11 @@ function mount() {
     return { task, group, name, type, episode, shot, version, adopted, content };
   }
   sample.assets.push(
-    asset('outline', 'outline', '分集大纲', '剧本', 'common', '', 1, true, '深夜，一部早已停机的手机突然响起。来电那头是一通尚未发生的求救。'),
+    asset('idea', 'outline', '分集大纲', '剧本', 'common', '', 1, true, '深夜，一部早已停机的手机突然响起。来电那头是一通尚未发生的求救。'),
     asset('cast', 'lead', '林夏 · 角色设定', '角色、场景与道具', 'common', '', 1, true),
     asset('cast', 'room', '电话亭 · 场景设定', '角色、场景与道具', 'common', '', 1, true),
     asset('props', 'phone', '停机手机 · 道具设定', '角色、场景与道具', 'common', '', 1, true),
-    asset('voice', 'lead-voice', '林夏 · 试音', '音频', 'common', '', 1, false),
+    asset('voice', 'lead-voice', '林夏 · 声线', '音频', 'common', '', 1, true),
     asset('script', 'script1', '第 1 集 · 失效号码', '剧本', '1', '', 1, true, '外景 · 雨夜。林夏经过电话亭，雨声里响起一段熟悉的铃声。'),
     asset('script2', 'script2', '第 2 集 · 空白录音', '剧本', '2', '', 1, true, '内景 · 清晨。林夏反复切换录音轨道，终于听见了一句低语。'),
     asset('board1', 's01', '雨夜电话亭', '分镜', '1', '01', 1, true),
@@ -197,17 +197,17 @@ function mount() {
     asset('board1', 's02', '接起电话', '分镜', '1', '02', 1, true),
     asset('board1', 's03', '玻璃倒影', '分镜', '1', '03', 1, false),
     asset('video', 'scene1', '雨夜电话亭 · 镜头视频', '视频', '1', '01', 1, true),
-    asset('deliver', 'final1', '第 1 集 · 成片', '视频', '1', '', 1, true),
-    asset('deliver', 'captions1', '第 1 集 · 字幕', '交付', '1', '', 1, true, '00:00:02.400 → 00:00:04.800　你终于接电话了。'),
-    asset('deliver', 'timeline1', '第 1 集 · 可编辑时间轴', '交付', '1', '', 1, true, '镜头 01 → 镜头 02 → 镜头 03 · 对白、音效与字幕已对齐。'),
+    asset('deliver', 'final1', '第 1 集 · 原声粗剪 MP4', '视频', '1', '', 1, true),
+    asset('deliver', 'captions1', '第 1 集 · 字幕 WebVTT', '交付', '1', '', 1, true, '00:00:02.400 → 00:00:04.800　你终于接电话了。'),
+    asset('deliver', 'timeline1', '第 1 集 · 时间轴 JSON', '交付', '1', '', 1, true, '镜头 01 → 镜头 02 → 镜头 03 · 保留镜头原声，按镜头标注字幕时间。'),
     asset('board2', 's21', '清晨回放', '分镜', '2', '01', 1, true),
     asset('board2', 's22', '录音波峰', '分镜', '2', '02', 1, true),
   );
   const second = makeProject(2, '雾都回信', 'paused');
-  for (const task of second.tasks.filter(task => ['plan', 'idea', 'outline'].includes(task.id))) task.state = 'complete';
-  second.assets.push(asset('outline', 'outline', '雾都回信 · 分集大纲', '剧本', 'common', '', 1, true, '每当雾起，一封寄往过去的信就会出现在门前。'));
+  for (const task of second.tasks.filter(task => ['plan', 'idea', 'visual'].includes(task.id))) task.state = 'complete';
+  second.assets.push(asset('idea', 'outline', '雾都回信 · 分集大纲', '剧本', 'common', '', 1, true, '每当雾起，一封寄往过去的信就会出现在门前。'));
   const third = makeProject(3, '第七次日落', 'complete');
-  third.assets.push(asset('deliver2', 'final', '第七次日落 · 成片', '视频', '2', '', 1, true));
+  third.assets.push(asset('deliver2', 'final', '第七次日落 · 原声粗剪 MP4', '视频', '2', '', 1, true));
   const projects = [sample, second, third];
   const timers = new Map();
   let project = sample;
@@ -599,12 +599,19 @@ function mount() {
           asset(task.id, 's22', '录音波峰', '分镜', '2', '02', 1, false),
         );
       }
-      if (['video', 'video2', 'silent2'].includes(task.id)) {
+      if (task.id === 'video' || task.id.startsWith('shot2')) {
         const episode = task.id === 'video' ? '1' : '2';
-        item.assets.push(asset(task.id, task.id, episodeName(episode) + ' · 镜头片段', '视频', episode, task.id === 'silent2' ? '02' : '01', 1, false));
+        const shot = task.id === 'video' ? '01' : '0' + task.id.at(-1);
+        item.assets.push(asset(task.id, task.id, episodeName(episode) + ' · 镜头 ' + shot + ' 视频', '视频', episode, shot, 1, true));
       }
-      if (task.id === 'voice2') item.assets.push(asset(task.id, task.id, '镜头 01 · 对白配音', '音频', '2', '01', 1, true));
-      if (task.id === 'outline' && item.idea) {
+      if (task.id === 'voice') item.assets.push(asset(task.id, task.id, '林夏 · 声线', '音频', 'common', '', 1, true));
+      if (task.id.startsWith('deliver')) {
+        const episode = task.id === 'deliver' ? '1' : '2';
+        for (const [key, label, kind] of [['cut', '原声粗剪 MP4', '视频'], ['caption', '字幕 WebVTT', '交付'], ['timeline', '时间轴 JSON', '交付']]) {
+          item.assets.push(asset(task.id, key + episode, episodeName(episode) + ' · ' + label, kind, episode, '', 1, true));
+        }
+      }
+      if (task.id === 'idea' && item.idea) {
         item.assets.push(asset(task.id, 'outline', '分集大纲', '剧本', 'common', '', 1, false, item.idea));
       }
       for (const parent of item.tasks.slice().reverse()) {

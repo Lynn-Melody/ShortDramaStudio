@@ -1,13 +1,13 @@
 from django.shortcuts import get_object_or_404
 from django.urls import path
-from rest_framework.response import Response
+
 
 from contracts import agent_management_v1 as schema
 from contracts.public_v1 import ListQuery
 from studio.api_helpers import consistent_read
 
 from . import configuration as service, registry
-from .models import Agent, Skill
+from .models import Agent
 from .views import ManagementView
 
 
@@ -21,8 +21,6 @@ class Agents(ManagementView):
         with consistent_read():
             return self.output(schema.AgentList, service.agents(self.query(ListQuery, request)))
 
-    def post(self, request):
-        return self.output(schema.AgentDetail, service.save_agent(None, self.body(schema.AgentCreate, request)), 201)
 
 
 class AgentDetail(ManagementView):
@@ -33,9 +31,6 @@ class AgentDetail(ManagementView):
     def patch(self, request, agentId):
         return self.output(schema.AgentDetail, service.save_agent(agentId, self.body(schema.AgentUpdate, request)))
 
-    def delete(self, request, agentId):
-        service.delete_agent(agentId)
-        return Response(status=204)
 
 
 class AgentState(ManagementView):
@@ -43,28 +38,6 @@ class AgentState(ManagementView):
 
     def post(self, request, agentId):
         return self.output(schema.AgentDetail, service.set_started(agentId, self.started))
-
-
-class Skills(ManagementView):
-    def get(self, request):
-        with consistent_read():
-            return self.output(schema.SkillList, service.skills(self.query(ListQuery, request)))
-
-    def post(self, request):
-        return self.output(schema.SkillDetail, service.save_skill(None, self.body(schema.SkillCreate, request)), 201)
-
-
-class SkillDetail(ManagementView):
-    def get(self, request, skillId):
-        with consistent_read():
-            return self.output(schema.SkillDetail, service.skill_detail(get_object_or_404(Skill, pk=skillId)))
-
-    def patch(self, request, skillId):
-        return self.output(schema.SkillDetail, service.save_skill(skillId, self.body(schema.SkillUpdate, request)))
-
-    def delete(self, request, skillId):
-        service.delete_skill(skillId)
-        return Response(status=204)
 
 
 class Sessions(ManagementView):
@@ -88,6 +61,4 @@ urlpatterns = [
     path(f"{agent}/stop", AgentState.as_view()),
     path(f"{agent}/sessions", Sessions.as_view()),
     path(f"{agent}/sessions/<uuid:sessionId>/turns", Turns.as_view()),
-    path("skills", Skills.as_view()),
-    path("skills/<uuid:skillId>", SkillDetail.as_view()),
 ]

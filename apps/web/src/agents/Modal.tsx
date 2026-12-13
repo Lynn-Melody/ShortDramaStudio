@@ -25,28 +25,3 @@ export function Modal({ open, title, onClose, children }: {
     </dialog>
   )
 }
-
-/** A confirmation inside a Modal; the error from a failed attempt stays visible for another try. */
-export function Confirm({ message, confirmLabel, busy, error, onConfirm, onCancel }: {
-  message: string
-  confirmLabel: string
-  busy?: boolean
-  error?: string | null
-  onConfirm?: () => void
-  onCancel: () => void
-}) {
-  return (
-    <form method="dialog" onSubmit={event => {
-      event.preventDefault()
-      if (onConfirm) onConfirm()
-      else onCancel()
-    }}>
-      <p className="confirm-copy">{message}</p>
-      {error && <p role="alert" className="error">{error}</p>}
-      <div className="agent-actions">
-        {onConfirm && <button type="button" onClick={onCancel}>取消</button>}
-        <button type="submit" className={onConfirm ? 'primary danger-confirm' : 'primary'} disabled={busy}>{confirmLabel}</button>
-      </div>
-    </form>
-  )
-}

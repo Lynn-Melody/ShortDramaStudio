@@ -17,7 +17,7 @@ export function studio<T>(command: Record<string, unknown>): T {
   const mode = process.env.STUDIO_FIXTURE_SHELL ?? 'compose'
   const [program, args] = mode === 'local'
     ? ['uv', ['run', '--locked', 'python', 'apps/backend/manage.py', 'shell', '-c', runner]]
-    : ['docker', ['compose', 'exec', '-T', 'api', 'python', 'apps/backend/manage.py', 'shell', '-c', runner]]
+    : ['docker', ['compose', '-f', 'compose.yaml', '-f', 'compose.e2e.yaml', 'exec', '-T', 'api', 'python', 'apps/backend/manage.py', 'shell', '-c', runner]]
   const output = execFileSync(program, args, { cwd: repository, input: script, encoding: 'utf8', timeout: 60_000 })
   const line = output.split(/\r?\n/).find(text => text.startsWith('FIXTURE:'))
   if (!line) throw new Error(`Fixture produced no result:\n${output}`)

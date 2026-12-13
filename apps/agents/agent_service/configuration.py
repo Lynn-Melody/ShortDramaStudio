@@ -3,17 +3,27 @@
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Subquery
 from django.shortcuts import get_object_or_404
-from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
+from contracts.agent_management_v1 import POSITIONS
 from studio.pagination import Key, paginate
 
 from . import registry
 from .errors import conflict
-from .models import (
-    ACTIVE, Agent, AgentConfig, Attempt, Mount, RequestReceipt, Run, Session, Skill, SkillVersion, unresolved_attempts,
-)
-from .redact import redact
+from .models import ACTIVE, Agent, AgentConfig, Run, Session
+
+
+DESCRIPTIONS = {
+    "screenwriter": "规划全剧故事、人物、大纲，撰写分集剧本和承接要点，按审核意见定向改稿。",
+    "script_reviewer": "审核全剧故事和分集剧本，给出有原文依据的修改意见并复审。",
+    "art_director": "制定视觉规范和角色档案，设计关键素材的多视图提示词、参考图用法和验收项。",
+    "director": "依据采用剧本拆镜，标记段落出处、台词、时长、转场和补制素材。",
+    "storyboard_director": "设计单镜构图、首帧、表演、运镜和前后镜承接，按审核意见修订。",
+    "image_producer": "配合图片生成工具制作素材和首帧，核对候选图与设计、参考图的一致性。",
+    "video_producer": "根据首帧或交接帧和分镜编制执行指令，检查带声视频，定位缺陷和返工范围。",
+    "sound_director": "独立配音和音效制作尚未开放。当前粗剪使用视频原声。",
+    "quality_reviewer": "负责素材提示词和候选图片的独立审核。成片质量审核尚未开放。",
+}
 
 
 CREATED_KEYS = (Key("created_at", "datetime", True), Key("id", "uuid", True))
@@ -25,92 +35,42 @@ def current_config(agent):
     return AgentConfig.objects.get(agent=agent, version=agent.config_version)
 
 
-def current_skills(ids, *, lock=False):
-    rows = Skill.objects.filter(pk__in=ids).order_by("pk")
-    if lock:
-        rows = rows.select_for_update()
-    versions = SkillVersion.objects.filter(skill_id__in=[row.id for row in rows], version=F("skill__version"))
-    return {str(version.skill_id): version for version in versions}
-
-
-def agent_summary(agent, config):
+def agent_summary(agent, config, models):
+    model = models.get(config.model_key)
+    usable = registry.supports(agent.role, model)
     return {
-        "id": agent.id, "name": config.name, "modelId": config.model_key, "modelName": config.model_name,
-        "status": "started" if agent.started else "stopped", "configVersion": config.version,
+        "id": agent.id, "name": POSITIONS[agent.role], "role": agent.role,
+        "description": DESCRIPTIONS[agent.role], "implemented": agent.role not in ("sound_director", "quality_reviewer"),
+        "modelId": config.model_key if usable else "", "modelName": model["name"] if usable else "",
+        "status": "started" if agent.started and usable else "stopped", "configVersion": config.version,
     }
-
-
-def skill_summary(version):
-    return {"id": version.skill_id, "name": version.name, "description": version.description, "version": version.version}
 
 
 def agent_detail(agent):
-    config = current_config(agent)
-    skills = current_skills(config.skill_ids)
-    return {
-        **agent_summary(agent, config), "prompt": config.prompt,
-        "skills": [skill_summary(skills[key]) for key in config.skill_ids],
-    }
-
-
-def skill_detail(skill):
-    version = SkillVersion.objects.get(skill=skill, version=skill.version)
-    configs = AgentConfig.objects.filter(
-        agent__mounts__skill=skill, version=F("agent__config_version"),
-    ).select_related("agent").order_by("agent_id")
-    return {**skill_summary(version), "content": version.content,
-            "agents": [agent_summary(config.agent, config) for config in configs]}
+    return agent_summary(agent, current_config(agent), registry.models())
 
 
 def agents(query):
     rows, cursor = paginate(Agent.objects.all(), CREATED_KEYS, context="agents", **query)
     versions = AgentConfig.objects.filter(agent__in=rows, version=F("agent__config_version"))
     by_id = {version.agent_id: version for version in versions}
-    return {"items": [agent_summary(row, by_id[row.id]) for row in rows], "nextCursor": cursor}
-
-
-def skills(query):
-    rows, cursor = paginate(Skill.objects.all(), CREATED_KEYS, context="skills", **query)
-    versions = current_skills([row.id for row in rows])
-    return {"items": [skill_summary(versions[str(row.id)]) for row in rows], "nextCursor": cursor}
+    models = registry.models()
+    return {"items": [agent_summary(row, by_id[row.id], models) for row in rows], "nextCursor": cursor}
 
 
 @transaction.atomic
 def save_agent(agent_id, data):
-    if agent_id is None:
-        agent = Agent.objects.create()
-        prior = None
-    else:
-        agent = get_object_or_404(Agent.objects.select_for_update(), pk=agent_id)
-        if data["configVersion"] != agent.config_version:
-            raise conflict("stale_version", "Agent configuration has changed. Reload it before saving.")
-        prior = current_config(agent)
-
-    old_ids = prior.skill_ids if prior else []
-    ids = [str(key) for key in data["skillIds"]] if "skillIds" in data else old_ids
-    if len(ids) != len(set(ids)):
-        raise ValidationError({"skillIds": ["Each skill may be attached once."]})
-    available = current_skills(set(ids) | set(old_ids), lock=True)
-    if not set(ids).issubset(available):
-        raise ValidationError({"skillIds": ["One or more skills do not exist."]})
-
-    if "modelId" in data:
-        model = registry.models().get(data["modelId"])
-        if model is None:
-            raise ValidationError({"modelId": ["Choose a configured model."]})
-        model_key, model_name = model["id"], model["name"]
-    else:
-        model_key, model_name = prior.model_key, prior.model_name
-    version = agent.config_version + int(prior is not None)
-    AgentConfig.objects.create(
-        agent=agent, version=version, name=data["name"] if "name" in data else prior.name,
-        model_key=model_key, model_name=model_name, prompt=redact(data["prompt"]) if "prompt" in data else prior.prompt,
-        skill_ids=ids,
-    )
-    if ids != old_ids:
-        agent.mounts.exclude(skill_id__in=ids).delete()
-        Mount.objects.bulk_create([Mount(agent=agent, skill_id=key) for key in ids if key not in old_ids])
-    agent.config_version = version
+    agent = get_object_or_404(Agent.objects.select_for_update(), pk=agent_id)
+    if data["configVersion"] != agent.config_version:
+        raise conflict("stale_version", "岗位配置已更新，请刷新后重试。")
+    model = registry.models().get(data["modelId"])
+    if model is None:
+        raise ValidationError({"modelId": ["请选择已配置的模型。"]})
+    if not registry.supports(agent.role, model):
+        media = "视频" if registry.REQUIRED_MEDIA[agent.role] == "video" else "图片"
+        raise ValidationError({"modelId": [f"该岗位需要支持{media}输入的模型。"]})
+    agent.config_version += 1
+    AgentConfig.objects.create(agent=agent, version=agent.config_version, model_key=model["id"])
     agent.save(update_fields=["config_version"])
     return agent_detail(agent)
 
@@ -118,53 +78,15 @@ def save_agent(agent_id, data):
 @transaction.atomic
 def set_started(agent_id, started):
     agent = get_object_or_404(Agent.objects.select_for_update(), pk=agent_id)
+    if started:
+        if agent.role == "sound_director":
+            raise conflict("position_unavailable", "独立配音和音效制作尚未开放。")
+        if not registry.supports(agent.role, registry.models().get(current_config(agent).model_key)):
+            raise conflict("agent_model_unavailable", "请先为该岗位选择可用且具备所需输入能力的模型。")
     if agent.started != started:
         agent.started = started
         agent.save(update_fields=["started"])
-    current_skills(current_config(agent).skill_ids, lock=True)
     return agent_detail(agent)
-
-
-@transaction.atomic
-def delete_agent(agent_id):
-    agent = get_object_or_404(Agent.objects.select_for_update(), pk=agent_id)
-    if agent.started:
-        raise conflict("agent_started", "Stop the Agent before deleting it.")
-    runs = Run.objects.filter(session__agent=agent)
-    outstanding = Attempt.objects.filter(unresolved_attempts(), run__session__agent=agent)
-    if runs.filter(status__in=ACTIVE).exists() or outstanding.exists():
-        raise conflict("agent_busy", "The Agent still has unfinished or unverified runs.")
-    current_skills(current_config(agent).skill_ids, lock=True)
-    receipt_ids = list(runs.values_list("receipt_id", flat=True))
-    agent.delete()
-    RequestReceipt.objects.filter(pk__in=receipt_ids).update(deleted_at=timezone.now(), digest="")
-
-
-@transaction.atomic
-def save_skill(skill_id, data):
-    if skill_id is None:
-        skill = Skill.objects.create()
-        name, description, content = data["name"], data.get("description", ""), data["content"]
-    else:
-        skill = get_object_or_404(Skill.objects.select_for_update(), pk=skill_id)
-        if skill.version != data["version"]:
-            raise conflict("stale_version", "Skill has changed. Reload it before saving.")
-        current = skill.versions.get(version=skill.version)
-        skill.version += 1
-        name = data.get("name", current.name)
-        description = data.get("description", current.description)
-        content = data.get("content", current.content)
-    SkillVersion.objects.create(skill=skill, version=skill.version, name=name, description=redact(description), content=redact(content))
-    skill.save(update_fields=["version"])
-    return skill_detail(skill)
-
-
-@transaction.atomic
-def delete_skill(skill_id):
-    skill = get_object_or_404(Skill.objects.select_for_update(), pk=skill_id)
-    if skill.mounts.exists():
-        raise conflict("skill_mounted", "Detach the skill from all Agents before deleting it.")
-    skill.delete()
 
 
 def sessions(agent_id, query):

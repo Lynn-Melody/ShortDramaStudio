@@ -1,17 +1,12 @@
-"""Deployment-owned model and role definitions. Secrets are resolved only by adapters."""
+"""Deployment-owned model definitions and position capabilities."""
 
 import json
 import re
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from jsonschema import Draft202012Validator
 
-ROLES = (
-    "screenwriter", "script_reviewer", "art_director", "director", "storyboard_director",
-    "image_producer", "image_prompt_reviewer", "image_reviewer", "video_producer", "sound_director",
-    "postproduction_editor",
-)
+REQUIRED_MEDIA = {"image_producer": "image", "quality_reviewer": "image", "video_producer": "video"}
 IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,99}\Z")
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,99}\Z")
 
@@ -80,30 +75,8 @@ def models():
     return result
 
 
-def role(name, version):
-    entries = _object(settings.AGENT_ROLE_REGISTRY, "STUDIO_AGENT_ROLES")
-    versions = entries.get(name, {})
-    if not isinstance(versions, dict):
-        raise ImproperlyConfigured(f"Invalid Agent role {name}.")
-    entry = versions.get(version)
-    if entry is None:
-        return None
-    if not isinstance(entry, dict) or entry.get("type") != "object":
-        raise ImproperlyConfigured(f"Agent role {name} requires an object output schema.")
-    # Role schemas travel with queued work. Restrict references to local definitions.
-    def check_refs(value):
-        if isinstance(value, dict):
-            for key, item in value.items():
-                if key in ("$ref", "$dynamicRef") and (not isinstance(item, str) or not item.startswith("#")):
-                    raise ImproperlyConfigured("Agent schema references must be local.")
-                check_refs(item)
-        elif isinstance(value, list):
-            for item in value:
-                check_refs(item)
-
-    check_refs(entry)
-    Draft202012Validator.check_schema(entry)
-    return entry
+def supports(role, model):
+    return model is not None and REQUIRED_MEDIA.get(role, "text") in model["capabilities"]
 
 
 def restrict_image_review_views(schema, views):

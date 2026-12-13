@@ -48,20 +48,16 @@
 <main id="agent-workspace" class="agent-workspace" hidden>
   <section class="agent-mast pane">
     <div class="agent-mast-mark" aria-hidden="true">✦</div><h1>Agent 管理</h1>
-    <nav aria-label="管理目录"><button type="button" id="agents-tab" aria-pressed="true">专业 Agent</button><button type="button" id="skills-tab" aria-pressed="false">技能库</button></nav>
+    <span class="agent-subtle">选择岗位，配置模型或查看会话</span>
   </section>
   <section id="agent-page" class="agent-columns" aria-label="专业 Agent">
-    <aside class="pane agent-directory"><div class="agent-pane-heading"><h2>专业 Agent</h2><button type="button" id="add-agent" class="new-button">＋ 新建</button></div><div id="agent-list" class="agent-list"></div></aside>
+    <aside class="pane agent-directory"><div class="agent-pane-heading"><h2>专业 Agent</h2><span>9 个岗位</span></div><div id="agent-list" class="agent-list"></div></aside>
     <aside class="pane agent-directory"><div class="agent-pane-heading"><h2>会话</h2><span id="session-count"></span></div><div id="session-list" class="agent-list"></div></aside>
     <section class="pane agent-conversation" aria-label="会话记录">
       <header id="agent-context"></header>
       <div id="session-context"></div>
       <div id="conversation-log" aria-label="会话消息" aria-live="polite" class="conversation-log"></div>
     </section>
-  </section>
-  <section id="skills-page" class="skills-columns" aria-label="技能库" hidden>
-    <aside class="pane agent-directory"><div class="agent-pane-heading"><h2>技能库</h2><button type="button" id="add-skill" class="new-button">＋ 新建</button></div><div id="skill-list" class="agent-list"></div></aside>
-    <section class="pane skill-detail" id="skill-detail" aria-label="技能详情"></section>
   </section>
 </main>
 <dialog id="agent-dialog" class="studio-dialog"><form id="agent-form"></form></dialog>

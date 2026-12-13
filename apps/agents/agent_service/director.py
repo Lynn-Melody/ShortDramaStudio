@@ -27,10 +27,6 @@ SOURCES = """## 采用剧本出处
 
 
 def system_prompt(step_version):
-    if step_version == "episode-breakdown-v2":
-        return "\n\n".join((PRODUCTION_RULES, ROLE))
-    if step_version == "episode-breakdown-v3":
-        return "\n\n".join((PRODUCTION_RULES, ROLE, IDENTITY))
     if step_version == "episode-breakdown-v4":
         return "\n\n".join((PRODUCTION_RULES, ROLE, IDENTITY, SOURCES))
     return None
