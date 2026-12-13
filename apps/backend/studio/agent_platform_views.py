@@ -7,12 +7,9 @@ from rest_framework.response import Response
 
 from contracts import agent_platform_v1 as schema
 from contracts import workflow_v1 as v1
-from contracts.production_v1 import (
-    ART_ASSET_PROMPT_V1, ASSET_PROMPT_REVIEW_V2, SOURCED_BREAKDOWN, script_paragraphs, validated,
-)
+from contracts.production_v1 import script_paragraphs, validated
 from media.models import AssetVersion, ExecutionUpload
 from media.storage import sign_preview
-from production.global_visual_workflow import GLOBAL_IMAGE_REVIEW_V2
 from production.models import Project
 from scheduler.models import DispatchKind
 from scheduler.worker import configured_scheduler
@@ -54,11 +51,10 @@ class AgentExecutionView(WorkflowView):
         execution = self.execution(execution_id, scope)
         if not execution.workflow_accepted_at:
             raise NotFound()
-        dispatch = get_object_or_404(execution.dispatches, kind__in=(DispatchKind.WORKFLOW, DispatchKind.MANAGED))
+        dispatch = get_object_or_404(execution.dispatches, kind=DispatchKind.MANAGED)
         fixed = dispatch.payload["input"]
         snapshot = execution.snapshot["input"]
-        if (dispatch.kind == DispatchKind.MANAGED and dispatch.payload["name"] == "native_shot_video"
-                and snapshot.get("videoProducer")):
+        if dispatch.payload["name"] == "native_shot_video":
             checkpoint = dispatch.payload.get("checkpoint", {})
             fixed = dict(fixed)
             if handoff := checkpoint.get("handoff"):
@@ -66,35 +62,27 @@ class AgentExecutionView(WorkflowView):
             if candidate := checkpoint.get("candidate"):
                 fixed["videoReviewUploadId"] = candidate["reviewUploadId"]
                 fixed["durationMs"] = candidate["durationMs"]
-        if dispatch.kind == DispatchKind.MANAGED and dispatch.payload["name"] == "episode_breakdown":
-            if snapshot.get("breakdownVersion") == SOURCED_BREAKDOWN:
-                fixed = {key: value for key, value in fixed.items() if key != "script"}
-                fixed["scriptParagraphs"] = [
-                    {"number": number, "text": text} for number, text in script_paragraphs(snapshot["script"])
-                ]
-        if dispatch.kind == DispatchKind.MANAGED and dispatch.payload["name"] in IMAGE_REVIEW_WORKFLOWS:
+        if dispatch.payload["name"] == "episode_breakdown":
+            fixed = {key: value for key, value in fixed.items() if key != "script"}
+            fixed["scriptParagraphs"] = [
+                {"number": number, "text": text} for number, text in script_paragraphs(snapshot["script"])
+            ]
+        if dispatch.payload["name"] in IMAGE_REVIEW_WORKFLOWS:
             checkpoint = dispatch.payload.get("checkpoint", {})
             if dispatch.payload["name"] == "shot_image" and "shotDesignContext" in snapshot:
                 fixed = {**fixed, "shotDesignContext": snapshot["shotDesignContext"]}
-            if agents := snapshot.get("assetPromptAgents"):
+            if "assetPromptAgents" in snapshot:
                 fixed = dict(fixed)
-                published = agents.get("writerVersion") == ART_ASSET_PROMPT_V1
-                if published:
-                    for key in ("characterDesign", "designReferences"):
-                        if key in execution.snapshot["input"]:
-                            fixed[key] = execution.snapshot["input"][key]
+                for key in ("characterDesign", "designReferences"):
+                    if key in execution.snapshot["input"]:
+                        fixed[key] = execution.snapshot["input"][key]
                 approved = checkpoint.get("approvedPrompts")
-                revising = checkpoint.get("promptReviewVersion") == ASSET_PROMPT_REVIEW_V2 and (
-                    checkpoint.get("round") or checkpoint.get("promptWork", {}).get("attempt")
-                )
-                if approved or (revising and not published):
+                if approved:
                     for key in ("visualGuide", "characterDesign", "designReferences"):
                         fixed.pop(key, None)
                     fixed["asset"] = {key: fixed["asset"][key] for key in ("assetKey", "kind", "title")}
-                if approved:
                     fixed["imageReviewChecks"] = {view: value["checks"] for view, value in approved.items()}
-                    if checkpoint.get("imageReviewVersion") == GLOBAL_IMAGE_REVIEW_V2:
-                        fixed["imageReviewPrompts"] = {view: value["prompt"] for view, value in approved.items()}
+                    fixed["imageReviewPrompts"] = {view: value["prompt"] for view, value in approved.items()}
                 else:
                     fixed["idea"] = Project.objects.values_list("idea", flat=True).get(pk=execution.task.schedule_id)
             if candidate := checkpoint.get("candidateUploadId"):

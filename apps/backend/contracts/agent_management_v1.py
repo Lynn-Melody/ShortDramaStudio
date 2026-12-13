@@ -1,11 +1,17 @@
-"""Public workbench contract for agents, shared skills and read-only history."""
+"""Public workbench contract for fixed positions and read-only history."""
 
 from drf_spectacular.utils import extend_schema_serializer
 from rest_framework import serializers as s
 
-from .production_v1 import Object, Text
+from .production_v1 import Object
 from .public_v1 import ListQuery
 
+
+POSITIONS = {
+    "screenwriter": "编剧", "script_reviewer": "剧本审核", "art_director": "美术总监",
+    "director": "导演", "storyboard_director": "分镜导演", "image_producer": "图片制作",
+    "video_producer": "视频制作", "sound_director": "配音音效", "quality_reviewer": "质量审核",
+}
 
 AGENT_STATES = ("stopped", "started")
 RUN_STATES = ("queued", "running", "reconciling", "succeeded", "failed", "expired")
@@ -24,22 +30,17 @@ class AgentModelList(s.Serializer):
 class AgentSummary(s.Serializer):
     id = s.UUIDField()
     name = s.CharField(max_length=200)
-    modelId = s.CharField(max_length=100)
-    modelName = s.CharField(max_length=200)
+    role = s.ChoiceField(choices=tuple(POSITIONS))
+    description = s.CharField()
+    implemented = s.BooleanField()
+    modelId = s.CharField(max_length=100, allow_blank=True)
+    modelName = s.CharField(max_length=200, allow_blank=True)
     status = s.ChoiceField(choices=AGENT_STATES)
     configVersion = s.IntegerField(min_value=1)
 
 
-class SkillSummary(s.Serializer):
-    id = s.UUIDField()
-    name = s.CharField(max_length=200)
-    description = s.CharField(max_length=2000, allow_blank=True)
-    version = s.IntegerField(min_value=1)
-
-
 class AgentDetail(AgentSummary):
-    prompt = Text(max_length=50000, allow_blank=True, trim_whitespace=False)
-    skills = SkillSummary(many=True)
+    pass
 
 
 class AgentList(s.Serializer):
@@ -47,44 +48,10 @@ class AgentList(s.Serializer):
     nextCursor = s.CharField(allow_null=True)
 
 
-class AgentCreate(Object):
-    name = s.CharField(max_length=200)
-    modelId = s.CharField(max_length=100)
-    prompt = Text(max_length=50000, allow_blank=True, trim_whitespace=False)
-    skillIds = s.ListField(child=s.UUIDField(), max_length=50, required=False)
-
-
 @extend_schema_serializer(component_name="PatchedAgentUpdate")
 class AgentUpdate(Object):
     configVersion = s.IntegerField(min_value=1)
-    name = s.CharField(max_length=200, required=False)
-    modelId = s.CharField(max_length=100, required=False)
-    prompt = Text(max_length=50000, allow_blank=True, trim_whitespace=False, required=False)
-    skillIds = s.ListField(child=s.UUIDField(), max_length=50, required=False)
-
-
-class SkillDetail(SkillSummary):
-    content = Text(max_length=50000, trim_whitespace=False)
-    agents = AgentSummary(many=True)
-
-
-class SkillList(s.Serializer):
-    items = SkillSummary(many=True)
-    nextCursor = s.CharField(allow_null=True)
-
-
-class SkillCreate(Object):
-    name = s.CharField(max_length=200)
-    description = s.CharField(max_length=2000, allow_blank=True, required=False)
-    content = Text(max_length=50000, trim_whitespace=False)
-
-
-@extend_schema_serializer(component_name="PatchedSkillUpdate")
-class SkillUpdate(Object):
-    version = s.IntegerField(min_value=1)
-    name = s.CharField(max_length=200, required=False)
-    description = s.CharField(max_length=2000, allow_blank=True, required=False)
-    content = Text(max_length=50000, trim_whitespace=False, required=False)
+    modelId = s.CharField(max_length=100)
 
 
 class AgentSession(s.Serializer):

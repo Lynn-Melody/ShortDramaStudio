@@ -24,8 +24,9 @@ from scheduler.models import Execution, Schedule, Task, TaskState
 from scheduler.service import PROVIDER_CHECK
 from scheduler.tasks import Failed
 from scheduler.worker import Worker, configured_scheduler
-from test_production import IDEA, fake_result
-from test_series_plan_refactor import DESIGN
+from professional_sample import DESIGN, IDEA, prepare_sample
+from scheduler.models import DispatchKind
+from studio import positions
 
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -47,34 +48,39 @@ class Studio:
     def __init__(self, *, accept=True):
         self.scheduler = configured_scheduler()
         self.pending = {}
-        self.worker = Worker(self.scheduler, dispatch_workflow=self.accept if accept else lambda request: None)
-
-    def accept(self, request):
-        acceptance = self.scheduler.accept_workflow(request.execution_id)
-        assert acceptance.status == "accepted"
-        self.pending[request.execution_id] = (request, acceptance.payload)
+        self.worker = Worker(self.scheduler)
+        self.accept = accept
 
     def idle(self):
         for _ in range(200):
-            if not self.worker.tick():
+            if self.worker.tick():
+                continue
+            if not self.accept:
                 return
+            dispatch = self.scheduler.lease_dispatch([DispatchKind.MANAGED], duration=timedelta(minutes=1))
+            if dispatch is None:
+                return
+            assert self.scheduler.begin_managed_workflow(dispatch)
+            self.pending[dispatch.execution_id] = (self.worker._workflow_request(dispatch), dispatch)
         pytest.fail("Worker did not reach idle")
 
     def prepare(self, execution, output):
         uploads = {}
-        for item in output["outputs"]:
+        for item in output.get("outputs", []):
             uploads[item["uploadId"]] = ExecutionUpload.objects.create(
                 id=item["uploadId"], execution=execution, slot=item["slot"], bucket="studio-test",
                 object_key=f"projects/{execution.task.schedule_id}/executions/{execution.pk}/{item['uploadId']}",
                 content_type=CONTENT_TYPES[item["kind"]], size_bytes=1024,
             )
+        if not uploads:
+            return None
         etags = {upload_id: f'"{upload_id}"' for upload_id in uploads}
         return lambda locked, mapped: _record_outputs(locked, mapped["outputs"], uploads, etags)
 
     def complete(self, execution_id, outcome=None):
-        request, payload = self.pending.pop(execution_id)
-        outcome = outcome or fake_result(request.task_type, payload)
-        status = self.scheduler.submit_workflow_result(execution_id, outcome, prepare_outputs=self.prepare)
+        request, dispatch = self.pending.pop(execution_id)
+        outcome = outcome or prepare_sample(dispatch)
+        status = self.scheduler.submit_workflow_result(execution_id, outcome, prepare_outputs=self.prepare, managed_lease=dispatch.lease_id)
         assert status == "applied"
         return request
 
@@ -136,7 +142,6 @@ def task_id(project_id, task_type, **inputs):
 
 
 def test_workbench_sessions_are_separate_from_service_credentials(settings, user):
-    settings.WORKFLOW_SERVICE_TOKEN = "workflow-token"
     assert APIClient().get(PROJECTS).status_code == 403
     assert APIClient(HTTP_AUTHORIZATION="Bearer workflow-token").get(PROJECTS).status_code == 403
 
@@ -159,7 +164,7 @@ def test_workbench_sessions_are_separate_from_service_credentials(settings, user
     assert browser.post(PROJECTS, {"idea": IDEA}, format="json", **token).status_code == 201
 
     # A workbench session is not a workflow identity.
-    internal = browser.get(f"/internal/v1/executions/{uuid4()}/status", {
+    internal = browser.get(f"/internal/v1/executions/{uuid4()}/agent-context", {
         "projectId": str(uuid4()), "taskId": str(uuid4()), "schemaVersion": "1",
     })
     assert internal.status_code == 401
@@ -196,20 +201,18 @@ def test_create_start_inspect_pause_and_resume_real_production(api):
     assert post(api, project_path(pid, "/resume"))["startedAt"] == started["startedAt"]
     studio.idle()
     plan_task = task_id(pid, "series_plan")
+    story = task_id(pid, "series_story")
     tree = get(api, project_path(pid, "/task-tree"), view="running")
-    assert node_ids(tree) == [root, plan_task]
-    assert (tree["nodes"][1]["state"], tree["nodes"][1]["parentId"], tree["nodes"][1]["slotKey"]) == (
-        "running", root, "plan",
-    )
+    assert node_ids(tree) == [root, plan_task, story]
     running = get(api, project_path(pid, "/tasks"), state="running")["results"]
-    assert [(item["id"], item["path"]) for item in running] == [(plan_task, [root])]
-    detail = get(api, project_path(pid, f"/tasks/{plan_task}"))
-    assert detail["name"] == "全剧规划" and detail["path"][0]["id"] == root
+    assert [(item["id"], item["path"]) for item in running] == [(story, [root, plan_task])]
+    detail = get(api, project_path(pid, f"/tasks/{story}"))
+    assert detail["name"] == "全剧故事定稿" and detail["path"][0]["id"] == root
     assert detail["currentExecution"]["workflowAcceptedAt"] and detail["executionCount"] == 1
     assert detail["canRetry"] is False and detail["outputCount"] == 0
     root_detail = get(api, project_path(pid, f"/tasks/{root}"))
     assert root_detail["waits"] == [{"slotKey": "plan", "task": {
-        "id": plan_task, "name": "全剧规划", "taskType": "series_plan", "state": "running",
+        "id": plan_task, "name": "全剧规划", "taskType": "series_plan", "state": "waiting",
     }, "satisfied": False}]
     refused = api.post(project_path(pid, f"/tasks/{plan_task}/retry"))
     assert refused.status_code == 409 and refused.json()["code"] == "retry_unavailable"
@@ -221,10 +224,12 @@ def test_create_start_inspect_pause_and_resume_real_production(api):
     studio.idle()
     assert not studio.pending
     paused = get(api, project_path(pid))
-    assert paused["status"] == "paused" and abs(paused["progress"] - 1 / 3) < 1e-9
+    assert paused["status"] == "paused" and abs(paused["progress"] - 1 / 6) < 1e-9
+    post(api, project_path(pid, "/resume"))
+    studio.run(until=lambda request, payload: request.task_type.endswith("_asset"))
+    paused = get(api, project_path(pid))
     assert paused["name"] == "Night Service" and paused["plan"]["characters"][0]["name"] == "Mei"
-    assert paused["episodeCount"] == 2 and paused["runningCount"] == 0
-    assert node_ids(get(api, project_path(pid, "/task-tree"))) == [root]
+    assert paused["episodeCount"] == 2 and paused["runningCount"] == 4
     outputs = get(api, project_path(pid, f"/tasks/{plan_task}/outputs"))
     assert outputs["versions"] == [] and outputs["documents"] == [{"document": "plan", "episode": None}]
 
@@ -234,18 +239,16 @@ def test_create_start_inspect_pause_and_resume_real_production(api):
     leaves = {task_id(pid, f"{kind}_asset", asset__assetKey=key) for kind, key in (
         ("scene", "station"), ("scene", "street"), ("character", "mei"),
     )}
+    leaves.add(task_id(pid, "character_voice"))
     tree = get(api, project_path(pid, "/task-tree"))
     assert node_ids(tree)[:2] == [root, global_assets] and set(node_ids(tree)[2:]) == leaves
-    assert {node["name"] for node in tree["nodes"][2:]} == {"场景素材 · Station", "场景素材 · Street", "人物素材 · Mei"}
+    assert {node["name"] for node in tree["nodes"][2:]} == {"场景素材 · Station", "场景素材 · Street", "人物素材 · Mei", "制作人物声线 · Mei"}
     subtree = get(api, project_path(pid, "/task-tree"), view="subtree", rootTaskId=root)
-    assert subtree["path"] == [] and set(node_ids(subtree)) == {root, plan_task, global_assets, *leaves}
+    assert subtree["path"] == [] and set(node_ids(subtree)) == {root, plan_task, story, task_id(pid, "series_visual_plan"), global_assets, *leaves}
     child = get(api, project_path(pid, "/task-tree"), view="subtree", rootTaskId=global_assets)
     assert [ancestor["id"] for ancestor in child["path"]] == [root]
-    assert child["nodes"][0]["childTotal"] == child["nodes"][0]["childCount"] == 3
+    assert child["nodes"][0]["childTotal"] == child["nodes"][0]["childCount"] == 4
     assert get(api, project_path(pid, "/task-tree"), status=400, view="subtree")["rootTaskId"]
-    assert "characterDesigns" not in paused["plan"]
-    stored_plan = Project.objects.values_list("plan", flat=True).get(pk=pid)
-    Project.objects.filter(pk=pid).update(plan={**stored_plan, "characterDesigns": [DESIGN]})
     planned = get(api, project_path(pid))
     assert planned["plan"]["characterDesigns"] == [DESIGN]
     examples = {"projectDetail": planned, "taskTree": tree, "taskDetail": root_detail}
@@ -274,14 +277,13 @@ def test_create_start_inspect_pause_and_resume_real_production(api):
     first_shot = shots["results"][0]["id"]
     filtered = get(api, project_path(pid, "/assets"), scope="episode", episodeId=episode_one["id"],
                    shotId=first_shot, kind="audio")
-    assert {card["assetKey"] for card in filtered["results"]} == {
-        "production:e1:s1:dialogue:1", "production:e1:s1:dialogue:2", "production:e1:s1:sound:1",
-    }
+    assert filtered["results"] == []
     assert [card["assetKey"] for card in get(api, project_path(pid, "/assets"), scope="all", q="STAT")["results"]] == [
         "station",
     ]
     first_page = get(api, project_path(pid, "/assets"), limit=2)
     current_keys = [card["assetKey"] for card in current["results"]]
+    assert filtered["results"] == []
     assert [card["assetKey"] for card in first_page["results"]] == current_keys[:2]
     # Production moving past the episode must not change later pages of a current-scope listing.
     episode_task = Task.objects.filter(schedule_id=pid, task_type="make_episode", input__episodeNumber=1)
@@ -290,6 +292,7 @@ def test_create_start_inspect_pause_and_resume_real_production(api):
     assert get(api, project_path(pid))["currentEpisode"] is None
     rest = get(api, project_path(pid, "/assets"), limit=200, cursor=first_page["nextCursor"])
     assert (rest["scope"], rest["episode"]) == ("episode", episode_one)
+    assert filtered["results"] == []
     assert [card["assetKey"] for card in rest["results"]] == current_keys[2:]
     assert get(api, project_path(pid, "/assets"), status=400, scope="shared", cursor=first_page["nextCursor"])
     assert get(api, project_path(pid, "/assets"), status=400, scope="episode", episodeId=episode_one["id"],
@@ -370,7 +373,7 @@ def test_retry_rules_follow_scheduler_state(api):
     pid = create(api)["id"]
     post(api, project_path(pid, "/resume"))
     studio.idle()
-    [request] = studio.pending_of("series_plan")
+    [request] = studio.pending_of("series_story")
     studio.complete(request.execution_id, Failed("script_rejected", "Rewrites exhausted"))
     plan_task = str(request.task_id)
     failed = get(api, project_path(pid, f"/tasks/{plan_task}"))
@@ -384,7 +387,7 @@ def test_retry_rules_follow_scheduler_state(api):
     assert post(api, project_path(pid, f"/tasks/{plan_task}/retry"), status=409)["code"] == "retry_unavailable"
 
     studio.idle()
-    [request] = studio.pending_of("series_plan")
+    [request] = studio.pending_of("series_story")
     studio.scheduler.register_provider_job(request.execution_id, "plan", "example", "remote-1")
     studio.complete(request.execution_id, Failed("provider_busy"))
     pending = get(api, project_path(pid, f"/tasks/{plan_task}"))
@@ -400,7 +403,7 @@ def test_retry_rules_follow_scheduler_state(api):
     )
     Task.objects.filter(pk=plan_task).update(retry_at=timezone.now() - timedelta(seconds=1))
     studio.idle()
-    [request] = studio.pending_of("series_plan")
+    [request] = studio.pending_of("series_story")
     Execution.objects.filter(pk=request.execution_id).update(deadline_at=timezone.now() - timedelta(seconds=1))
     assert studio.scheduler.reap_one() == request.execution_id
     studio.pending.pop(request.execution_id)
@@ -413,7 +416,7 @@ def test_retry_rules_follow_scheduler_state(api):
     other = create(api, "A clockmaker repairs yesterday.")["id"]
     post(api, project_path(other, "/resume"))
     silent.idle()
-    task = Task.objects.get(schedule_id=other, task_type="series_plan")
+    task = Task.objects.get(schedule_id=other, task_type="series_story")
     Task.objects.filter(pk=task.pk).update(attempt_count=3)
     Execution.objects.filter(pk=task.current_execution_id).update(deadline_at=timezone.now() - timedelta(seconds=1))
     assert silent.scheduler.reap_one() == task.current_execution_id
@@ -422,7 +425,7 @@ def test_retry_rules_follow_scheduler_state(api):
     assert timed_out["executions"][0]["outcome"] == "expired"
     assert get(api, project_path(other))["timedOutCount"] == 1
     located = get(api, project_path(other, "/tasks"), state="timed_out")["results"]
-    assert [(item["id"], item["path"]) for item in located] == [(str(task.pk), [str(task.parent_id)])]
+    assert [(item["id"], item["path"]) for item in located] == [(str(task.pk), [str(task.parent.parent_id), str(task.parent_id)])]
     assert post(api, project_path(other, f"/tasks/{task.pk}/retry"))["state"] == "waiting"
     silent.idle()
     assert get(api, project_path(other, f"/tasks/{task.pk}"))["executionCount"] == 2
@@ -539,7 +542,7 @@ def test_admin_actions_use_domain_services():
     assert Schedule.objects.get(pk=project.pk).enabled
     studio = Studio()
     studio.idle()
-    [request] = studio.pending_of("series_plan")
+    [request] = studio.pending_of("series_story")
     assert "Only failed or timed-out tasks" in act("scheduler/task", "retry_tasks", request.task_id).content.decode()
     studio.complete(request.execution_id, Failed("script_rejected"))
     act("scheduler/task", "retry_tasks", request.task_id)
@@ -571,7 +574,7 @@ def test_agent_management_gateway_uses_browser_session_csrf_and_service_identity
     browser.force_login(user)
     token = browser.get("/api/v1/session").json()["csrfToken"]
     agent_url = f"/api/v1/agents/{uuid4()}"
-    body = {"configVersion": 1}
+    body = {"configVersion": 1, "modelId": "v2"}
     with patch("studio.agent_management_views.httpx.request") as forward:
         assert browser.patch(agent_url, body, format="json").status_code == 403
         forward.assert_not_called()
@@ -584,3 +587,39 @@ def test_agent_management_gateway_uses_browser_session_csrf_and_service_identity
         assert forward.call_args.kwargs["headers"] == {"Authorization": "Bearer management-token"}
         forward.side_effect = httpx.ConnectError("unavailable")
         assert browser.get("/api/v1/agents").json()["code"] == "agent_service_unavailable"
+
+        with patch("studio.agent_management_views.httpx.request") as forbidden:
+            for field in ("name", "prompt", "skillIds", "role"):
+                assert browser.patch(agent_url, {**body, field: "bad"}, format="json", HTTP_X_CSRFTOKEN=token).status_code == 400
+            assert browser.post("/api/v1/agents", {}, format="json", HTTP_X_CSRFTOKEN=token).status_code == 405
+            assert browser.delete(agent_url, HTTP_X_CSRFTOKEN=token).status_code == 405
+            assert browser.get("/api/v1/skills").status_code == 404
+            forbidden.assert_not_called()
+
+
+def test_creation_requires_authoritative_fixed_positions(settings, monkeypatch, api):
+    settings.AGENT_SERVICE_URL = "http://agents:8010"
+    settings.AGENT_MANAGEMENT_TOKEN = "manage"
+    monkeypatch.setattr("production.services.production_agents", positions.production_agents)
+    items = [{"id": str(uuid4()), "role": role, "status": "started", "modelId": "model"}
+             for role in positions.POSITIONS]
+    items[-2].update(status="stopped", modelId="")
+    with patch("studio.positions.httpx.get") as get_roles:
+        def submit(rows, status, **extra):
+            get_roles.return_value = httpx.Response(200, request=httpx.Request("GET", "http://agents"), json={"items": rows})
+            response = api.post(PROJECTS, {"idea": IDEA, **extra}, format="json")
+            assert response.status_code == status, response.content
+            return response.json()
+
+        for invalid in [items[:-1], [*items, items[0]], [*items[:-1], {**items[-1], "id": items[0]["id"]}]]:
+            assert submit(invalid, 503)["code"] == "production_unavailable"
+        for missing in [{"status": "stopped"}, {"modelId": ""}]:
+            assert "质量审核" in submit([*items[:-1], {**items[-1], **missing}], 503)["detail"]
+        assert not Project.objects.exists()
+        project = submit(items, 201)
+        assert get_roles.call_args.kwargs["headers"] == {"Authorization": "Bearer manage"}
+        bindings = Task.objects.get().input["positions"]
+        assert bindings == {i["role"]: i["id"] for i in items if i["role"] != "sound_director"}
+        get_roles.reset_mock()
+        submit([], 200, projectId=project["id"])
+        get_roles.assert_not_called()

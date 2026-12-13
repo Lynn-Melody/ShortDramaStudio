@@ -59,8 +59,6 @@ def _apply_v1(execution, data, refs):
     task_type = task.task_type
     scope = execution.snapshot["input"]
     project_id = task.schedule_id
-    if task_type == "series_plan":
-        return publish_series_plan(execution, data)
     if task_type.endswith("_asset"):
         return {"asset": refs[data["selectedSlot"]],
                 **({"imageProduction": data["imageProduction"]} if "imageProduction" in data else {})}
@@ -95,25 +93,9 @@ def _apply_v1(execution, data, refs):
                 result["handoff"] = {
                     **data["handoff"], "source": scope["continuation"]["source"], "frame": refs["handoff"],
                 }
-            if "nativeVideoModel" in scope:
-                result["nativeAudio"] = {"hasDialogue": bool(scope["dialogue"])}
+            result["nativeAudio"] = {"hasDialogue": bool(scope["dialogue"])}
             _set_fields(shot, video=result)
-            if scope.get("videoProducer"):
-                result["videoProduction"] = _video_report(execution, scope)
-        case "shot_dialogue":
-            result = {"dialogue": [
-                {
-                    **{key: value for key, value in take.items() if key != "slot"},
-                    "delivery": line["delivery"], "text": line["text"], "audio": refs[take["slot"]],
-                }
-                for take, line in zip(data["takes"], scope["dialogue"], strict=True)
-            ]}
-            _set_fields(shot, **result)
-        case "shot_sound":
-            result = {"sound": [
-                {"cueId": take["cueId"], "audio": refs[take["slot"]]} for take in data["takes"]
-            ]}
-            _set_fields(shot, **result)
+            result["videoProduction"] = _video_report(execution, scope)
         case _:
             raise PlanError("Unsupported production workflow result")
     return result

@@ -2,7 +2,6 @@ from base64 import b64decode, b64encode
 from contextlib import nullcontext
 from io import BytesIO
 from json import loads
-from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -10,19 +9,16 @@ import pytest
 from PIL import Image
 from rest_framework.exceptions import ValidationError
 
-from contracts.agent_platform_v1 import MAX_REVIEW_IMAGES_BYTES
 from contracts.production_v1 import ImageProductionConfig, valid_native_video_frame_size, validated
 from production.image_production import format_frame
 from media.models import AssetVersion, ExecutionUpload
 from production.models import Project, Shot
 from production.seedream import SEEDREAM_URL
 from production.services import create_project
-from production.shot_image_workflow import _allowed_views, _media_references
 from production.tasks import GlobalAssets
 from scheduler.models import Dispatch, DispatchKind, ExecutionState, Task, TaskState
-from test_episode_visual_workflow import IDEA, RAINCOAT, UNIFORM, configure, drive
+from test_episode_visual_workflow import IDEA, RAINCOAT, UNIFORM, drive
 from test_global_visual_workflow import PASS, SIDE_ISSUE, Runtime
-from test_production import Pipeline
 from test_series_plan_refactor import DESIGN
 
 
@@ -39,11 +35,11 @@ class ShotImageRuntime(Runtime):
         if url.endswith("/generate") and json["taskType"] == "shot_image":
             assert headers["Authorization"] == "Bearer test-image-media" and not options["trust_env"]
             self.shot_plans.append(json["plan"])
-            return httpx.Response(200, json=self.fixture.generate(json, headers["Idempotency-Key"]))
+            return httpx.Response(200, json=self.generate(json["plan"], headers["Idempotency-Key"]))
         return super().media_request(url, json=json, headers=headers, **options)
 
     def agent_request(self, method, url, *, params, json, headers, **options):
-        if method != "POST" or json["stepVersion"] not in ("shot-composition-v2", "shot-image-review-v1"):
+        if method != "POST" or json["stepVersion"] not in ("shot-design-v1", "shot-image-review-v1"):
             return super().agent_request(method, url, params=params, json=json, headers=headers, **options)
 
         identity = {key: json[key] for key in ("projectId", "taskId", "schemaVersion", "executionId")}
@@ -67,7 +63,7 @@ class ShotImageRuntime(Runtime):
             return super().agent_request(method, url, params=params, json=json, headers=headers, **options)
 
         assert "candidateUploadId" not in fixed
-        assert json["stepKey"] == "shot-image.compose"
+        assert json["stepKey"] == "shot-design.0"
         self.direction_requests.append(json)
         for ref in json.get("inputRefs", ()):
             grant = self.api.post(path + "/agent-input-reads", {**identity, "versionId": ref["versionId"]}, format="json")
@@ -83,8 +79,11 @@ class ShotImageRuntime(Runtime):
         run = {
             "id": str(uuid4()), "agentId": json["agentId"], "sessionId": str(uuid4()), "turnId": str(uuid4()),
             "turnNo": 1, "status": "succeeded", "deadlineAt": json["deadlineAt"], "error": None,
-            "result": {"schemaVersion": "shot-composition-v2", "data": {
+            "result": {"schemaVersion": "shot-design-v1", "data": {
                 "prompt": "A side-on view of Mei with her hand on the counter.", "references": selections,
+                "shotSize": "medium", "cameraAngle": "eye level", "blocking": "at counter", "action": "pays",
+                "expression": "alert", "background": "station", "lightingMood": "warm", "cameraMovement": "still",
+                "videoPrompt": "Mei pays", "continuityIn": "hand on counter", "continuityOut": "hand on ticket",
             }},
         }
         self.runs[run["id"]] = run
@@ -93,37 +92,24 @@ class ShotImageRuntime(Runtime):
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("outcome", ["pass", "manual", "foreign_version"])
-def test_native_shot_image_uses_fixed_views_and_skips_continuation(outcome, settings, monkeypatch, tmp_path):
+def test_shot_image_uses_fixed_views_and_requires_approval(outcome, settings, monkeypatch, tmp_path):
     runtime = ShotImageRuntime(settings, monkeypatch, tmp_path, foreign_version=outcome == "foreign_version")
     review = PASS if outcome == "pass" else {"decision": "manual", "issues": [{
         "view": "frame", "location": "Counter", "evidence": "The hand is hidden", "acceptance": "Show the hand.",
     }]}
     runtime.programmed_reviews[:] = [PASS, PASS, review]
-    reviewer = configure(settings)
-    director = str(uuid4())
-    settings.SHOT_IMAGE_AGENTS = {"director": director}
-    project, _ = create_project(IDEA)
-    settings.SHOT_IMAGE_AGENTS = {"director": str(uuid4())}
-    assert create_project(IDEA, project_id=project.pk)[1].input["shotImageAgents"] == {
-        "director": director, "reviewer": reviewer, "readReferences": True,
-    }
-    pipeline = Pipeline()
+    project, root = create_project(IDEA)
     runtime.scheduler.set_enabled(project.pk, True)
-
     failures = Task.objects.filter(task_type="shot_image", current_execution__state=ExecutionState.FAILED)
     if outcome == "pass":
-        drive(runtime, pipeline, lambda: any(
-            inputs["shotNumber"] == 2 for _, inputs in pipeline.requests("shot_video")
-        ), include_continuation=True)
+        drive(runtime, lambda: AssetVersion.objects.filter(asset__kind="image").exists(), images=True)
     else:
-        drive(runtime, pipeline, failures.exists, include_continuation=True)
+        drive(runtime, failures.exists, images=True)
 
     [direction] = runtime.direction_requests
-    assert direction["agentId"] == director
-    assert "sessionName" not in direction and "preserveTurns" not in direction
-    assert "shot_image" not in [request.task_type for request, _ in pipeline.calls]
-    assert not Dispatch.objects.filter(execution__task__task_type="shot_image", execution__task__input__shotNumber=2,
-                                       kind__in=(DispatchKind.WORKFLOW, DispatchKind.MANAGED)).exists()
+    assert direction["agentId"] == root.input["positions"]["storyboard_director"]
+    assert direction["sessionName"] == f"{direction['taskId']}/storyboard_director"
+    reviewer = root.input["positions"]["quality_reviewer"]
     if outcome == "foreign_version":
         assert failures.get().current_execution.result["error_code"] == "invalid_shot_image_reference"
         assert runtime.shot_plans == runtime.shot_reviews == []
@@ -147,45 +133,18 @@ def test_native_shot_image_uses_fixed_views_and_skips_continuation(outcome, sett
         assert not Task.objects.filter(task_type="make_shot").exists()
         return
 
-    continuation = Task.objects.get(task_type="shot_image", input__shotNumber=2)
-    assert continuation.state == TaskState.COMPLETED and continuation.output == {"image": None}
-    assert continuation.completion_reason == "续拍首帧取自上一镜实际视频"
-    ordinary, follow_up = sorted(
-        (inputs for request, inputs in pipeline.calls if request.task_type == "shot_video"),
-        key=lambda inputs: inputs["shotNumber"],
-    )
     adopted = AssetVersion.objects.get(asset__kind="image")
     assert str(adopted.upload_id) == runtime.audits[-1][0]
-    assert ordinary["firstFrame"]["versionId"] == str(adopted.pk)
-    previous = Shot.objects.get(episode__project=project, episode__number=1, number=1)
-    assert follow_up["firstFrame"] is None and follow_up["continuation"]["source"] == previous.video["video"]
-
-
-def test_legacy_character_uses_its_single_image_without_cropping(monkeypatch):
-    image = Image.new("RGB", (48, 24), "yellow")
-    stream = BytesIO()
-    image.save(stream, format="PNG")
-    raw = stream.getvalue()
-    execution = SimpleNamespace(task=SimpleNamespace(task_type="character_asset"))
-    upload = SimpleNamespace(slot="main", content_type="image/png", execution=execution)
-    version = SimpleNamespace(asset=SimpleNamespace(kind="character"), upload=upload)
-    assert _allowed_views(version, set()) == ("whole",)
-    monkeypatch.setattr("production.shot_image_workflow.read_upload_image", lambda source: (raw, image))
-    selection = {"assetKey": "legacy-character", "versionId": str(uuid4()), "view": "whole"}
-    [reference] = _media_references([(selection, selection, version)], MAX_REVIEW_IMAGES_BYTES)
-    assert b64decode(reference["base64"]) == raw
+    assert Shot.objects.get(episode__project=project, episode__number=1, number=1).image["versionId"] == str(adopted.pk)
 
 
 @pytest.mark.django_db(transaction=True)
 def test_seedream_shot_uses_directors_prompt_and_fixed_reference_views(settings, monkeypatch, tmp_path):
     runtime = ShotImageRuntime(settings, monkeypatch, tmp_path, foreign_version=False)
     runtime.programmed_reviews[:] = [PASS, PASS, PASS]
-    configure(settings)
-    settings.SHOT_IMAGE_AGENTS = {"director": str(uuid4())}
     settings.SEEDREAM_IMAGES = True
     settings.SEEDREAM_API_KEY = "test-ark-key"
     project, _ = create_project(IDEA)
-    pipeline = Pipeline()
     requests = []
 
     def ark(method, url, *, json, **kwargs):
@@ -198,8 +157,8 @@ def test_seedream_shot_uses_directors_prompt_and_fixed_reference_views(settings,
 
     monkeypatch.setattr(httpx, "stream", ark)
     runtime.scheduler.set_enabled(project.pk, True)
-    drive(runtime, pipeline, lambda: AssetVersion.objects.filter(asset__kind="image").exists(),
-          include_continuation=True)
+    drive(runtime, lambda: AssetVersion.objects.filter(asset__kind="image").exists(),
+          images=True)
 
     [shot] = [body for body in requests if "A side-on view of Mei" in body["prompt"]]
     assert len(shot["image"]) == 2
@@ -367,12 +326,12 @@ def test_image_producer_gateway_replays_and_records_reported_cost(outcome, setti
     runtime.check_receipt, runtime.reviews = None, []
     runtime.fail_first_generation = True
     settings.SEEDREAM_IMAGES = False
-    reviewer, art_director, prompt_reviewer = map(str, (uuid4(), uuid4(), uuid4()))
+    art_director, prompt_reviewer = str(uuid4()), str(uuid4())
     schedule, _ = runtime.scheduler.create_schedule(GlobalAssets, {
         "assets": [{"assetKey": "fixture-prop", "kind": "prop", "title": "Pass", "description": "Paper pass"}],
         "visualGuide": "warm interiors",
-        "imageReviewer": reviewer, "imageProduction": {"agent": producer},
-        "assetPromptAgents": {"writer": art_director, "reviewer": prompt_reviewer, "writerVersion": "art-asset-prompt-v1"},
+        "imageProduction": {"agent": producer},
+        "assetPromptAgents": {"writer": art_director, "reviewer": prompt_reviewer},
     })
     Project.objects.create(schedule=schedule, idea=IDEA)
     runtime.scheduler.set_enabled(schedule.pk, True)
@@ -436,25 +395,19 @@ def test_project_rejects_incompatible_native_frame_size(width, height):
 @pytest.mark.django_db(transaction=True)
 def test_art_director_repairs_side_with_locked_front_and_hands_adopted_version_to_storyboard(settings, monkeypatch, tmp_path):
     runtime = ArtDirectorRuntime(settings, monkeypatch, tmp_path)
-    configure(settings)
-    settings.ASSET_PROMPT_AGENTS = {"reviewer": str(uuid4())}
-    settings.SHOT_IMAGE_AGENTS = {"director": str(uuid4())}
     settings.SEEDREAM_IMAGES = True
     settings.SEEDREAM_API_KEY = "fixture"
     project, _ = create_project(IDEA)
     runtime.scheduler.set_enabled(project.pk, True)
-    drive(runtime, Pipeline(), lambda: AssetVersion.objects.filter(asset__asset_key=RAINCOAT["assetKey"]).exists(),
-          visual_plan={"visualGuide": "warm interiors", "characterDesigns": [DESIGN],
-                       "assets": [{**UNIFORM, "characterId": "mei"}]},
-          raincoat={**RAINCOAT, "characterId": "mei"})
+    drive(runtime, lambda: AssetVersion.objects.filter(asset__asset_key=RAINCOAT["assetKey"]).exists(), images=True)
 
     uniform = Task.objects.get(task_type="character_asset", input__asset__assetKey=UNIFORM["assetKey"])
     raincoat = Task.objects.get(task_type="character_asset", input__asset__assetKey=RAINCOAT["assetKey"])
-    original, repair = runtime.art_turns[f"{project.pk}/{uniform.pk}/art"]
-    assert original["agentId"] == repair["agentId"] == settings.SERIES_PLAN_AGENTS["artDirector"]
+    original, repair = runtime.art_turns[f"{uniform.pk}/art_director"]
+    assert original["agentId"] == repair["agentId"] == uniform.input["assetPromptAgents"]["writer"]
     assert "preserveTurns" not in original and repair["preserveTurns"] == [1]
     assert runtime.replay == (repair["executionId"], repair["stepKey"])
-    assert len(runtime.art_turns[f"{project.pk}/{raincoat.pk}/art"]) == 1
+    assert len(runtime.art_turns[f"{raincoat.pk}/art_director"]) == 1
 
     requests = runtime.ark_requests
     front = uniform.current_execution.uploads.get(slot="r0-front")
@@ -462,7 +415,8 @@ def test_art_director_repairs_side_with_locked_front_and_hands_adopted_version_t
     front_ref = [f"data:{mime};base64,{b64encode(front_bytes).decode()}"]
     assert "image" not in requests["mei-uniform front"]
     assert requests["mei-uniform side"]["image"] == requests["mei-uniform back"]["image"] == front_ref
-    assert requests["mei-uniform side repaired"]["image"] == front_ref
+    assert requests["mei-uniform side repaired"]["image"][:1] == front_ref
+    assert len(requests["mei-uniform side repaired"]["image"]) == 2
     assert "mei-uniform front repaired" not in requests and "mei-uniform back repaired" not in requests
 
     fixed_reviews = [fixed for _, fixed in runtime.review_inputs

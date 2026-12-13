@@ -1,33 +1,37 @@
 from contracts.production_v1 import (
-    MAX_DURATION_MS, MAX_NATIVE_SPEAKERS, SHOT_DESIGN, SOURCED_BREAKDOWN, VERSION,
-    minimum_handoff_out, production_asset_key, script_paragraphs,
+    MAX_NATIVE_SPEAKERS, NATIVE_VIDEO_MODEL, minimum_handoff_out, production_asset_key, script_paragraphs,
 )
-from scheduler.tasks import BaseTask, PlanError
+from scheduler.tasks import PlanError
 
 from . import leaves
+from .series_plan_tasks import ProductionTask, SeriesPlan
 
 
-DIALOGUE_TAIL_MS = 250
-EPISODE_CONFIGURATION = (
-    "episodeScriptAgents", "episodeBreakdown", "episodeAssetReviewer", "shotImageAgents", "nativeVideoModel",
-    "assetPromptAgents", "imageProduction", "videoProducer", "nativeRoughCut",
-)
+def _positions(inputs, *roles):
+    return {role: inputs["positions"][role] for role in roles}
 
 
-class ProductionTask(BaseTask):
-    definition_version = VERSION
+def _image_production(inputs):
+    policy = {"agent": inputs["positions"]["image_producer"]}
+    if "frameSize" in inputs:
+        policy["frameSize"] = inputs["frameSize"]
+    return policy
 
-    def wait_for_stage(self, key, task_class, inputs):
-        previous = (self.child_keys[self.cur_step - 1],) if self.cur_step else ()
-        return self.wait_for_children(
-            [self.child(key, task_class, inputs, depends_on=previous)], [key], self.cur_step + 1,
-        )
+
+def _asset_settings(inputs):
+    return {
+        "assetPromptAgents": {
+            "writer": inputs["positions"]["art_director"],
+            "reviewer": inputs["positions"]["quality_reviewer"],
+        },
+        "imageProduction": _image_production(inputs),
+    }
 
 
 class ShortDrama(ProductionTask):
     task_type = "short_drama"
+    definition_version = "3"
     stages = ("plan", "global_assets", "episodes")
-    plan_task = leaves.SeriesPlan
 
     def on_init(self):
         self.child_keys = self.stages
@@ -35,32 +39,26 @@ class ShortDrama(ProductionTask):
 
     def on_processing(self):
         if self.cur_step == 0:
-            plan_input = {key: value for key, value in self.input.items() if key not in EPISODE_CONFIGURATION}
-            return self.wait_for_stage("plan", self.plan_task, plan_input)
+            return self.wait_for_stage("plan", SeriesPlan, {
+                "idea": self.input["idea"],
+                "positions": _positions(self.input, "screenwriter", "script_reviewer", "art_director"),
+            })
         plan = self.child_output("plan")
         if self.cur_step == 1:
-            inputs = {"assets": plan["assets"], "visualGuide": plan["visualGuide"]}
-            if "characterDesigns" in plan:
-                inputs["characterDesigns"] = plan["characterDesigns"]
-            if reviewer := self.input.get("imageReviewer"):
-                inputs["imageReviewer"] = reviewer
-                if prompt_agents := self.input.get("assetPromptAgents"):
-                    inputs["assetPromptAgents"] = prompt_agents
-            if policy := self.input.get("imageProduction"):
-                inputs["imageProduction"] = policy
-            if self.input.get("characterVoices"):
-                inputs["voices"] = [
+            return self.wait_for_stage("global_assets", GlobalAssets, {
+                **_asset_settings(self.input), "assets": plan["assets"], "visualGuide": plan["visualGuide"],
+                "characterDesigns": plan["characterDesigns"],
+                "voices": [
                     {"title": role["name"], "description": role["voiceDescription"]}
                     for role in plan.get("characters", ()) if "voiceDescription" in role
-                ]
-            return self.wait_for_stage("global_assets", GlobalAssets, inputs)
+                ],
+            })
         if self.cur_step == 2:
             assets = self.child_output("global_assets")
-            inputs = {"plan": plan, "versions": assets["versions"]}
-            if self.input.get("nativeVideoModel"):
-                inputs["voices"] = assets.get("voices", {})
-            inputs.update({key: self.input[key] for key in EPISODE_CONFIGURATION if key in self.input})
-            return self.wait_for_stage("episodes", AllEpisodes, inputs)
+            return self.wait_for_stage("episodes", AllEpisodes, {
+                **{key: value for key, value in self.input.items() if key != "idea"},
+                "plan": plan, "versions": assets["versions"], "voices": assets.get("voices", {}),
+            })
         return self.finish({"title": plan["title"], "episodes": self.child_output("episodes")["episodes"]})
 
 
@@ -83,12 +81,11 @@ class AssetBatch(ProductionTask):
             children = []
             for asset in self.input["assets"]:
                 inputs = {**context, "asset": asset}
-                if context.get("assetPromptAgents", {}).get("writerVersion"):
-                    character_id = asset.get("characterId")
-                    if character_id in designs:
-                        inputs["characterDesign"] = designs[character_id]
-                    if character_id in references:
-                        inputs["designReferences"] = [references[character_id]]
+                character_id = asset.get("characterId")
+                if character_id in designs:
+                    inputs["characterDesign"] = designs[character_id]
+                if character_id in references:
+                    inputs["designReferences"] = [references[character_id]]
                 children.append(self.child(asset["assetKey"], leaves.VISUAL_ASSETS[asset["kind"]], inputs))
             children.extend(
                 self.child(key, leaves.CharacterVoice, {"asset": voice})
@@ -146,13 +143,12 @@ class AllEpisodes(ProductionTask):
             "assets": assets,
             "versions": versions,
         }
-        if "characterDesigns" in plan:
-            episode_input["characterDesigns"] = plan["characterDesigns"]
-        if "voices" in self.input:
-            episode_input["voices"] = self.input["voices"]
+        episode_input["characterDesigns"] = plan["characterDesigns"]
         if handoff:
             episode_input["previousEpisodeHandoff"] = handoff
-        episode_input.update({key: self.input[key] for key in EPISODE_CONFIGURATION if key in self.input})
+        for key in ("voices", "positions", "maxShotDurationMs", "frameSize"):
+            if key in self.input:
+                episode_input[key] = self.input[key]
         return self.wait_for_stage(str(index + 1), MakeEpisode, episode_input)
 
 
@@ -175,75 +171,52 @@ class MakeEpisode(ProductionTask):
             }
             if handoff := self.input.get("previousEpisodeHandoff"):
                 script_input["previousEpisodeHandoff"] = handoff
-            if bindings := self.input.get("episodeScriptAgents"):
-                script_input["episodeScriptAgents"] = bindings
+            script_input["positions"] = _positions(self.input, "screenwriter", "script_reviewer")
             return self.wait_for_stage("script", leaves.EpisodeScript, script_input)
         if self.cur_step == 1:
             breakdown_input = {
                 **scope, "script": self.child_output("script")["script"], "visualGuide": guide,
                 "assets": self.input["assets"],
             }
-            if config := self.input.get("episodeBreakdown"):
-                breakdown_input["episodeBreakdownAgents"] = config["agents"]
-                breakdown_input["maxShotDurationMs"] = config["maxShotDurationMs"]
-                if self.input.get("shotImageAgents", {}).get("designVersion") == SHOT_DESIGN:
-                    breakdown_input["breakdownVersion"] = SOURCED_BREAKDOWN
-                if config.get("sessionByEpisode"):
-                    breakdown_input["directorSessionByEpisode"] = True
-                if "characterDesigns" in self.input:
-                    breakdown_input["characterDesigns"] = self.input["characterDesigns"]
-                if "voices" in self.input:
-                    breakdown_input["nativeSpeakers"] = list(self.input["voices"])
+            breakdown_input.update(
+                positions=_positions(self.input, "director"),
+                maxShotDurationMs=self.input["maxShotDurationMs"],
+                characterDesigns=self.input["characterDesigns"],
+                nativeSpeakers=list(self.input["voices"]),
+            )
             return self.wait_for_stage("breakdown", leaves.EpisodeBreakdown, breakdown_input)
         breakdown = self.child_output("breakdown")
         if self.cur_step == 2:
-            asset_input = {
-                **scope, "assets": breakdown["assets"], "visualGuide": guide,
-            }
-            if reviewer := self.input.get("episodeAssetReviewer"):
-                asset_input["imageReviewer"] = reviewer
-                if prompt_agents := self.input.get("assetPromptAgents"):
-                    asset_input["assetPromptAgents"] = prompt_agents
-                    if prompt_agents.get("writerVersion"):
-                        asset_input["characterDesigns"] = self.input.get("characterDesigns", [])
-                        references = {}
-                        for asset in self.input["assets"]:
-                            if (character_id := asset.get("characterId")) and asset["assetKey"] in self.input["versions"]:
-                                references.setdefault(character_id, self.input["versions"][asset["assetKey"]])
-                        asset_input["characterReferences"] = references
-            if policy := self.input.get("imageProduction"):
-                asset_input["imageProduction"] = policy
-            return self.wait_for_stage("assets", EpisodeAssets, asset_input)
+            references = {}
+            for asset in self.input["assets"]:
+                if character_id := asset.get("characterId"):
+                    references.setdefault(character_id, self.input["versions"][asset["assetKey"]])
+            return self.wait_for_stage("assets", EpisodeAssets, {
+                **scope, **_asset_settings(self.input), "assets": breakdown["assets"], "visualGuide": guide,
+                "characterDesigns": self.input["characterDesigns"], "characterReferences": references,
+            })
         versions = {**self.input["versions"], **self.child_output("assets")["versions"]}
         if self.cur_step == 3:
-            image_input = {
+            return self.wait_for_stage("images", AllShotImages, {
                 **scope, "shots": breakdown["shots"], "visualGuide": guide, "versions": versions,
-            }
-            if agents := self.input.get("shotImageAgents"):
-                image_input["shotImageAgents"] = agents
-                if agents.get("designVersion") == SHOT_DESIGN:
-                    image_input["scriptParagraphs"] = [
-                        {"number": number, "text": text}
-                        for number, text in script_paragraphs(self.child_output("script")["script"])
-                    ]
-                    image_input["assetSpecs"] = {
-                        asset["assetKey"]: asset for asset in (*self.input["assets"], *breakdown["assets"])
-                    }
-            if policy := self.input.get("imageProduction"):
-                image_input["imageProduction"] = policy
-            return self.wait_for_stage("images", AllShotImages, image_input)
+                "shotImageAgents": _positions(self.input, "storyboard_director", "quality_reviewer"),
+                "imageProduction": _image_production(self.input),
+                "scriptParagraphs": [
+                    {"number": number, "text": text}
+                    for number, text in script_paragraphs(self.child_output("script")["script"])
+                ],
+                "assetSpecs": {
+                    asset["assetKey"]: asset for asset in (*self.input["assets"], *breakdown["assets"])
+                },
+            })
         if self.cur_step == 4:
-            shot_input = {**scope, "shots": breakdown["shots"], "images": self.child_output("images")["shots"]}
-            if model := self.input.get("nativeVideoModel"):
-                shot_input.update(nativeVideoModel=model, voices=self.input["voices"], visualGuide=guide)
-                if producer := self.input.get("videoProducer"):
-                    shot_input["videoProducer"] = producer
-            return self.wait_for_stage("shots", AllShots, shot_input)
+            return self.wait_for_stage("shots", AllShots, {
+                **scope, "shots": breakdown["shots"], "images": self.child_output("images")["shots"],
+                "voices": self.input["voices"], "visualGuide": guide,
+                "videoProducer": self.input["positions"]["video_producer"],
+            })
         if self.cur_step == 5:
-            edit_task = leaves.EpisodeEdit
-            if self.input.get("nativeVideoModel"):
-                edit_task = leaves.NativeRoughCut if self.input.get("nativeRoughCut") else leaves.EpisodeEditPlaceholder
-            return self.wait_for_stage("edit", edit_task, {
+            return self.wait_for_stage("edit", leaves.EpisodeEdit, {
                 **scope, "title": self.input["episode"]["title"], "shots": self.child_output("shots")["shots"],
             })
         output = {
@@ -292,24 +265,16 @@ class AllShotImages(ShotBatch):
         return {key: result[key] for key in ("image", "design") if key in result}
 
     def shot_input(self, number, shot):
-        agents = self.input.get("shotImageAgents")
-        professional = bool(agents and agents.get("designVersion") == SHOT_DESIGN)
         keys = dict.fromkeys([shot["sceneId"], *shot["assetKeys"]])
-        if agents and not professional and shot.get("transition") == "continue":
-            keys = ()
-        inputs = {
+        return {
             **self.shot_scope(number),
-            "shot": {key: value for key, value in shot.items() if key != "sourceParagraphs"} if professional else shot,
+            "shot": {key: value for key, value in shot.items() if key != "sourceParagraphs"},
             "visualGuide": self.input["visualGuide"],
             "assets": [self.input["versions"][key] for key in keys],
+            "shotImageAgents": self.input["shotImageAgents"],
+            "shotDesignContext": self.design_context(number, shot, keys),
+            "imageProduction": self.input["imageProduction"],
         }
-        if agents:
-            inputs["shotImageAgents"] = agents
-        if professional:
-            inputs["shotDesignContext"] = self.design_context(number, shot, keys)
-            if policy := self.input.get("imageProduction"):
-                inputs["imageProduction"] = policy
-        return inputs
 
     def design_context(self, number, shot, keys):
         assets = [self.input["assetSpecs"][key] for key in keys]
@@ -333,17 +298,16 @@ class AllShotImages(ShotBatch):
 
 class MakeShot(ProductionTask):
     task_type = "make_shot"
-    stages = ("dialogue", "video", "sound")
 
     def on_init(self):
-        self.child_keys = ("video",) if self.input.get("nativeVideoModel") else self.stages
-        self.child_total = len(self.child_keys)
+        self.child_keys = ("video",)
+        self.child_total = 1
 
     def _native_video(self, shot, scope, continuation):
         if self.cur_step:
             video = dict(self.child_output("video"))
             video.pop("videoProduction", None)
-            return self.finish({"shotNumber": scope["shotNumber"], "dialogue": [], "sound": [], **video})
+            return self.finish({"shotNumber": scope["shotNumber"], **video})
         speakers = dict.fromkeys(line["speaker"] for line in shot["dialogue"])
         voices = self.input["voices"]
         if missing := speakers.keys() - voices.keys():
@@ -355,8 +319,8 @@ class MakeShot(ProductionTask):
             "firstFrame": None if continuation else self.input["firstFrame"], "lastFrame": self.input["lastFrame"],
             "targetDurationMs": shot["estimatedDurationMs"], "dialogue": shot["dialogue"], "sound": shot["sound"],
             "voices": [{"speaker": name, "asset": voices[name]} for name in speakers],
-            "nativeVideoModel": self.input["nativeVideoModel"], "visualGuide": self.input["visualGuide"],
-            **{key: self.input[key] for key in ("shotDesign", "videoProducer") if key in self.input},
+            "nativeVideoModel": NATIVE_VIDEO_MODEL, "visualGuide": self.input["visualGuide"],
+            "shotDesign": self.input["shotDesign"], "videoProducer": self.input["videoProducer"],
         })
 
     def on_processing(self):
@@ -374,36 +338,7 @@ class MakeShot(ProductionTask):
             continuation = {"continuation": {
                 "source": previous["video"], "durationMs": previous["durationMs"], "outMs": out,
             }}
-        if self.input.get("nativeVideoModel"):
-            return self._native_video(shot, scope, continuation)
-        if self.cur_step == 0:
-            return self.wait_for_stage("dialogue", leaves.ShotDialogue, {**scope, "dialogue": shot["dialogue"]})
-
-        dialogue = self.child_output("dialogue")["dialogue"]
-        if self.cur_step == 1:
-            duration = shot["estimatedDurationMs"]
-            if dialogue:
-                duration = max(duration, min(MAX_DURATION_MS, dialogue[-1]["endMs"] + DIALOGUE_TAIL_MS))
-            return self.wait_for_children(
-                [
-                    self.child("video", leaves.ShotVideo, {
-                        **scope, **continuation, "sceneId": shot["sceneId"], "description": shot["description"],
-                        "firstFrame": None if continuation else self.input["firstFrame"],
-                        "lastFrame": self.input["lastFrame"],
-                        "lipSync": [line for line in dialogue if line["delivery"] == "lip_sync"],
-                        "targetDurationMs": duration,
-                    }, depends_on=("dialogue",)),
-                    self.child("sound", leaves.ShotSound, {
-                        **scope, "sound": shot["sound"], "targetDurationMs": duration,
-                    }, depends_on=("dialogue",)),
-                ],
-                ["video", "sound"],
-                next_step=2,
-            )
-        return self.finish({
-            "shotNumber": scope["shotNumber"], "dialogue": dialogue,
-            **self.child_output("video"), **self.child_output("sound"),
-        })
+        return self._native_video(shot, scope, continuation)
 
 
 class AllShots(ShotBatch):
@@ -415,25 +350,13 @@ class AllShots(ShotBatch):
         return self.child(str(number), self.leaf_task, self.shot_input(number, shot), depends_on=depends_on)
 
     def shot_input(self, number, shot):
-        shots = self.input["shots"]
-        images = self.input["images"]
-        first_frame = images[number - 1]["image"]
-        if first_frame is None and shot.get("transition") != "continue":
+        image = self.input["images"][number - 1]
+        if image["image"] is None and shot["transition"] != "continue":
             raise PlanError("A cut requires an adopted first frame.")
-        legacy_tail = "transition" not in shot and number < len(shots) and shot["sceneId"] == shots[number]["sceneId"]
-        inputs = {
-            **self.shot_scope(number), "shot": shot,
-            "firstFrame": first_frame,
-            "lastFrame": images[number]["image"] if legacy_tail else None,
+        speakers = {line["speaker"] for line in shot["dialogue"]}
+        return {
+            **self.shot_scope(number), "shot": shot, "firstFrame": image["image"], "lastFrame": None,
+            "visualGuide": self.input["visualGuide"],
+            "voices": {name: ref for name, ref in self.input["voices"].items() if name in speakers},
+            "videoProducer": self.input["videoProducer"], "shotDesign": image["design"],
         }
-        if model := self.input.get("nativeVideoModel"):
-            speakers = {line["speaker"] for line in shot["dialogue"]}
-            inputs.update(
-                nativeVideoModel=model, visualGuide=self.input["visualGuide"],
-                voices={name: ref for name, ref in self.input["voices"].items() if name in speakers},
-            )
-            if producer := self.input.get("videoProducer"):
-                inputs["videoProducer"] = producer
-            if design := images[number - 1].get("design"):
-                inputs["shotDesign"] = design
-        return inputs

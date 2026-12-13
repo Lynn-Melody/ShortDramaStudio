@@ -3,6 +3,7 @@
 from functools import wraps
 
 from django.contrib.auth import authenticate, login, logout
+from django.core.exceptions import ImproperlyConfigured
 from django.http import Http404
 from django.middleware.csrf import get_token
 from drf_spectacular.types import OpenApiTypes
@@ -128,12 +129,15 @@ class ProjectsView(WorkbenchView):
         )))
 
     @extend_schema(operation_id="projects_create", parameters=CSRF, request=v1.ProjectCreate, responses={201: v1.ProjectDetail, 200: v1.ProjectDetail,
-                   400: v1.FieldErrors, 409: v1.Error, **ERRORS},
+                   400: v1.FieldErrors, 409: v1.Error, 503: v1.Error, **ERRORS},
                    summary="Create a paused project and its root task, or replay a creation")
     @scoped
     def post(self, request):
         data = validated(v1.ProjectCreate, request.data)
-        project, created = workbench.create(data["idea"], data.get("projectId"))
+        try:
+            project, created = workbench.create(data["idea"], data.get("projectId"))
+        except ImproperlyConfigured as exc:
+            return Response({"code": "production_unavailable", "detail": str(exc)}, status=503, headers=NO_STORE)
         return Response(v1.output(v1.ProjectDetail, workbench.project_detail(project)), status=201 if created else 200)
 
 

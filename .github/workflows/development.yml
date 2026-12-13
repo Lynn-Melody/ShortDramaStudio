@@ -83,7 +83,6 @@ jobs:
       - name: Check Django without the full stack
         run: |
           docker run --rm --network host \
-            --mount "type=bind,source=$GITHUB_WORKSPACE/workflows/n8n/t08,target=/workspace/workflows/n8n/t08,readonly" \
             -e STUDIO_DB_HOST=127.0.0.1 short-drama-studio-python:dev sh -ec '
             python apps/backend/manage.py check
             python apps/backend/manage.py makemigrations --check --dry-run
@@ -112,6 +111,8 @@ jobs:
           pnpm test
           pnpm build
   verify:
+    env:
+      COMPOSE_PROJECT_NAME: studio-e2e
     needs: scope
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -147,14 +148,14 @@ jobs:
         id: stack
         if: needs.scope.outputs.docs-only == 'false'
         run: |
-          full='^(compose\.yaml|infra/|apps/(agents|render)/|workflows/n8n/|pyproject\.toml|uv\.lock|\.python-version|\.dockerignore|\.github/workflows/)'
+          full='^(compose(\.e2e)?\.yaml|infra/|apps/(agents|render)/|pyproject\.toml|uv\.lock|\.python-version|\.dockerignore|\.github/workflows/)'
           changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
           if [ "$GITHUB_EVENT_NAME" = push ] || grep -qE "$full" <<< "$changed"; then
             echo "targets=api,render,web" >> "$GITHUB_OUTPUT"
             echo "services=" >> "$GITHUB_OUTPUT"
           else
             echo "targets=api,web" >> "$GITHUB_OUTPUT"
-            echo "services=postgres minio api worker web" >> "$GITHUB_OUTPUT"
+            echo "services=postgres minio api worker agents web" >> "$GITHUB_OUTPUT"
           fi
       - name: Cache fixed-version MinIO image
         id: minio-cache
@@ -190,7 +191,7 @@ jobs:
             web.cache-to=type=gha,scope=web,mode=max
       - name: Start development stack
         if: needs.scope.outputs.docs-only == 'false' && github.event_name != 'push'
-        run: docker compose up --no-build --wait --wait-timeout 180 ${{ steps.stack.outputs.services }}
+        run: docker compose -f compose.yaml -f compose.e2e.yaml up --no-build --wait --wait-timeout 180 ${{ steps.stack.outputs.services }}
       - name: Check object storage
         if: needs.scope.outputs.docs-only == 'false' && github.event_name != 'push'
         run: |

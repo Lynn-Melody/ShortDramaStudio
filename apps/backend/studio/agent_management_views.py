@@ -53,11 +53,6 @@ class AgentsView(AgentManagementView):
     def get(self, request):
         return self.list_resource(request, "agents")
 
-    @extend_schema(operation_id="agents_create", parameters=CSRF, request=agent.AgentCreate,
-                   responses={201: agent.AgentDetail, **WRITE_ERRORS})
-    def post(self, request):
-        return self.write_resource(request, "agents", agent.AgentCreate, success=201)
-
 
 class AgentView(AgentManagementView):
     @extend_schema(operation_id="agent_read", responses={200: agent.AgentDetail, **READ_ERRORS})
@@ -69,21 +64,17 @@ class AgentView(AgentManagementView):
     def patch(self, request, agentId):
         return self.write_resource(request, f"agents/{agentId}", agent.AgentUpdate)
 
-    @extend_schema(operation_id="agent_delete", parameters=CSRF, responses={204: None, 409: agent.AgentManagementError, **READ_ERRORS})
-    def delete(self, request, agentId):
-        return self.forward("DELETE", f"agents/{agentId}", success=204)
-
 
 class StartAgent(AgentManagementView):
     @extend_schema(operation_id="agent_start", parameters=CSRF, request=None,
-                   responses={200: agent.AgentDetail, **READ_ERRORS})
+                   responses={200: agent.AgentDetail, **WRITE_ERRORS})
     def post(self, request, agentId):
         return self.forward("POST", f"agents/{agentId}/start")
 
 
 class StopAgent(AgentManagementView):
     @extend_schema(operation_id="agent_stop", parameters=CSRF, request=None,
-                   responses={200: agent.AgentDetail, **READ_ERRORS})
+                   responses={200: agent.AgentDetail, **WRITE_ERRORS})
     def post(self, request, agentId):
         return self.forward("POST", f"agents/{agentId}/stop")
 
@@ -92,33 +83,6 @@ class AgentModelsView(AgentManagementView):
     @extend_schema(operation_id="agent_models_list", responses={200: agent.AgentModelList, **READ_ERRORS})
     def get(self, request):
         return self.forward("GET", "agent-models")
-
-
-class SkillsView(AgentManagementView):
-    @extend_schema(operation_id="skills_list", parameters=[v1.ListQuery],
-                   responses={200: agent.SkillList, 400: v1.FieldErrors, **READ_ERRORS})
-    def get(self, request):
-        return self.list_resource(request, "skills")
-
-    @extend_schema(operation_id="skills_create", parameters=CSRF, request=agent.SkillCreate,
-                   responses={201: agent.SkillDetail, **WRITE_ERRORS})
-    def post(self, request):
-        return self.write_resource(request, "skills", agent.SkillCreate, success=201)
-
-
-class SkillView(AgentManagementView):
-    @extend_schema(operation_id="skill_read", responses={200: agent.SkillDetail, **READ_ERRORS})
-    def get(self, request, skillId):
-        return self.forward("GET", f"skills/{skillId}")
-
-    @extend_schema(operation_id="skill_update", parameters=CSRF, request=agent.SkillUpdate,
-                   responses={200: agent.SkillDetail, **WRITE_ERRORS})
-    def patch(self, request, skillId):
-        return self.write_resource(request, f"skills/{skillId}", agent.SkillUpdate)
-
-    @extend_schema(operation_id="skill_delete", parameters=CSRF, responses={204: None, 409: agent.AgentManagementError, **READ_ERRORS})
-    def delete(self, request, skillId):
-        return self.forward("DELETE", f"skills/{skillId}", success=204)
 
 
 class AgentSessionsView(AgentManagementView):

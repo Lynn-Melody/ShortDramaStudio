@@ -86,23 +86,14 @@ services:
       STUDIO_AGENT_SERVICE_URL: http://agents:8010
       STUDIO_AGENT_MANAGEMENT_TOKEN: ${STUDIO_AGENT_MANAGEMENT_TOKEN:-local-agent-management}
       STUDIO_AGENT_PLATFORM_TOKEN: ${STUDIO_AGENT_PLATFORM_TOKEN:-local-agent-platform}
-      STUDIO_SERIES_PLAN_AGENTS: ${STUDIO_SERIES_PLAN_AGENTS:-}
-      STUDIO_EPISODE_SCRIPT_AGENTS: ${STUDIO_EPISODE_SCRIPT_AGENTS:-}
-      STUDIO_EPISODE_BREAKDOWN_AGENTS: ${STUDIO_EPISODE_BREAKDOWN_AGENTS:-}
-      STUDIO_VIDEO_PRODUCTION: ${STUDIO_VIDEO_PRODUCTION:-}
-      STUDIO_IMAGE_PRODUCTION: ${STUDIO_IMAGE_PRODUCTION:-}
-      STUDIO_SHOT_IMAGE_AGENTS: ${STUDIO_SHOT_IMAGE_AGENTS:-}
+      STUDIO_IMAGE_FRAME_SIZE: ${STUDIO_IMAGE_FRAME_SIZE:-}
       STUDIO_EPISODE_MAX_SHOT_DURATION_MS: ${STUDIO_EPISODE_MAX_SHOT_DURATION_MS:-}
-      STUDIO_GLOBAL_IMAGE_REVIEWER: ${STUDIO_GLOBAL_IMAGE_REVIEWER:-}
-      STUDIO_ASSET_PROMPT_AGENTS: ${STUDIO_ASSET_PROMPT_AGENTS:-}
-      STUDIO_CHARACTER_VOICES: ${STUDIO_CHARACTER_VOICES:-}
-      STUDIO_NATIVE_VIDEO_MODEL: ${STUDIO_NATIVE_VIDEO_MODEL:-}
-      STUDIO_WORKFLOW_SERVICE_TOKEN: ${STUDIO_WORKFLOW_SERVICE_TOKEN:-}
       STUDIO_WORKFLOW_VERIFIER_TOKEN: ${STUDIO_WORKFLOW_VERIFIER_TOKEN:-}
       # Signed preview reads are fetched by the browser through the loopback MinIO port.
       STUDIO_S3_BROWSER_ENDPOINT: ${STUDIO_S3_BROWSER_ENDPOINT:-http://127.0.0.1:9000}
     volumes:
       - ./apps/backend:/workspace/apps/backend
+      - ./contracts:/workspace/contracts:ro
     ports: ["127.0.0.1:8000:8000"]
     depends_on:
       migrate:
@@ -154,6 +145,7 @@ services:
     volumes: &agent-source
       - ./apps/agents:/workspace/apps/agents
       - ./apps/backend:/workspace/apps/backend:ro
+      - ./contracts:/workspace/contracts:ro
     depends_on:
       agents-db-init:
         condition: service_completed_successfully
@@ -167,7 +159,6 @@ services:
       STUDIO_AGENT_RUN_TOKEN: ${STUDIO_AGENT_RUN_TOKEN:-}
       STUDIO_AGENT_VERIFIER_TOKEN: ${STUDIO_AGENT_VERIFIER_TOKEN:-}
       STUDIO_AGENT_MODELS: ${STUDIO_AGENT_MODELS:-}
-      STUDIO_AGENT_ROLES: ${STUDIO_AGENT_ROLES:-}
     volumes: *agent-source
     depends_on:
       agents-migrate:

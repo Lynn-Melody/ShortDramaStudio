@@ -3,18 +3,25 @@
 from rest_framework import serializers as s
 from rest_framework.exceptions import ValidationError
 
-from .agent_management_v1 import RUN_STATES, AgentTurnError
+from .agent_management_v1 import POSITIONS, RUN_STATES, AgentTurnError
 from .production_v1 import AssetRef, Identifier, Object, Text, UUID, positive
 from .workflow_v1 import ExecutionIdentity, ExecutionScope
+
+
+# Internal image checks share one independently managed position.
+RUN_POSITIONS = {
+    **{role: role for role in POSITIONS if role not in ("sound_director", "quality_reviewer")},
+    "image_reviewer": "quality_reviewer", "image_prompt_reviewer": "quality_reviewer",
+}
 
 
 class AgentRunRequest(ExecutionIdentity):
     deadlineAt = s.DateTimeField()
     stepKey = Identifier()
-    stepVersion = Identifier(required=False, default="1")
+    stepVersion = Identifier()
     agentId = UUID()
-    role = Identifier()
-    sessionName = Text(max_length=200, required=False)
+    role = s.ChoiceField(choices=tuple(RUN_POSITIONS))
+    sessionName = Text(max_length=200)
     prompt = Text(max_length=50000)
     inputRefs = AssetRef(many=True, max_length=100, required=False, default=list)
     preserveTurns = s.ListField(child=positive(), max_length=50, required=False, default=list)

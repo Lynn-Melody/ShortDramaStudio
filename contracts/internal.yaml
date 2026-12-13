@@ -3,52 +3,6 @@ info:
   title: Short Drama Studio API
   version: 1.0.0
 paths:
-  /internal/v1/executions/{executionId}/accept:
-    post:
-      operationId: executions_accept_create
-      parameters:
-      - in: path
-        name: executionId
-        schema:
-          type: string
-          format: uuid
-        required: true
-      tags:
-      - executions
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ExecutionIdentity'
-        required: true
-      security:
-      - workflowService: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowAcceptance'
-          description: ''
-        '400':
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: {}
-          description: ''
-        '401':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
   /internal/v1/executions/{executionId}/agent-context:
     get:
       operationId: executions_agent_context_retrieve
@@ -214,64 +168,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/WorkflowError'
           description: ''
-  /internal/v1/executions/{executionId}/continuation-source:
-    post:
-      operationId: executions_continuation_source_create
-      parameters:
-      - in: path
-        name: executionId
-        schema:
-          type: string
-          format: uuid
-        required: true
-      tags:
-      - executions
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ExecutionIdentity'
-        required: true
-      security:
-      - workflowService: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ContinuationReadGrant'
-          description: ''
-        '409':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
-        '503':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
-        '400':
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: {}
-          description: ''
-        '401':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
   /internal/v1/executions/{executionId}/provider-check:
     get:
       operationId: executions_provider_check_retrieve
@@ -405,7 +301,6 @@ paths:
               $ref: '#/components/schemas/ProviderJobRegistration'
         required: true
       security:
-      - workflowService: []
       - platformAgent: []
       responses:
         '204':
@@ -417,182 +312,6 @@ paths:
                 $ref: '#/components/schemas/WorkflowError'
           description: ''
         '409':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
-        '400':
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: {}
-          description: ''
-        '401':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
-  /internal/v1/executions/{executionId}/result:
-    post:
-      operationId: executions_result_create
-      parameters:
-      - in: path
-        name: executionId
-        schema:
-          type: string
-          format: uuid
-        required: true
-      tags:
-      - executions
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/WorkflowResult'
-      security:
-      - workflowService: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowResultStatus'
-          description: ''
-        '409':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
-        '503':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
-        '400':
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: {}
-          description: ''
-        '401':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
-  /internal/v1/executions/{executionId}/status:
-    get:
-      operationId: executions_status_retrieve
-      parameters:
-      - in: path
-        name: executionId
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - in: query
-        name: projectId
-        schema:
-          type: string
-          format: uuid
-        required: true
-      - in: query
-        name: schemaVersion
-        schema:
-          enum:
-          - '1'
-          type: string
-          minLength: 1
-        description: '* `1` - 1'
-        required: true
-      - in: query
-        name: taskId
-        schema:
-          type: string
-          format: uuid
-        required: true
-      tags:
-      - executions
-      security:
-      - workflowService: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowStatus'
-          description: ''
-        '400':
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: {}
-          description: ''
-        '401':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
-  /internal/v1/executions/{executionId}/uploads:
-    post:
-      operationId: executions_uploads_create
-      parameters:
-      - in: path
-        name: executionId
-        schema:
-          type: string
-          format: uuid
-        required: true
-      tags:
-      - executions
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/WorkflowUploadRequest'
-        required: true
-      security:
-      - workflowService: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowUploadGrant'
-          description: ''
-        '409':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WorkflowError'
-          description: ''
-        '503':
           content:
             application/json:
               schema:
@@ -667,7 +386,7 @@ components:
           type: string
           format: uuid
         method:
-          $ref: '#/components/schemas/AgentInputReadGrantMethodEnum'
+          $ref: '#/components/schemas/MethodEnum'
         url:
           type: string
           format: uri
@@ -684,11 +403,6 @@ components:
       - method
       - sizeBytes
       - url
-    AgentInputReadGrantMethodEnum:
-      enum:
-      - GET
-      type: string
-      description: '* `GET` - GET'
     AgentInputReadRequest:
       type: object
       properties:
@@ -730,29 +444,6 @@ components:
       - assetKey
       - kind
       - versionId
-    ContinuationReadGrant:
-      type: object
-      properties:
-        versionId:
-          type: string
-          format: uuid
-        url:
-          type: string
-          format: uri
-        contentType:
-          type: string
-        sizeBytes:
-          type: integer
-          minimum: 1
-        expiresAt:
-          type: string
-          format: date-time
-      required:
-      - contentType
-      - expiresAt
-      - sizeBytes
-      - url
-      - versionId
     ExecutionIdentity:
       type: object
       properties:
@@ -776,62 +467,14 @@ components:
       type: object
       properties:
         status:
-          $ref: '#/components/schemas/HealthStatusEnum'
+          $ref: '#/components/schemas/StatusEnum'
       required:
       - status
-    HealthStatusEnum:
+    MethodEnum:
       enum:
-      - ok
-      - unavailable
+      - GET
       type: string
-      description: |-
-        * `ok` - ok
-        * `unavailable` - unavailable
-    KindEnum:
-      enum:
-      - character
-      - scene
-      - prop
-      - image
-      - audio
-      - video
-      - subtitles
-      - timeline
-      type: string
-      description: |-
-        * `character` - character
-        * `scene` - scene
-        * `prop` - prop
-        * `image` - image
-        * `audio` - audio
-        * `video` - video
-        * `subtitles` - subtitles
-        * `timeline` - timeline
-    Output:
-      type: object
-      properties:
-        slot:
-          type: string
-          maxLength: 100
-          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$
-        assetKey:
-          type: string
-          maxLength: 100
-          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$
-        kind:
-          $ref: '#/components/schemas/KindEnum'
-        title:
-          type: string
-          maxLength: 200
-        uploadId:
-          type: string
-          format: uuid
-      required:
-      - assetKey
-      - kind
-      - slot
-      - title
-      - uploadId
+      description: '* `GET` - GET'
     ProviderCheckConfirmation:
       type: object
       properties:
@@ -931,67 +574,14 @@ components:
       - '1'
       type: string
       description: '* `1` - 1'
-    WorkflowAcceptance:
-      type: object
-      properties:
-        status:
-          $ref: '#/components/schemas/WorkflowAcceptanceStatusEnum'
-        input:
-          type: object
-          additionalProperties: {}
-          description: Fixed input. Present only on first acceptance.
-      required:
-      - status
-    WorkflowAcceptanceStatusEnum:
+    StatusEnum:
       enum:
-      - accepted
-      - already_accepted
-      - already_processed
-      - expired
-      - not_ready
+      - ok
+      - unavailable
       type: string
       description: |-
-        * `accepted` - accepted
-        * `already_accepted` - already_accepted
-        * `already_processed` - already_processed
-        * `expired` - expired
-        * `not_ready` - not_ready
-    WorkflowCompleted:
-      type: object
-      properties:
-        projectId:
-          type: string
-          format: uuid
-        taskId:
-          type: string
-          format: uuid
-        schemaVersion:
-          $ref: '#/components/schemas/SchemaVersionEnum'
-        executionId:
-          type: string
-          format: uuid
-        data:
-          type: object
-          additionalProperties: {}
-        outputs:
-          type: array
-          items:
-            $ref: '#/components/schemas/Output'
-        outcome:
-          $ref: '#/components/schemas/WorkflowCompletedOutcomeEnum'
-      required:
-      - data
-      - executionId
-      - outcome
-      - outputs
-      - projectId
-      - schemaVersion
-      - taskId
-    WorkflowCompletedOutcomeEnum:
-      enum:
-      - completed
-      type: string
-      description: '* `completed` - completed'
+        * `ok` - ok
+        * `unavailable` - unavailable
     WorkflowError:
       type: object
       properties:
@@ -999,157 +589,11 @@ components:
           type: string
       required:
       - detail
-    WorkflowFailed:
-      type: object
-      properties:
-        projectId:
-          type: string
-          format: uuid
-        taskId:
-          type: string
-          format: uuid
-        schemaVersion:
-          $ref: '#/components/schemas/SchemaVersionEnum'
-        executionId:
-          type: string
-          format: uuid
-        outcome:
-          $ref: '#/components/schemas/WorkflowFailedOutcomeEnum'
-        errorCode:
-          type: string
-          description: Stable workflow code. provider_jobs_unverified is reserved
-            for the scheduler.
-          maxLength: 100
-          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$
-        message:
-          type: string
-          maxLength: 4000
-      required:
-      - errorCode
-      - executionId
-      - message
-      - outcome
-      - projectId
-      - schemaVersion
-      - taskId
-    WorkflowFailedOutcomeEnum:
-      enum:
-      - failed
-      type: string
-      description: '* `failed` - failed'
-    WorkflowResult:
-      oneOf:
-      - $ref: '#/components/schemas/WorkflowCompleted'
-      - $ref: '#/components/schemas/WorkflowFailed'
-      discriminator:
-        propertyName: outcome
-        mapping:
-          completed: '#/components/schemas/WorkflowCompleted'
-          failed: '#/components/schemas/WorkflowFailed'
-    WorkflowResultStatus:
-      type: object
-      properties:
-        status:
-          $ref: '#/components/schemas/WorkflowResultStatusStatusEnum'
-      required:
-      - status
-    WorkflowResultStatusStatusEnum:
-      enum:
-      - applied
-      - already_processed
-      - expired
-      - not_accepted
-      type: string
-      description: |-
-        * `applied` - applied
-        * `already_processed` - already_processed
-        * `expired` - expired
-        * `not_accepted` - not_accepted
-    WorkflowStatus:
-      type: object
-      properties:
-        active:
-          type: boolean
-          description: True while the workflow is accepted, current and before its
-            deadline.
-      required:
-      - active
-    WorkflowUploadGrant:
-      type: object
-      properties:
-        uploadId:
-          type: string
-          format: uuid
-        objectKey:
-          type: string
-        method:
-          $ref: '#/components/schemas/WorkflowUploadGrantMethodEnum'
-        url:
-          type: string
-          format: uri
-        headers:
-          type: object
-          additionalProperties:
-            type: string
-        expiresAt:
-          type: string
-          format: date-time
-      required:
-      - expiresAt
-      - headers
-      - method
-      - objectKey
-      - uploadId
-      - url
-    WorkflowUploadGrantMethodEnum:
-      enum:
-      - PUT
-      type: string
-      description: '* `PUT` - PUT'
-    WorkflowUploadRequest:
-      type: object
-      properties:
-        projectId:
-          type: string
-          format: uuid
-        taskId:
-          type: string
-          format: uuid
-        schemaVersion:
-          $ref: '#/components/schemas/SchemaVersionEnum'
-        executionId:
-          type: string
-          format: uuid
-        slot:
-          type: string
-          maxLength: 100
-          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$
-        sizeBytes:
-          type: integer
-          maximum: 5368709120
-          minimum: 1
-          format: int64
-        contentType:
-          type: string
-          maxLength: 200
-          pattern: ^[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+$
-      required:
-      - contentType
-      - executionId
-      - projectId
-      - schemaVersion
-      - sizeBytes
-      - slot
-      - taskId
   securitySchemes:
     platformAgent:
       type: http
       scheme: bearer
       description: Agent platform execution credential.
-    workflowService:
-      type: http
-      scheme: bearer
-      description: n8n workflow service credential.
     workflowVerifier:
       type: http
       scheme: bearer

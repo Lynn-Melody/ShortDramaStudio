@@ -10,13 +10,7 @@ class ServiceIdentity:
     is_authenticated = True
 
 
-class WorkflowServiceAuthentication(BaseAuthentication):
-    def authenticate(self, request):
-        token = settings.WORKFLOW_SERVICE_TOKEN
-        if token == settings.AGENT_PLATFORM_TOKEN:
-            token = ""
-        return self.authenticate_token(request, token, "workflow")
-
+class ServiceAuthentication(BaseAuthentication):
     @staticmethod
     def authenticate_token(request, token, identity):
         parts = get_authorization_header(request).split()
@@ -30,20 +24,12 @@ class WorkflowServiceAuthentication(BaseAuthentication):
         return "Bearer"
 
 
-class WorkflowVerifierAuthentication(WorkflowServiceAuthentication):
+class WorkflowVerifierAuthentication(ServiceAuthentication):
     def authenticate(self, request):
         token = settings.WORKFLOW_VERIFIER_TOKEN
-        if token in (settings.WORKFLOW_SERVICE_TOKEN, settings.AGENT_PLATFORM_TOKEN):
+        if token in (settings.AGENT_MANAGEMENT_TOKEN, settings.AGENT_PLATFORM_TOKEN):
             token = ""
         return self.authenticate_token(request, token, "workflow-verifier")
-
-
-class WorkflowServiceScheme(OpenApiAuthenticationExtension):
-    target_class = WorkflowServiceAuthentication
-    name = "workflowService"
-
-    def get_security_definition(self, auto_schema):
-        return {"type": "http", "scheme": "bearer", "description": "n8n workflow service credential."}
 
 
 class WorkflowVerifierScheme(OpenApiAuthenticationExtension):
@@ -54,24 +40,15 @@ class WorkflowVerifierScheme(OpenApiAuthenticationExtension):
         return {"type": "http", "scheme": "bearer", "description": "Independent provider reconciliation credential."}
 
 
-class PlatformAgentAuthentication(WorkflowServiceAuthentication):
+class PlatformAgentAuthentication(ServiceAuthentication):
     def authenticate(self, request):
         token = settings.AGENT_PLATFORM_TOKEN
-        if token in (settings.WORKFLOW_SERVICE_TOKEN, settings.WORKFLOW_VERIFIER_TOKEN, settings.AGENT_MANAGEMENT_TOKEN):
+        if token in (settings.WORKFLOW_VERIFIER_TOKEN, settings.AGENT_MANAGEMENT_TOKEN):
             token = ""
         return self.authenticate_token(request, token, "agent")
 
 
-class ProviderJobAuthentication(WorkflowServiceAuthentication):
-    def authenticate(self, request):
-        parts = get_authorization_header(request).split()
-        workflow = settings.WORKFLOW_SERVICE_TOKEN
-        if workflow and len(parts) == 2 and compare_digest(parts[1], workflow.encode()):
-            return super().authenticate(request)
-        return PlatformAgentAuthentication().authenticate(request)
-
-
-class PlatformAgentScheme(WorkflowServiceScheme):
+class PlatformAgentScheme(OpenApiAuthenticationExtension):
     target_class = PlatformAgentAuthentication
     name = "platformAgent"
 

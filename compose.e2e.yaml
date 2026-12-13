@@ -1,0 +1,20 @@
+# Only for disposable browser-test stacks. Real Agent management, no model or media calls.
+name: studio-e2e
+services:
+  agents:
+    environment:
+      STUDIO_AGENT_MODELS: '{"browser":{"name":"Browser fixture","pool":"fixture","provider":"test","adapter":"fixed","response":{},"capabilities":["text","image","video"]}}'
+  api:
+    environment:
+      STUDIO_BROWSER_FIXTURE: "1"
+  worker:
+    command:
+      - python
+      - apps/backend/manage.py
+      - shell
+      - -c
+      - |
+        from django.conf import settings
+        from django.core.management import call_command
+        settings.SCHEDULER_MANAGED_WORKFLOW = None
+        call_command("run_scheduler", poll_interval=0.15)

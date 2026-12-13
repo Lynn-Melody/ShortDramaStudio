@@ -25,11 +25,12 @@ from production.shot_video_workflow import TASKS_URL, _producer_decision, _reser
 from scheduler.models import Dispatch, DispatchKind, Task, TaskState
 from scheduler.service import PROVIDER_CHECK
 from scheduler.tasks import Completed
-from scheduler.worker import DeliveryError, Worker
+from scheduler.worker import DeliveryError, Worker, configured_scheduler
 from studio import agent_workflows
 from studio.agent_workflows import advance_workflow
 from test_episode_visual_workflow import RAINCOAT, UNIFORM
-from test_production import CUE, LINE, SCENE, VOICEOVER, Pipeline, fake_result
+from professional_sample import fake_result
+from test_production import CUE, LINE, SCENE, VOICEOVER
 from test_series_plan_refactor import APPROVED, DESIGN, IDEA, STORY, VISUAL, AgentRuntime
 
 
@@ -64,9 +65,11 @@ class PrivateObjects:
         return {**self.head_object(Bucket, Key), "Body": BytesIO(self.objects[Key][0])}
 
 
-class NativePipeline(Pipeline):
+class NativePipeline:
     def __init__(self, settings, monkeypatch, *, dialogue=(), auditions=(), response="pending", cut=None):
-        super().__init__()
+        self.scheduler = configured_scheduler()
+        self.worker = Worker(self.scheduler, advance_workflow=self.advance, managed_prepare_outputs=prepare_workflow_outputs)
+        self.full_pipeline = False
         self.agent = AgentRuntime(settings, monkeypatch)
         self.agent.art_fails = self.agent.drop_response = False
         characters = [{**role, "voiceDescription": f"{role['name']}：{DESCRIPTION}"} for role in (
@@ -79,8 +82,6 @@ class NativePipeline(Pipeline):
                 {**DESIGN, "name": role["name"], "characterId": role["name"].lower()} for role in characters
             ],
         }
-        settings.CHARACTER_VOICES = True
-        settings.NATIVE_VIDEO_MODEL = MODEL
         settings.SEEDANCE_API_KEY = "seedance-fixture"
         settings.STUDIO_MEDIA_BUCKET = "test-media"
         settings.MINIMAX_API_KEY = "voice-fixture"
@@ -152,14 +153,27 @@ class NativePipeline(Pipeline):
         )
         return httpx.Response(200, request=httpx.Request("PUT", url))
 
-    def complete_external(self, request, inputs):
-        task_type = request.task_type
-        assert task_type not in ("shot_dialogue", "shot_sound", "shot_video", "episode_edit")
-        outcome = fake_result(task_type, inputs)
-        if task_type == "episode_breakdown":
+    def advance(self, request, inputs, checkpoint):
+        if self.full_pipeline or request.name in ("series_story", "series_visual_plan", "character_voice", "native_rough_cut"):
+            return advance_workflow(request, inputs, checkpoint)
+        if request.name == "native_shot_video":
+            def produce(method, path, request, *, params=None, data=None):
+                if method == "POST":
+                    return {"id": data["stepVersion"]}
+                version = path.rsplit("/", 1)[-1]
+                output = ({"decision": "produce", "instructions": "Keep still."} if version == "video-production-plan-v1"
+                          else {"decision": "pass"})
+                return {"status": "succeeded", "turnNo": 1, "result": {"schemaVersion": version, "data": output}}
+
+            return agent_workflows.advance_native_shot_video(request, inputs, checkpoint, produce)
+        if request.name == "episode_script":
+            script = " ".join([DIRECTOR, *(line["text"] for line in self.dialogue)])
+            return Completed({"data": {"script": script, "nextEpisodeHandoff": ""}, "outputs": []})
+        if request.name == "episode_breakdown":
             shot = {
                 "sceneId": "station", "description": DIRECTOR, "estimatedDurationMs": 4000,
                 "assetKeys": [], "dialogue": list(self.dialogue), "sound": [CUE], "transition": "cut",
+                "sourceParagraphs": [1],
             }
             shots = [shot]
             if self.dialogue or self.cut is not None:
@@ -167,32 +181,29 @@ class NativePipeline(Pipeline):
                 if self.cut is not None:
                     following["sourceOutMs"] = self.cut
                 shots.append(following)
-            outcome = Completed({"data": {"shots": shots, "assets": []}, "outputs": []})
-        execution = Task.objects.get(pk=request.task_id).current_execution
+            return Completed({"data": {"shots": shots, "assets": []}, "outputs": []})
+        assert request.task_type in ("scene_asset", "shot_image")
+        outcome = fake_result(request.task_type, inputs)
+        if inputs.get("shot", {}).get("transition") == "continue":
+            return Completed({"data": {"design": outcome.output["data"]["design"]}, "outputs": []})
         for descriptor in outcome.output["outputs"]:
-            assert task_type in ("scene_asset", "shot_image")
             data, mime = self.first_frame, "image/png"
             upload = ExecutionUpload.objects.create(
-                id=descriptor["uploadId"], execution=execution, slot=descriptor["slot"], bucket="test-media",
+                id=descriptor["uploadId"], execution_id=request.execution_id, slot=descriptor["slot"], bucket="test-media",
                 object_key=descriptor["uploadId"], size_bytes=len(data), content_type=mime,
             )
             self.storage.put_object(upload.bucket, upload.object_key, data, mime, len(data))
-        assert self.scheduler.submit_workflow_result(
-            execution.pk, outcome, prepare_outputs=prepare_workflow_outputs,
-        ) == "applied"
-        self.pending.pop(execution.pk)
+        return outcome
 
     def tick_until(self, predicate):
         for _ in range(240):
             if predicate():
                 return
-            for request, inputs in list(self.pending.values()):
-                self.complete_external(request, inputs)
             Dispatch.objects.filter(kind=DispatchKind.MANAGED, delivered_at__isnull=True).exclude(
                 payload__name="character_voice", payload__checkpoint__auditionsReady=True,
                 execution__charactervoicedecision__isnull=True,
             ).update(available_at=timezone.now())
-            Worker(self.scheduler, dispatch_workflow=self.accept, advance_workflow=advance_workflow,
+            Worker(self.scheduler, advance_workflow=self.advance,
                    managed_prepare_outputs=prepare_workflow_outputs).tick()
         pytest.fail(f"Native video pipeline stalled: {list(Task.objects.exclude(state=TaskState.COMPLETED).values_list(
             'task_type', 'state', 'blocked_reason', 'current_execution__result',
@@ -240,14 +251,8 @@ def test_fixed_voices_and_continuation_at_project_entry(cut, settings, monkeypat
     }
     pipeline = NativePipeline(settings, monkeypatch, dialogue=[SECOND, LINE, VOICEOVER], auditions=auditions, cut=cut)
     pipeline.generated = generated_media(tmp_path)
-    settings.NATIVE_VIDEO_MODEL = ""
-    legacy, original = create_project("Prior project")
-    settings.NATIVE_VIDEO_MODEL = MODEL
     project, root = create_project(IDEA)
-    assert "nativeVideoModel" not in create_project("Prior project", project_id=legacy.pk)[1].input
-    assert "nativeVideoModel" not in original.input
-    settings.NATIVE_VIDEO_MODEL = ""
-    assert create_project(IDEA, project_id=project.pk)[1].input["nativeVideoModel"] == MODEL
+    assert create_project(IDEA, project_id=project.pk)[1].input == root.input
     pipeline.scheduler.set_enabled(project.pk, True)
     pipeline.tick_until(lambda: AssetVersion.objects.filter(asset__kind="audio").count() == 4)
     assert pipeline.posts == []
@@ -294,7 +299,6 @@ def test_fixed_voices_and_continuation_at_project_entry(cut, settings, monkeypat
     assert shots[1].video["handoff"]["source"] == shots[0].video["video"]
     assert shots[1].video["handoff"]["frameMs"] == 3960
     assert [shot.video["nativeAudio"] for shot in shots] == [{"hasDialogue": True}, {"hasDialogue": False}]
-    assert all(shot.dialogue == shot.sound == [] for shot in shots)
     for shot in shots:
         version = AssetVersion.objects.get(pk=shot.video["video"]["versionId"])
         assert pipeline.storage.objects[version.upload.object_key][0] == pipeline.generated
@@ -309,15 +313,14 @@ def test_fixed_voices_and_continuation_at_project_entry(cut, settings, monkeypat
         assert red > 200 and green < 20 and blue < 20
     [edit] = Task.objects.filter(task_type="episode_edit")
     assert edit.input["shots"][1]["handoff"]["outMs"] == 4000
-    assert all(not shot["sound"] and not shot["dialogue"] and "nativeAudio" in shot for shot in edit.input["shots"])
+    assert all("sound" not in shot and "dialogue" not in shot and "nativeAudio" in shot for shot in edit.input["shots"])
     versions = api.get(f"/api/v1/projects/{project.pk}/tasks/{first.pk}/outputs").json()["versions"]
     assert versions[0]["adopted"] and versions[0]["contentType"] == "video/mp4"
 
 
 @requires_ffmpeg
-@pytest.mark.parametrize("professional_images", [False, True])
 def test_professional_storyboard_delivers_two_episodes(
-    professional_images, settings, monkeypatch, tmp_path, django_user_model,
+    production_positions, settings, monkeypatch, tmp_path, django_user_model,
 ):
     pipeline = NativePipeline(settings, monkeypatch, auditions={"Mei": [audition_clip(200), audition_clip(450)]})
     pipeline.generated = generated_media(tmp_path)
@@ -327,19 +330,10 @@ def test_professional_storyboard_delivers_two_episodes(
     pipeline.agent.revision["draft"] = {**pipeline.agent.revision["draft"], "characters": [
         role for role in pipeline.agent.revision["draft"]["characters"] if role["name"] == "Mei"
     ], "episodes": EPISODES}
-    monkeypatch.setattr(pipeline, "accept", None)
-    settings.EPISODE_SCRIPT_AGENTS = {role: str(uuid4()) for role in ("writer", "reviewer")}
-    settings.EPISODE_BREAKDOWN_AGENTS = {"director": str(uuid4())}
-    settings.GLOBAL_IMAGE_REVIEWER = str(uuid4())
-    settings.SHOT_IMAGE_AGENTS = {"director": str(uuid4())}
+    pipeline.full_pipeline = True
     settings.SEEDREAM_IMAGES = True
     settings.SEEDREAM_API_KEY = settings.SEEDANCE_API_KEY
-    if professional_images:
-        settings.ASSET_PROMPT_AGENTS = {"reviewer": str(uuid4())}
-        settings.IMAGE_PRODUCTION = json.dumps({
-            "agent": str(uuid4()), "frameSize": {"width": 480, "height": 640},
-        })
-        settings.VIDEO_PRODUCTION = {"producer": str(uuid4())}
+    settings.IMAGE_FRAME_SIZE = {"width": 480, "height": 640}
     video_sessions = {}
     producer_checks = []
     agent_request = agent_workflows._request
@@ -371,6 +365,10 @@ def test_professional_storyboard_delivers_two_episodes(
         assert response.status_code == 200
         fixed = response.json()["fixedInput"]
         version = data["stepVersion"]
+        role = data["role"]
+        position = "quality_reviewer" if role in ("image_reviewer", "image_prompt_reviewer") else role
+        assert data["agentId"] == production_positions[position]
+        assert data["sessionName"].startswith(f"{request.task_id}/")
         episode, shot = fixed.get("episodeNumber"), fixed.get("shotNumber")
         receipt = data["executionId"], data["stepKey"]
         if receipt in receipts:
@@ -394,7 +392,7 @@ def test_professional_storyboard_delivers_two_episodes(
             } for description, asset, transition, sources, dialogue in shots[episode]],
                 "assets": [raincoat] if episode == 2 else []}
         elif version.startswith("video-production-"):
-            assert fixed["videoProducer"] == settings.VIDEO_PRODUCTION["producer"] == data["agentId"]
+            assert fixed["videoProducer"] == production_positions["video_producer"] == data["agentId"]
             assert pipeline.scheduler.reserve_provider_request(request.execution_id)
             calls = video_sessions.setdefault((episode, shot), [])
             calls.append(data["sessionName"])
@@ -415,7 +413,6 @@ def test_professional_storyboard_delivers_two_episodes(
                 if (episode, shot, turn) == (2, 2, 2):
                     output = {"decision": "repair", "instructions": "Steady camera.", "evidence": "Camera shakes."}
         elif version == "art-asset-prompt-v1":
-            assert professional_images
             brief = json.loads(data["prompt"].split("\n", 1)[1])
             output = {"views": [{
                 "view": view, "prompt": f"{fixed['asset']['assetKey']} {view}", "checks": [],
@@ -424,8 +421,7 @@ def test_professional_storyboard_delivers_two_episodes(
         elif version == "asset-prompt-review-v2":
             output = {"decision": "pass", "issues": []}
         elif version == "image-production-check-v1":
-            assert professional_images
-            assert fixed["imageProductionAgentId"] == json.loads(settings.IMAGE_PRODUCTION)["agent"] == data["agentId"]
+            assert fixed["imageProductionAgentId"] == production_positions["image_producer"] == data["agentId"]
             candidate = ExecutionUpload.objects.get(pk=fixed["candidateUploadId"], execution_id=request.execution_id)
             with Image.open(BytesIO(pipeline.storage.objects[candidate.object_key][0])) as pixels:
                 if shot:
@@ -466,10 +462,10 @@ def test_professional_storyboard_delivers_two_episodes(
             designs.append((episode, shot, turn, output))
             designs_by_shot[episode, shot] = output
         else:
-            assert version in ("global-image-review-v1", "global-image-review-v2", "shot-image-review-v1")
+            assert version in ("global-image-review-v2", "shot-image-review-v1")
             output = {"decision": "pass", "issues": []}
             if version == "shot-image-review-v1":
-                assert data["agentId"] == settings.GLOBAL_IMAGE_REVIEWER
+                assert data["agentId"] == production_positions["quality_reviewer"]
                 reviews.append((episode, shot))
                 if (episode, shot) == (1, 1) and data["stepKey"] == "image-review.0":
                     output = {"decision": "revise", "issues": [{
@@ -496,8 +492,12 @@ def test_professional_storyboard_delivers_two_episodes(
     monkeypatch.setattr(agent_workflows, "_request", agent)
     monkeypatch.setattr(httpx, "stream", stream)
     project, root = create_project(IDEA)
+    assert not pipeline.worker.tick() and not pipeline.posts
     pipeline.scheduler.set_enabled(project.pk, True)
     pipeline.tick_until(lambda: AssetVersion.objects.filter(asset__kind="audio").count() == 2)
+    pipeline.scheduler.set_enabled(project.pk, False)
+    assert not pipeline.posts
+    pipeline.scheduler.set_enabled(project.pk, True)
     voice = Task.objects.get(task_type="character_voice")
     candidate = AssetVersion.objects.get(upload__execution=voice.current_execution, upload__slot__startswith="audition-2-")
     api = APIClient()
@@ -518,36 +518,34 @@ def test_professional_storyboard_delivers_two_episodes(
     assert [shot.spec["description"] for shot in shots_in_db] == [row[0] for rows in shots.values() for row in rows]
     assert [shot.spec["dialogue"] for shot in shots_in_db] == [[LINE], [], [], []]
     assert [episode.script for episode in project.episodes.all()] == ["\n\n".join(text) for text in scripts.values()]
-    assert len(pipeline.posts) == (5 if professional_images else 4)
-    if professional_images:
-        assert len(set(name for calls in video_sessions.values() for name in calls)) == len(video_sessions) == 4
-        assert sorted(map(len, video_sessions.values())) == [2, 2, 2, 3]
-        assert VideoSubmission.objects.count() == 5
-        assert all("base64" not in str(record.parameters) for record in VideoSubmission.objects.all())
-        adopted = AssetVersion.objects.get(pk=shots_in_db[-1].video["video"]["versionId"])
-        assert adopted.upload.slot == "repair"
-        report = adopted.upload.execution.task.output["videoProduction"]
-        original, revision = report["candidates"]
-        assert [original["selfCheck"]["decision"], revision["selfCheck"]["decision"]] == ["repair", "pass"]
-        assert original["cost"] is None and revision["uploadId"] == str(adopted.upload_id)
-        assert revision["cost"] == {"amountMinor": 120, "currency": "CNY"}
-        assert revision["usage"] == {"total_tokens": 200}
-        assert "Natural breathing." in revision["parameters"]["prompt"]
-        assert "Steady camera." in revision["parameters"]["prompt"]
-        assert report["start"] == shots_in_db[-1].image
-        assert not AssetVersion.objects.filter(upload__execution=adopted.upload.execution, upload__slot="main").exists()
+    assert len(pipeline.posts) == 5
+    assert len(set(name for calls in video_sessions.values() for name in calls)) == len(video_sessions) == 4
+    assert sorted(map(len, video_sessions.values())) == [2, 2, 2, 3]
+    assert VideoSubmission.objects.count() == 5
+    assert all("base64" not in str(record.parameters) for record in VideoSubmission.objects.all())
+    adopted = AssetVersion.objects.get(pk=shots_in_db[-1].video["video"]["versionId"])
+    assert adopted.upload.slot == "repair"
+    report = adopted.upload.execution.task.output["videoProduction"]
+    original, revision = report["candidates"]
+    assert [original["selfCheck"]["decision"], revision["selfCheck"]["decision"]] == ["repair", "pass"]
+    assert original["cost"] is None and revision["uploadId"] == str(adopted.upload_id)
+    assert revision["cost"] == {"amountMinor": 120, "currency": "CNY"}
+    assert revision["usage"] == {"total_tokens": 200}
+    assert "Natural breathing." in revision["parameters"]["prompt"]
+    assert "Steady camera." in revision["parameters"]["prompt"]
+    assert report["start"] == shots_in_db[-1].image
+    assert not AssetVersion.objects.filter(upload__execution=adopted.upload.execution, upload__slot="main").exists()
     [spoken] = [post for post in pipeline.posts if LINE["text"] in post["content"][0]["text"]]
     assert reference_frequency(spoken["content"][2]) == pytest.approx(450, abs=2)
     for shot in shots_in_db:
         key = shot.episode.number, shot.number
         design = designs_by_shot[key]
         matches = [post for post in pipeline.posts if design["videoPrompt"] in post["content"][0]["text"]]
-        if professional_images:
-            assert "Natural breathing." in matches[0]["content"][0]["text"]
-            if key == (2, 2):
-                first_post = matches.pop(0)
-                assert first_post["content"][1:] == matches[0]["content"][1:]
-                assert "Steady camera." in matches[0]["content"][0]["text"]
+        assert "Natural breathing." in matches[0]["content"][0]["text"]
+        if key == (2, 2):
+            first_post = matches.pop(0)
+            assert first_post["content"][1:] == matches[0]["content"][1:]
+            assert "Steady camera." in matches[0]["content"][0]["text"]
         [post] = matches
         assert shot.spec["description"] in post["content"][0]["text"]
         assert design["continuityIn"] in post["content"][0]["text"]
@@ -582,33 +580,32 @@ def test_professional_storyboard_delivers_two_episodes(
     assert len(repair["image"]) == 2
     assert sum("Opening pose" in request["prompt"] for request in images) == 4
     assert len([shot for shot in shots_in_db if shot.image]) == 3
-    if professional_images:
-        assert sorted((episode, shot) for episode, shot, _, _ in producer_checks if shot) == sorted(reviews)
-        first, repaired = [call for call in producer_checks if call[:2] == (1, 1)]
-        assert first[2] == repaired[2] and first[3] != repaired[3]
-        image_tasks = list(Task.objects.filter(task_type="shot_image").order_by("input__episodeNumber", "input__shotNumber"))
-        report = image_tasks[0].output["imageProduction"]
-        initial, repaired_image = report["images"]
-        assert initial["operation"] == "generate" and repaired_image["operation"] == "repair"
-        assert repaired_image["references"][-1]["uploadId"] == initial["uploadId"]
-        assert repaired_image["references"][0] == initial["references"][0]
-        assert repaired_image["references"][0]["assetKey"] == uniform["assetKey"]
-        assert repaired_image["shotId"] == image_tasks[0].output["design"]["shotId"]
-        assert (repaired_image["width"], repaired_image["height"]) == (480, 640)
-        assert (repaired_image["source"]["width"], repaired_image["source"]["height"]) == (320, 320)
-        assert repaired_image["formatting"] == "center_crop_resize" and repaired_image["modelVersion"]
-        assert repaired_image["cost"] is None and repaired_image["modelVersionSource"] == "request"
-        assert [row["review"]["decision"] for row in report["candidates"]] == ["revise", "pass"]
-        assert all(row["consistencyCheck"]["outcome"] == "uncertain" for row in report["candidates"])
-        version = AssetVersion.objects.get(pk=image_tasks[0].output["image"]["versionId"])
-        assert str(version.upload_id) == repaired_image["uploadId"]
-        assert not AssetVersion.objects.filter(upload_id=initial["uploadId"]).exists()
-        assert "imageProduction" not in image_tasks[1].output
-        for task in Task.objects.filter(task_type="character_asset"):
-            views = task.output["imageProduction"]["images"]
-            assert [view["view"] for view in views] == ["front", "side", "back"]
-            assert views[1]["references"][-1]["uploadId"] == views[2]["references"][-1]["uploadId"] == views[0]["uploadId"]
-            assert all(view["assetKey"] == task.input["asset"]["assetKey"] and "shotId" not in view for view in views)
+    assert sorted((episode, shot) for episode, shot, _, _ in producer_checks if shot) == sorted(reviews)
+    first, repaired = [call for call in producer_checks if call[:2] == (1, 1)]
+    assert first[2] == repaired[2] and first[3] != repaired[3]
+    image_tasks = list(Task.objects.filter(task_type="shot_image").order_by("input__episodeNumber", "input__shotNumber"))
+    report = image_tasks[0].output["imageProduction"]
+    initial, repaired_image = report["images"]
+    assert initial["operation"] == "generate" and repaired_image["operation"] == "repair"
+    assert repaired_image["references"][-1]["uploadId"] == initial["uploadId"]
+    assert repaired_image["references"][0] == initial["references"][0]
+    assert repaired_image["references"][0]["assetKey"] == uniform["assetKey"]
+    assert repaired_image["shotId"] == image_tasks[0].output["design"]["shotId"]
+    assert (repaired_image["width"], repaired_image["height"]) == (480, 640)
+    assert (repaired_image["source"]["width"], repaired_image["source"]["height"]) == (320, 320)
+    assert repaired_image["formatting"] == "center_crop_resize" and repaired_image["modelVersion"]
+    assert repaired_image["cost"] is None and repaired_image["modelVersionSource"] == "request"
+    assert [row["review"]["decision"] for row in report["candidates"]] == ["revise", "pass"]
+    assert all(row["consistencyCheck"]["outcome"] == "uncertain" for row in report["candidates"])
+    version = AssetVersion.objects.get(pk=image_tasks[0].output["image"]["versionId"])
+    assert str(version.upload_id) == repaired_image["uploadId"]
+    assert not AssetVersion.objects.filter(upload_id=initial["uploadId"]).exists()
+    assert "imageProduction" not in image_tasks[1].output
+    for task in Task.objects.filter(task_type="character_asset"):
+        views = task.output["imageProduction"]["images"]
+        assert [view["view"] for view in views] == ["front", "side", "back"]
+        assert views[1]["references"][-1]["uploadId"] == views[2]["references"][-1]["uploadId"] == views[0]["uploadId"]
+        assert all(view["assetKey"] == task.input["asset"]["assetKey"] and "shotId" not in view for view in views)
     root.refresh_from_db()
     assert root.output["episodes"] == [
         {"episodeNumber": episode.number, "deliveries": episode.deliveries} for episode in project.episodes.all()
@@ -667,22 +664,6 @@ def test_rough_cut_keeps_audio_offset_from_first_picture(
     ], timeout=15)
     onset = next(i for i, value in enumerate(array("h", pcm)) if abs(value) > 500)
     assert onset / 48000 == pytest.approx(0.5, abs=0.03)
-
-
-@requires_ffmpeg
-def test_pre_rough_cut_native_project_replays_with_placeholder(settings, monkeypatch, tmp_path):
-    pipeline = NativePipeline(settings, monkeypatch)
-    pipeline.generated = generated_media(tmp_path)
-    project, root = create_project(IDEA)
-    # Recreate the snapshot of a project created before the rough-cut rollout.
-    del root.input["nativeRoughCut"]
-    root.save(update_fields=["input"])
-    settings.VIDEO_PRODUCTION = {"producer": str(uuid4())}
-    assert create_project(IDEA, project_id=project.pk)[1].input == root.input
-    pipeline.scheduler.set_enabled(project.pk, True)
-    pipeline.tick_until(lambda: Task.objects.filter(pk=root.pk, state=TaskState.COMPLETED).exists())
-    assert Task.objects.get(task_type="episode_edit").definition_version == "2"
-    assert not project.episodes.get().deliveries
 
 
 @requires_ffmpeg
