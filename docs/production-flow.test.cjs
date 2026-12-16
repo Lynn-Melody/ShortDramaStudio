@@ -41,65 +41,57 @@ test('collaboration guide delegates production rules to the dedicated document',
   assert.ok(!text.includes('首帧'));
 });
 
-test('agent guide can be used independently of the coordination ledger', () => {
-  const guide = readFileSync(resolve(__dirname, '..', 'AGENTS.md'), 'utf8');
+const roleGuides = ['development-guide.md', 'review-guide.md', 'merge-guide.md'];
+const [development, review, merge] = roleGuides.map(file => readFileSync(resolve(__dirname, file), 'utf8'));
+const guide = readFileSync(resolve(__dirname, '..', 'AGENTS.md'), 'utf8');
+
+function includesAll(text, terms) {
+  for (const term of terms) assert.ok(text.includes(term), `missing ${term}`);
+}
+
+test('agent guide routes work independently of the coordination ledger', () => {
   const ledger = readFileSync(resolve(__dirname, 'development-assignments.md'), 'utf8');
   assert.match(ledger, /^# 首版开发分工/m);
   assert.match(ledger, /由协作协调者维护/);
   assert.doesNotMatch(guide, /首版开发分工|development-assignments\.md|\bT\d{2}\b/);
-  assert.match(guide, /目标、范围、验收标准和工作分支/);
-  assert.match(guide, /git status --short --branch/);
+  includesAll(guide, ['git rev-parse --show-toplevel', 'git status --short --branch',
+    '目标', '范围', '验收标准', '工作分支', ...roleGuides.map(file => `(docs/${file})`)]);
 });
 
-test('developer instructions order local validation, draft PR, risk-based review and handoff', () => {
-  const text = readFileSync(resolve(__dirname, '..', 'AGENTS.md'), 'utf8');
-  const risk = text.split('## 风险级别')[1]?.split('## 开发 Agent')[0];
-  assert.ok(risk);
-  assert.match(risk, /\*\*高风险\*\*.*调度核心.*数据库迁移.*`contracts\/`.*`\.github\/`.*两个或更多模块.*一个 GPT 会话和一个 Claude 会话/);
-  assert.match(risk, /\*\*标准\*\*.*一位审核者，使用与作者不同的模型/);
-  const development = text.split('## 开发 Agent')[1]?.split('## 审核 Agent')[0];
-  assert.ok(development);
-  const steps = [...development.matchAll(/^\d+\. \*\*([^*]+)\*\* (.+)$/gm)];
-  assert.deepEqual(steps.map(([, label]) => label), [
-    '开发和提交。', '验证并开草稿 PR。', '送审。', '转为正式 PR。',
-  ]);
-  assert.match(steps[0][2], /编写或更新相关测试、通过对应验证，再创建一个 Git commit/);
-  assert.match(steps[0][2], /公开契约和前端类型，请工作台 Agent 核对页面调用/);
-  assert.match(steps[1][2], /立即向 `main` 开草稿 PR.*风险级别.*PR CI 是唯一的 CI 门禁/);
-  assert.match(steps[2][2], /无需等待 PR CI；审核结论只在同一提交的 PR CI 通过后生效/);
-  assert.match(steps[2][2], /提出该意见的审核者复核修复增量/);
-  assert.match(steps[3][2], /审核通过且该提交的 PR CI 通过后.*已审核的提交号.*标记为可审阅，即完成交接/);
-  assert.match(development, /仅有两个父提交，分别是已审提交和本次合入的远端 `main` 提交/);
-  assert.match(development, /git merge-base --is-ancestor "<main 父提交>" origin\/main/);
-  assert.match(development, /git merge-tree --write-tree.*命令成功退出.*结果树与.*git rev-parse.*一致时，原审核继续有效/);
-  assert.match(development, /自动合并冲突或结果树不一致时，按下面的规则复核增量/);
-  assert.match(development, /原审核者复核 `git diff "<已审提交号>\.\.<新提交号>"`/);
-  assert.match(development, /headSha.*送审提交一致.*conclusion.*success/);
-  assert.match(development, /--event pull_request/);
+test('risk table pairs each scope with its required review evidence', () => {
+  const rows = guide.split(/\r?\n/).filter(line => line.startsWith('|'))
+    .map(line => line.split('|').slice(1, -1).map(cell => cell.replaceAll('*', '').trim()));
+  function checkRisk(level, scope, evidence) {
+    const matches = rows.filter(([name]) => name === level);
+    assert.equal(matches.length, 1, level);
+    const [, changes, proof] = matches[0];
+    includesAll(changes, scope);
+    includesAll(proof, evidence);
+  }
+  checkRisk('低风险', ['文档', '注释', '样式'], ['自检']);
+  checkRisk('标准风险', ['协作规则', 'AGENTS.md'], ['不同模型', '独立']);
+  checkRisk('高风险', ['调度核心', '任务生命周期', '数据库迁移', 'contracts/', 'OpenAPI',
+    '生成类型', 'compose.yaml', 'compose.e2e.yaml', 'infra/', '.github/', '跨模块'], ['GPT', 'Claude', '独立']);
 });
 
-test('reviewer and merge instructions handle missing proof and verify the exact commit', () => {
-  const text = readFileSync(resolve(__dirname, '..', 'AGENTS.md'), 'utf8');
-  const [review, merge] = text.split('## 审核 Agent')[1].split('## 集成与合并负责人');
-  assert.match(review, /git diff "<基线提交号>\.\.\.<待审提交号>"/);
-  assert.match(review, /只读，各自给出独立结论/);
-  assert.match(review, /审核会话交付 `通过` 或 `阻塞`，附实际审核的提交号/);
-  assert.match(review, /git diff "<上次送审提交号>\.\.<当前提交号>"/);
-  assert.match(review, /注明审核时该提交 PR CI 的状态/);
-  assert.match(review, /无法取得指定提交，报告缺项/);
-  assert.match(merge, /北京时间每天 09:00–23:00，每 30 分钟巡检一次.*作者通知时可随时处理.*非草稿 PR/);
-  assert.match(merge, /分支保护：只能通过 PR 合入，`quick` 和 `verify` 必须通过，PR 分支必须包含最新 `main`，管理员同样受限/);
-  assert.match(merge, /不使用自动合并/);
-  assert.doesNotMatch(text, /--auto\b|--disable-auto/);
-  assert.match(merge, /最新提交号与风险级别要求的审核证据一致.*前置 PR 已合并/);
-  assert.match(merge, /Update branch 更新分支.*有冲突时交回作者/);
+test('handoff and review keep commit evidence through branch updates', () => {
+  includesAll(development, ['git diff --cached', 'OpenAPI', '调用方', '草稿 PR', 'git rev-parse HEAD',
+    '自检', '阻塞', '可审阅', 'git merge-base --is-ancestor', 'git merge-tree --write-tree',
+    '^{tree}', '--event pull_request', 'headSha', 'conclusion', 'success']);
+  includesAll(review, ['只读', '独立', '通过', '阻塞', '提交号', 'PR CI']);
+  assert.match(review, /git diff "[^".]+\.{3}[^".]+"/);
+  for (const text of [development, review]) assert.match(text, /git diff "[^".]+\.{2}[^".]+"/);
+});
+
+test('merge checks target ready PRs, the tested parents and the reviewed head', () => {
+  includesAll(merge, ['09:00', '23:00', '30 分钟', '2 小时', '--base main', '--draft=false',
+    'headRefOid', 'Record tested PR merge parents', 'gh pr merge', '--merge --match-head-commit']);
+  assert.doesNotMatch(merge, /--auto\b|--disable-auto/);
   const workflow = readFileSync(resolve(__dirname, '..', '.github/workflows/development.yml'), 'utf8');
   assert.match(workflow, /fetch-depth: 2\s+- name: Record tested PR merge parents\s+if: github.event_name == 'pull_request'/);
   assert.match(workflow, /PR_BASE: \$\{\{ github.event.pull_request.base.sha \}\}/);
   assert.match(workflow, /PR_HEAD: \$\{\{ github.event.pull_request.head.sha \}\}/);
   assert.match(workflow, /printf 'Tested merge parents: %s\\n' "\$parents"\s+test "\$parents" = "\$PR_BASE \$PR_HEAD"/);
-  assert.match(merge, /Record tested PR merge parents.*父提交应依次是当前 `main` 和 PR 最新提交/);
-  assert.match(merge, /该提交的 PR CI 成功后，立即用 `gh pr merge <PR编号> --merge --match-head-commit <已核验提交号>` 合入/);
 });
 
 test('frontend CI invokes Corepack from the workspace that declares pnpm', () => {
@@ -132,7 +124,8 @@ test('PR CI selects documentation checks or the cached test jobs', () => {
   const pathPattern = scope.match(/! grep -qEv '([^']+)'/)?.[1];
   assert.ok(pathPattern);
   const docPath = new RegExp(pathPattern);
-  for (const path of ['README.md', 'AGENTS.md', 'docs/production-flow.md', 'docs/team/guide.md']) {
+  includesAll(development, ['scope', 'verify', 'quick', '跳过', 'AGENTS.md', 'README.md', 'docs/']);
+  for (const path of ['README.md', 'AGENTS.md', 'docs/production-flow.md', 'docs/team/guide.md', ...roleGuides.map(file => `docs/${file}`)]) {
     assert.match(path, docPath);
   }
   for (const path of ['apps/backend/studio/settings.py', '.github/workflows/development.yml',
@@ -185,7 +178,7 @@ test('PR CI selects documentation checks or the cached test jobs', () => {
 });
 
 test('local documentation links resolve after moving the workflow', () => {
-  for (const file of ['AGENTS.md', 'docs/production-flow.md', 'docs/product-design.md', 'docs/agent-management-design.md', 'docs/technical-design.md', 'docs/scheduler-integration.md']) {
+  for (const file of ['AGENTS.md', ...roleGuides.map(file => `docs/${file}`), 'docs/production-flow.md', 'docs/product-design.md', 'docs/agent-management-design.md', 'docs/technical-design.md', 'docs/scheduler-integration.md']) {
     const path = resolve(__dirname, '..', file);
     const text = readFileSync(path, 'utf8');
     for (const [, target] of text.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
