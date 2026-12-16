@@ -55,12 +55,18 @@ test('agent guide routes work independently of the coordination ledger', () => {
   assert.match(ledger, /由协作协调者维护/);
   assert.doesNotMatch(guide, /首版开发分工|development-assignments\.md|\bT\d{2}\b/);
   includesAll(guide, ['git rev-parse --show-toplevel', 'git status --short --branch',
-    '目标', '范围', '验收标准', '工作分支', ...roleGuides.map(file => `(docs/${file})`)]);
+    ...roleGuides.map(file => `(docs/${file})`)]);
+  const entry = guide.split('\n').find(line => line.includes('(docs/development-guide.md)'));
+  includesAll(entry, ['目标', '范围', '验收标准', '工作分支']);
 });
 
-test('risk table pairs each scope with its required review evidence', () => {
-  const rows = guide.split(/\r?\n/).filter(line => line.startsWith('|'))
+function guideRows() {
+  return guide.split(/\r?\n/).filter(line => line.startsWith('|'))
     .map(line => line.split('|').slice(1, -1).map(cell => cell.replaceAll('*', '').trim()));
+}
+
+test('risk table pairs each scope with its required review evidence', () => {
+  const rows = guideRows();
   function checkRisk(level, scope, evidence) {
     const matches = rows.filter(([name]) => name === level);
     assert.equal(matches.length, 1, level);
@@ -75,7 +81,13 @@ test('risk table pairs each scope with its required review evidence', () => {
 });
 
 test('delegation and paid provider safeguards are discoverable', () => {
-  includesAll(guide, ['轻量', '中等', '旗舰', 'Low', 'Medium', 'High', 'XHigh', '独立上下文']);
+  includesAll(guide, ['独立上下文', '开发子代理', '送审材料']);
+  const choices = guideRows();
+  for (const [task, tier, effort] of [['搜索', '轻量', 'Low'], ['单元测试', '中等', 'Medium'],
+    ['排障', '强', 'High'], ['并发', '旗舰', 'High'], ['架构', '旗舰', 'XHigh']]) {
+    assert.ok(choices.some(([scope, model, level]) =>
+      scope?.includes(task) && model === tier && level === effort), task);
+  }
   assert.match(guide, /(?:两|2)个开发子代理/);
   includesAll(guide, ['Mock', 'Fixture', '付费 API', '授权', '批量', '接单状态', '调用次数', '费用']);
 });
@@ -84,13 +96,15 @@ test('handoff and review keep commit evidence through branch updates', () => {
   includesAll(development, ['git diff --cached', 'OpenAPI', '调用方', '草稿 PR', 'git rev-parse HEAD',
     '自检', '阻塞', '可审阅', 'git merge-base --is-ancestor', 'git merge-tree --write-tree',
     '^{tree}', '--event pull_request', 'headSha', 'conclusion', 'success']);
+  assert.match(development, /草稿 PR[\s\S]*?送审[\s\S]*?可审阅/);
+  assert.match(development, /提出阻塞[^。]*复核/);
   includesAll(review, ['只读', '独立', '通过', '阻塞', '提交号', 'PR CI']);
   assert.match(review, /git diff "[^".]+\.{3}[^".]+"/);
   for (const text of [development, review]) assert.match(text, /git diff "[^".]+\.{2}[^".]+"/);
 });
 
 test('merge checks target ready PRs, the tested parents and the reviewed head', () => {
-  includesAll(merge, ['09:00', '23:00', '30 分钟', '2 小时', '--base main', '--draft=false',
+  includesAll(merge, ['09:00', '23:00', '21:00', '22:30', '30 分钟', '2 小时', '--base main', '--draft=false',
     'headRefOid', 'Record tested PR merge parents', 'gh pr merge', '--merge --match-head-commit']);
   assert.doesNotMatch(merge, /--auto\b|--disable-auto/);
   const workflow = readFileSync(resolve(__dirname, '..', '.github/workflows/development.yml'), 'utf8');
@@ -153,6 +167,7 @@ test('PR CI selects documentation checks or the cached test jobs', () => {
   assert.match(quick, /^ {12}pytest\s*$/m);
   assert.match(quick, /key: pnpm-.*hashFiles\('apps\/web\/pnpm-lock.yaml'\)/);
   assert.doesNotMatch(quick, /docker compose|test:e2e/);
+  assert.ok(verify.includes('name: Choose integration services'));
   const fullPattern = verify.match(/full='([^']+)'/)?.[1];
   assert.ok(fullPattern);
   const fullStack = new RegExp(fullPattern);
