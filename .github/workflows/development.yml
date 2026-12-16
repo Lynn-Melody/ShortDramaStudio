@@ -39,20 +39,6 @@ jobs:
     if: ${{ !cancelled() && needs.scope.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_DB: studio
-          POSTGRES_USER: studio
-          POSTGRES_PASSWORD: studio-local
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U studio -d studio"
-          --health-interval 2s
-          --health-timeout 3s
-          --health-retries 15
     steps:
       - name: Require path classification
         if: needs.scope.result != 'success'
@@ -69,7 +55,9 @@ jobs:
         run: |
           git diff --check HEAD^1 HEAD
           node --test docs/production-flow.test.cjs prototype/prototype.test.cjs
-      - uses: docker/setup-buildx-action@v3
+      - name: Test image fallback without network
+        run: bash .github/ci/test-pull-images.sh
+      - uses: ./.github/actions/prepare-images
       - name: Build cached Python image
         uses: docker/bake-action@v6
         with:
@@ -82,6 +70,14 @@ jobs:
             api.cache-to=type=gha,scope=python,mode=max
       - name: Check Django without the full stack
         run: |
+          db=$(docker run --detach --rm --pull=never -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_DB=studio -e POSTGRES_USER=studio -e POSTGRES_PASSWORD=studio-local postgres:18)
+          trap 'docker stop "$db"' EXIT
+          for attempt in {1..15}; do
+            if docker exec "$db" pg_isready -h 127.0.0.1 -U studio -d studio; then break; fi
+            if [[ $attempt == 15 ]]; then docker logs "$db"; exit 1; fi
+            sleep 2
+          done
           docker run --rm --network host \
             -e STUDIO_DB_HOST=127.0.0.1 short-drama-studio-python:dev sh -ec '
             python apps/backend/manage.py check
@@ -148,7 +144,7 @@ jobs:
         id: stack
         if: needs.scope.outputs.docs-only == 'false'
         run: |
-          full='^(compose(\.e2e)?\.yaml|infra/|apps/(agents|render)/|pyproject\.toml|uv\.lock|\.python-version|\.dockerignore|\.github/workflows/)'
+          full='^(compose(\.e2e)?\.yaml|infra/|apps/(agents|render)/|pyproject\.toml|uv\.lock|\.python-version|\.dockerignore|\.github/(workflows|actions|ci)/)'
           changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
           if [ "$GITHUB_EVENT_NAME" = push ] || grep -qE "$full" <<< "$changed"; then
             echo "targets=api,render,web" >> "$GITHUB_OUTPUT"
@@ -157,6 +153,8 @@ jobs:
             echo "targets=api,web" >> "$GITHUB_OUTPUT"
             echo "services=postgres minio api worker agents web" >> "$GITHUB_OUTPUT"
           fi
+      - uses: ./.github/actions/prepare-images
+        if: needs.scope.outputs.docs-only == 'false'
       - name: Cache fixed-version MinIO image
         id: minio-cache
         if: needs.scope.outputs.docs-only == 'false'
@@ -167,13 +165,15 @@ jobs:
       - name: Build MinIO on cache miss
         if: needs.scope.outputs.docs-only == 'false' && steps.minio-cache.outputs.cache-hit != 'true'
         run: |
+          bash .github/ci/pull-images.sh golang:1.25-alpine debian:bookworm-slim
           docker compose build minio
           docker image save -o "${RUNNER_TEMP}/studio-minio.tar" short-drama-studio-minio:dev
       - name: Load cached MinIO image
         if: needs.scope.outputs.docs-only == 'false' && github.event_name != 'push' && steps.minio-cache.outputs.cache-hit == 'true'
         run: docker image load -i "${RUNNER_TEMP}/studio-minio.tar"
-      - uses: docker/setup-buildx-action@v3
+      - name: Prepare web base image
         if: needs.scope.outputs.docs-only == 'false'
+        run: bash .github/ci/pull-images.sh node:24-bookworm-slim
       - name: Build cached service images
         if: needs.scope.outputs.docs-only == 'false'
         uses: docker/bake-action@v6
@@ -191,7 +191,7 @@ jobs:
             web.cache-to=type=gha,scope=web,mode=max
       - name: Start development stack
         if: needs.scope.outputs.docs-only == 'false' && github.event_name != 'push'
-        run: docker compose -f compose.yaml -f compose.e2e.yaml up --no-build --wait --wait-timeout 180 ${{ steps.stack.outputs.services }}
+        run: docker compose -f compose.yaml -f compose.e2e.yaml up --no-build --wait --pull never --wait-timeout 180 ${{ steps.stack.outputs.services }}
       - name: Check object storage
         if: needs.scope.outputs.docs-only == 'false' && github.event_name != 'push'
         run: |
