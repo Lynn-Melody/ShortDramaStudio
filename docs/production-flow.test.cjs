@@ -80,6 +80,25 @@ test('risk table pairs each scope with its required review evidence', () => {
     '生成类型', 'compose.yaml', 'compose.e2e.yaml', 'infra/', '.github/', '跨模块'], ['GPT', 'Claude', '独立']);
 });
 
+test('the lead delegates independent complex work and explains exceptions', () => {
+  const plans = new Map(guideRows().filter(row => row.length === 2));
+  for (const [size, terms] of [
+    ['简单', ['直接完成']],
+    ['中等', ['成本', '自行决定']],
+    ['复杂', ['拆分', '独立交付', '子代理', '并行']],
+    ['大型跨模块', ['架构', '接口', '模块', '委派', '集成']],
+  ]) {
+    assert.ok(plans.has(size), size);
+    includesAll(plans.get(size), terms);
+  }
+  assert.match(plans.get('复杂'), /必须主动[^。]*委派/);
+  const announcement = guide.split(/\r?\n\s*\r?\n/).find(block => block.includes('开工前'));
+  assert.ok(announcement);
+  includesAll(announcement, ['用户', '执行者', '交付物', '模型', '推理强度', '依赖']);
+  includesAll(guide, ['耦合', '串行', '委派开销', '集成验收', '测试结果', '更强的模型']);
+  assert.match(guide, /不委派[^。]*原因/);
+});
+
 test('delegation and paid provider safeguards are discoverable', () => {
   includesAll(guide, ['独立上下文', '开发子代理', '送审材料']);
   const choices = guideRows();
