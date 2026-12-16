@@ -41,4 +41,6 @@ gh run view "<CI 运行 ID>" --json headSha,status,conclusion,url
 
 两个作业都用 Docker 内置的 BuildKit，避免额外下载构建器镜像。若运行器未启用 containerd 镜像存储，[准备步骤](../.github/actions/prepare-images/action.yml)先开启它以支持 GitHub Actions 构建层缓存。PostgreSQL 和 Python 共用的镜像归档按平台、脚本版本和 UTC 周次更新。MinIO 沿用按 Dockerfile 内容缓存的成品镜像，只有未命中时才准备 Go 和 Debian。工作台构建前准备 Node。
 
-[拉取脚本](../.github/ci/pull-images.sh)先检查本机镜像。缺少时按同名标签依次尝试 Amazon ECR Public 的 Docker 官方镜像和 Docker Hub，每次拉取限时 90 秒。两处都失败后分别等 5 秒和 15 秒再试，三轮均失败则作业失败。可在仓库根目录用 `bash .github/ci/test-pull-images.sh` 离线验证缓存命中、回退和退避。更新 Compose 或 Dockerfile 的基础镜像时同步 CI 中的标签，运行文档检查。
+[拉取脚本](../.github/ci/pull-images.sh)先检查本机镜像。缺少时按同名标签依次尝试 Amazon ECR Public 的 Docker 官方镜像和 Docker Hub，每次拉取限时 30 秒。两处都失败后分别等 5 秒和 15 秒再试。每个镜像最多三轮，PostgreSQL 和 Python 合计限时 210 秒。重试耗尽或超过总时限即失败。镜像就绪后，归档保存失败只告警，避免缓存故障中断测试。
+
+在仓库根目录用 `bash .github/ci/test-pull-images.sh` 离线验证缓存命中、回退和退避。更新 Compose 或 Dockerfile 的基础镜像时同步 CI 中的标签，运行文档检查。

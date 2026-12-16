@@ -213,6 +213,9 @@ test('CI prepares every Docker Hub base before using the native builder', () => 
   }
   assert.match(verify, /uses: \.\/\.github\/actions\/prepare-images\s+if: needs.scope.outputs.docs-only == 'false'/);
   includesAll(action, ['containerd-snapshotter', 'runner.arch', 'outputs.week', 'docker image save', 'docker image load']);
+  assert.match(action, /timeout -k 5s 210s bash \.github\/ci\/pull-images\.sh/);
+  assert.match(read('.github/ci/pull-images.sh'), /timeout 30s docker pull/);
+  assert.match(action, /if docker image save -o "\$archive\.partial"[^\n]+then\s+mv "\$archive\.partial" "\$archive"/);
   const common = action.match(/images=\(([^)]+)\)/)[1].split(/\s+/);
   const sources = {
     python: common,

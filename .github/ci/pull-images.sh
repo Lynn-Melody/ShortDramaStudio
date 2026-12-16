@@ -13,7 +13,7 @@ pull_image() {
     if (( delay )); then sleep "$delay"; fi
     for registry in public.ecr.aws/docker/library docker.io/library; do
       source="$registry/$image"
-      if timeout 90s docker pull "$source"; then
+      if timeout 30s docker pull "$source"; then
         if [[ $registry != docker.io/library ]]; then
           docker tag "$source" "$image"
         fi

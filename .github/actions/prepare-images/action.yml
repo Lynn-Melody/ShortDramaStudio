@@ -36,7 +36,13 @@ runs:
           docker image load -i "$archive" || echo "::warning::Base image cache unreadable, fetching missing images"
         fi
         images=(postgres:18 python:3.14-slim-trixie)
-        bash .github/ci/pull-images.sh "${images[@]}"
+        # Reserve time for the build and tests even if both sources stall.
+        timeout -k 5s 210s bash .github/ci/pull-images.sh "${images[@]}"
         if [[ $CACHE_HIT != true ]]; then
-          docker image save -o "$archive" "${images[@]}"
+          # Only a complete archive belongs at the path picked up by actions/cache.
+          if docker image save -o "$archive.partial" "${images[@]}"; then
+            mv "$archive.partial" "$archive"
+          else
+            echo "::warning::Base images are available locally but could not be cached"
+          fi
         fi
