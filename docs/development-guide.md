@@ -36,3 +36,9 @@ gh run view "<CI 运行 ID>" --json headSha,status,conclusion,url
 [工作流](../.github/workflows/development.yml)按 GitHub 测试合并提交的差异分类。必须确认 `scope` 和 `verify` 成功。仅当 `scope` 成功判定全部改动为根目录 `AGENTS.md`、`README.md` 或 `docs/` 下的 Markdown 时，才允许 `quick` 跳过。此时 `verify` 核对父提交、补丁空白、文档和原型。其他 PR 必须同时通过 `quick` 与 `verify`，包括修改 `docs/production-flow.test.cjs` 的 PR。
 
 排查失败时，先看 `quick` 的补丁、文档、原型、Django/PostgreSQL 和前端检查，再看 `verify` 的合并父提交、Compose、私有存储和浏览器链路。集成服务范围以工作流的 `Choose integration services` 步骤为准。
+
+### CI 镜像准备
+
+两个作业都用 Docker 内置的 BuildKit，避免额外下载构建器镜像。若运行器未启用 containerd 镜像存储，[准备步骤](../.github/actions/prepare-images/action.yml)先开启它以支持 GitHub Actions 构建层缓存。PostgreSQL 和 Python 共用的镜像归档按平台、脚本版本和 UTC 周次更新。MinIO 沿用按 Dockerfile 内容缓存的成品镜像，只有未命中时才准备 Go 和 Debian。工作台构建前准备 Node。
+
+[拉取脚本](../.github/ci/pull-images.sh)先检查本机镜像。缺少时按同名标签依次尝试 Amazon ECR Public 的 Docker 官方镜像和 Docker Hub，每次拉取限时 90 秒。两处都失败后分别等 5 秒和 15 秒再试，三轮均失败则作业失败。可在仓库根目录用 `bash .github/ci/test-pull-images.sh` 离线验证缓存命中、回退和退避。更新 Compose 或 Dockerfile 的基础镜像时同步 CI 中的标签，运行文档检查。

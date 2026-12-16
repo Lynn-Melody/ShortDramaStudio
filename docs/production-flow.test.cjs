@@ -160,7 +160,11 @@ test('PR CI selects documentation checks or the cached test jobs', () => {
   }
   assert.match(verify, /name: Check documentation-only PR\s+if: needs.scope.outputs.docs-only == 'true'\s+run: \|\s+git diff --check HEAD\^1 HEAD\s+node --test docs\/production-flow.test.cjs prototype\/prototype.test.cjs/);
   assert.doesNotMatch(quick, /if: github.event_name/);
-  assert.match(quick, /image: postgres:18/);
+  assert.doesNotMatch(quick, /^    services:/m);
+  assert.match(quick, /bash \.github\/ci\/test-pull-images\.sh/);
+  assert.match(quick, /docker run --detach --rm --pull=never -p 127\.0\.0\.1:5432:5432[\s\S]*?postgres:18[\s\S]*?pg_isready -h 127\.0\.0\.1 -U studio -d studio/);
+  assert.match(quick, /docker logs "\$db"; exit 1/);
+  assert.match(quick, /trap 'docker stop "\$db"' EXIT/);
   assert.match(quick, /git diff --check HEAD\^1 HEAD/);
   assert.match(quick, /docker\/bake-action@v6[\s\S]*?targets: api[\s\S]*?api\.cache-from=type=gha,scope=python/);
   assert.match(quick, /docker run --rm --network host[\s\S]*STUDIO_DB_HOST=127\.0\.0\.1 short-drama-studio-python:dev/);
@@ -173,7 +177,7 @@ test('PR CI selects documentation checks or the cached test jobs', () => {
   const fullStack = new RegExp(fullPattern);
   for (const path of ['compose.yaml', 'infra/python.Dockerfile', 'apps/agents/urls.py', 'apps/render/urls.py',
     'compose.e2e.yaml', 'pyproject.toml', 'uv.lock', '.python-version', '.dockerignore',
-    '.github/workflows/development.yml']) {
+    '.github/workflows/development.yml', '.github/actions/prepare-images/action.yml', '.github/ci/pull-images.sh']) {
     assert.match(path, fullStack, path);
   }
   for (const path of ['apps/backend/scheduler/service.py', 'apps/web/src/main.tsx', 'docs/production-flow.test.cjs']) {
@@ -186,7 +190,7 @@ test('PR CI selects documentation checks or the cached test jobs', () => {
   for (const target of ['api', 'render', 'web']) {
     assert.match(verify, new RegExp(String.raw`${target}\.cache-to=type=gha,scope=`));
   }
-  assert.match(verify, /name: Start development stack\s+if: needs.scope.outputs.docs-only == 'false' && github.event_name != 'push'\s+run: docker compose -f compose.yaml -f compose.e2e.yaml up --no-build --wait/);
+  assert.match(verify, /name: Start development stack\s+if: needs.scope.outputs.docs-only == 'false' && github.event_name != 'push'\s+run: docker compose -f compose.yaml -f compose.e2e.yaml up --no-build --wait --pull never/);
   assert.match(verify, /name: Check object storage\s+if: needs.scope.outputs.docs-only == 'false' && github.event_name != 'push'\s+run: \|\s+docker compose run --rm --no-deps storage-init\s+docker compose exec -T api pytest apps\/backend\/tests\/test_storage.py/);
   assert.match(verify, /PLAYWRIGHT_CHANNEL: chrome[\s\S]*?pnpm test:e2e/);
   const compose = readFileSync(resolve(root, 'compose.yaml'), 'utf8');
@@ -196,6 +200,34 @@ test('PR CI selects documentation checks or the cached test jobs', () => {
   assert.match(verify, /docker image save .* short-drama-studio-minio:dev/);
   const playwright = readFileSync(resolve(root, 'apps/web/playwright.config.ts'), 'utf8');
   assert.match(playwright, /channel: process.env.PLAYWRIGHT_CHANNEL/);
+});
+
+test('CI prepares every Docker Hub base before using the native builder', () => {
+  const read = file => readFileSync(resolve(__dirname, '..', file), 'utf8');
+  const action = read('.github/actions/prepare-images/action.yml');
+  const [, quick, verify] = read('.github/workflows/development.yml').split(/^  (?:quick|verify):\s*$/m);
+  const prepare = 'uses: ./.github/actions/prepare-images';
+  for (const job of [quick, verify]) {
+    assert.doesNotMatch(job, /setup-buildx-action/);
+    assert.ok(job.includes(prepare) && job.indexOf(prepare) < job.indexOf('docker/bake-action'));
+  }
+  assert.match(verify, /uses: \.\/\.github\/actions\/prepare-images\s+if: needs.scope.outputs.docs-only == 'false'/);
+  includesAll(action, ['containerd-snapshotter', 'runner.arch', 'outputs.week', 'docker image save', 'docker image load']);
+  const common = action.match(/images=\(([^)]+)\)/)[1].split(/\s+/);
+  const sources = {
+    python: common,
+    web: verify.match(/pull-images\.sh (node:[^\s]+)/)[1].split(/\s+/),
+    minio: verify.match(/pull-images\.sh ([^\r\n]+)\s+docker compose build minio/)[1].split(/\s+/),
+  };
+  for (const [name, prepared] of Object.entries(sources)) {
+    const file = read(`infra/${name}.Dockerfile`);
+    for (const [, image] of file.matchAll(/^FROM (\S+)/gm)) {
+      if (!image.includes('/') && image.includes(':')) assert.ok(prepared.includes(image), image);
+    }
+  }
+  for (const [, image] of read('compose.yaml').matchAll(/^    image: (postgres:\S+)/gm)) {
+    assert.ok(common.includes(image) && quick.includes(image), image);
+  }
 });
 
 test('local documentation links resolve after moving the workflow', () => {

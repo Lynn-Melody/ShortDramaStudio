@@ -1,0 +1,42 @@
+name: Prepare CI images
+description: Keep the Docker driver's image store and BuildKit cache available to both jobs
+runs:
+  using: composite
+  steps:
+    - name: Check runner image store
+      id: engine
+      shell: bash
+      run: |
+        echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+        if docker info --format '{{json .DriverStatus}}' | grep -q 'io.containerd.snapshotter.v1'; then
+          echo 'containerd=true' >> "$GITHUB_OUTPUT"
+        fi
+
+    # Use Docker's built-in BuildKit instead of pulling moby/buildkit. The
+    # docker driver needs the containerd image store for type=gha export.
+    - uses: docker/setup-docker-action@v4
+      if: steps.engine.outputs.containerd != 'true'
+      with:
+        daemon-config: '{"features":{"containerd-snapshotter":true}}'
+
+    - name: Cache common base images
+      id: common
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/studio-base.tar
+        key: studio-base-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.engine.outputs.week }}-${{ hashFiles('.github/actions/prepare-images/action.yml', '.github/ci/pull-images.sh') }}
+
+    - name: Prepare PostgreSQL and Python
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.common.outputs.cache-hit }}
+      run: |
+        archive="$RUNNER_TEMP/studio-base.tar"
+        if [[ $CACHE_HIT == true ]]; then
+          docker image load -i "$archive" || echo "::warning::Base image cache unreadable, fetching missing images"
+        fi
+        images=(postgres:18 python:3.14-slim-trixie)
+        bash .github/ci/pull-images.sh "${images[@]}"
+        if [[ $CACHE_HIT != true ]]; then
+          docker image save -o "$archive" "${images[@]}"
+        fi
