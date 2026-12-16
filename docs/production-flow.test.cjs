@@ -74,6 +74,12 @@ test('risk table pairs each scope with its required review evidence', () => {
     '生成类型', 'compose.yaml', 'compose.e2e.yaml', 'infra/', '.github/', '跨模块'], ['GPT', 'Claude', '独立']);
 });
 
+test('delegation and paid provider safeguards are discoverable', () => {
+  includesAll(guide, ['轻量', '中等', '旗舰', 'Low', 'Medium', 'High', 'XHigh', '独立上下文']);
+  assert.match(guide, /(?:两|2)个开发子代理/);
+  includesAll(guide, ['Mock', 'Fixture', '付费 API', '授权', '批量', '接单状态', '调用次数', '费用']);
+});
+
 test('handoff and review keep commit evidence through branch updates', () => {
   includesAll(development, ['git diff --cached', 'OpenAPI', '调用方', '草稿 PR', 'git rev-parse HEAD',
     '自检', '阻塞', '可审阅', 'git merge-base --is-ancestor', 'git merge-tree --write-tree',
