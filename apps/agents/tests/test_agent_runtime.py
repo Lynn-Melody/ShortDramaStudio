@@ -736,6 +736,45 @@ def test_shot_retry_compacts_an_oversized_previous_draft(harness, settings, role
     assert pinned_run.status == "failed" and pinned_run.error["code"] == "context_limit"
 
 
+@pytest.mark.parametrize("version,decision,severity", [
+    ("series-plan-review-v2", "PASS", None),
+    ("episode-script-review-v3", "REVISE", "major"),
+    ("episode-script-review-v3", "REJECT", "critical"),
+])
+def test_review_completes_only_missing_severity(harness, settings, version, decision, severity):
+    platform, manage, runner = harness
+    issue = {
+        "location": "world", "description": "Unclear rule", "evidence": "Nobody can see.",
+        "impact": "Ambiguous scene", "suggestion": "Name the observer",
+        "acceptance": "Specify who can see", "afterExample": "Mei cannot see.",
+    }
+    review = {
+        "decision": decision, "suggestions": [issue, {**issue, "location": "episodes[1].outline"}],
+        "requiredChanges": [issue] if severity else [],
+    }
+    body = request(activate(manage, "script_reviewer"), platform, role="script_reviewer", stepVersion=version)
+    worker = Worker(platform)
+
+    def execute(response):
+        settings.AGENT_MODEL_REGISTRY["fixed"]["response"] = response
+        accepted = post_run(runner, {**body, "executionId": str(uuid4())})
+        assert worker.tick()
+        return Run.objects.get(pk=accepted["id"])
+
+    saved = execute(review)
+    expected = {
+        "decision": decision, "suggestions": [{**item, "severity": "minor"} for item in review["suggestions"]],
+        "requiredChanges": [{**issue, "severity": severity}] if severity else [],
+    }
+    assert saved.status == "succeeded"
+    assert saved.result["data"] == json.loads(saved.reply) == saved.attempts.get().response == expected
+    assert "severity" not in issue
+    for invalid in ({**issue, "severity": "major"}, {**issue, "severity": None},
+                    {k: v for k, v in issue.items() if k != "evidence"}, "invalid"):
+        failed = execute({**review, "suggestions": [invalid]})
+        assert failed.error["code"] == "invalid_model_output"
+
+
 def test_production_script_review_uses_read_only_contract(harness, settings):
     platform, manage, runner = harness
     contract_path = Path(__file__).resolve().parents[3] / "contracts/script-review-v2.schema.json"
@@ -760,7 +799,7 @@ def test_production_script_review_uses_read_only_contract(harness, settings):
     assert "skills" not in saved.snapshot
     assert "## 分集剧本审核" in saved.snapshot["systemPrompt"]
     assert "## 生产协作规则" in saved.snapshot["systemPrompt"]
-    assert saved.attempts.get(phase="answer").manifest["productionPromptVersion"] == "script-reviewer-v1"
+    assert saved.attempts.get(phase="answer").manifest["productionPromptVersion"] == "script-reviewer-v2"
 
     validator = Draft202012Validator(review_contract)
     assert validator.is_valid(review)

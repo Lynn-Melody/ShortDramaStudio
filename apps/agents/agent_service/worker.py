@@ -2,12 +2,13 @@
 
 import json
 import logging
+from dataclasses import replace
 from time import monotonic
 
 from django.db import transaction
 from django.utils import timezone
 
-from . import context, image_producer, queue, video_producer
+from . import context, image_producer, queue, script_reviewer, video_producer
 from .adapters import AdapterUnavailable, Evidence, adapter_for, validated_result
 from .errors import AgentError
 from .models import Attempt, RequestReceipt, Run, unresolved_attempts
@@ -159,7 +160,13 @@ class Worker:
         if evidence.state == "completed" and evidence.job_id:
             queue.store_evidence(attempt.pk, Evidence("submitted", evidence.job_id, usage=evidence.usage), None)
         schema = context.SUMMARY_SCHEMA if phase == "summary" else run.snapshot["schema"]
-        value = validated_result(evidence, schema) if evidence.state == "completed" else None
+        value = None
+        if evidence.state == "completed":
+            answer = evidence
+            if (phase == "answer" and run.snapshot["role"] == "script_reviewer"
+                    and run.snapshot["stepVersion"] in script_reviewer.STEPS):
+                answer = replace(evidence, result=script_reviewer.complete_severities(evidence.result))
+            value = validated_result(answer, schema)
         return queue.store_evidence(attempt.pk, evidence, value)
 
     @transaction.atomic
