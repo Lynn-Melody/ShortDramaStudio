@@ -23,7 +23,7 @@ docker compose ps
 
 已有安装请先阅读[升级与旧项目退役](docs/production-integration.md#旧项目退役)和[岗位迁移](docs/agent-service-api.md#部署与恢复)。首次启动会构建固定版本的 MinIO 社区版，创建平台和 Agent 的数据库与角色、运行 Django 迁移并初始化私有开发桶。用 `docker compose exec api python apps/backend/manage.py createsuperuser` 创建 Admin 账号。Agent 和 FFmpeg 服务通过 Compose 内网访问。
 
-React 工作台用 Django 账号登录，提供项目列表与创建、任务树与进度、暂停继续、重试和素材库，公开 API 见 [T05 工作台 API 接入](docs/workbench-api.md)。Agent 的管理、运行、模型配置和恢复见 [T07 Agent 服务接入](docs/agent-service-api.md)。根目录 Compose 启动平台原生服务，创建原生项目所需的模型和 Agent 绑定见[生产后端接入](docs/production-integration.md)。
+React 工作台用 Django 账号登录，提供项目列表与创建、任务树与进度、暂停继续、重试和素材库，公开 API 见 [T05 工作台 API 接入](docs/workbench-api.md)。Agent 的管理、运行、模型配置和恢复见 [T07 Agent 服务接入](docs/agent-service-api.md)。平台内置九个专业岗位。首次使用时，按[生产接入说明](docs/production-integration.md#创建项目)为所需岗位选择模型并启动。新建项目时平台自动按岗位分派任务，无需手动填写 Agent ID。
 
 `docker compose down` 停止默认服务并保留数据库和对象。数据库角色和密码在数据卷首次初始化时写入，已有卷上的角色密码需通过 PostgreSQL 更新。
 

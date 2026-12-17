@@ -2,7 +2,15 @@
 
 ## 创建项目
 
-项目使用 `short_drama` 第 3 版。API 用 `STUDIO_AGENT_SERVICE_URL` 和 `STUDIO_AGENT_MANAGEMENT_TOKEN` 读取九个固定岗位，核对唯一性、模型绑定和启停状态。新项目需要七个生产岗位和承担两项图片审核的质量审核岗位。缺配置时返回 503，工作台保留草稿。同一 UUID 重放核对原始 Idea，复用已固定的岗位 ID 和参数。旧版项目不再接受重放。
+平台自动为任务选择对应的内置岗位。无需在项目、工作台或环境变量中填写岗位对应的 Agent ID。升级时可以移除旧的岗位 ID 映射，保留模型注册、连接凭据和工具参数。
+
+首次使用时，在工作台「Agent 管理」中为以下八个岗位选择模型并启动。
+
+- 编剧、剧本审核、美术总监、导演和分镜导演负责创作与镜头设计。
+- 图片制作和质量审核需要支持图片输入的模型。质量审核负责素材提示词和成图审核，成片审核尚未开放。
+- 视频制作需要能读取画面和音轨的视频模型。当前粗剪保留视频原声，配音音效岗位暂不参与。
+
+创建 `short_drama` 第 3 版项目时，API 用 `STUDIO_AGENT_SERVICE_URL` 和 `STUDIO_AGENT_MANAGEMENT_TOKEN` 读取九个固定岗位，核对唯一性、可用模型和启停状态。缺配置时返回 503，工作台保留草稿。同一 UUID 重放核对原始 Idea，复用已固定的岗位 ID 和参数。旧版项目不再接受重放。
 
 在 Agent 服务配置[模型和连接](agent-service-api.md)。API 上的 `STUDIO_EPISODE_MAX_SHOT_DURATION_MS` 默认为 8000，可选 `STUDIO_IMAGE_FRAME_SIZE` 是包含整数 `width` 与 `height` 的 JSON 对象。Worker 使用 `STUDIO_AGENT_RUN_TOKEN` 调用 Agent，平台和 Agent 之间使用独立的 `STUDIO_AGENT_PLATFORM_TOKEN`。接入前请核对 [.env.example](../.env.example) 中的工具凭据。
 
