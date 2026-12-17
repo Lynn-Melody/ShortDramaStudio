@@ -3,6 +3,7 @@ from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
+from runpy import run_path
 from threading import Barrier
 from uuid import uuid4
 
@@ -15,7 +16,7 @@ from drf_spectacular.renderers import OpenApiYamlRenderer
 from jsonschema import Draft202012Validator
 from rest_framework.test import APIClient
 
-from agent_service import image_producer, intake, queue
+from agent_service import image_producer, intake, queue, video_producer
 from agent_service.adapters import Evidence, FixedAdapter
 from agent_service.models import Agent, AgentConfig, Attempt, Run, Summary
 from agent_service.output_schemas import ROLE_VERSIONS
@@ -636,24 +637,96 @@ def test_visual_agent_receives_bytes_only_for_fixed_reference_versions(harness, 
     assert saved.status == "succeeded" and "base64" not in str(saved.snapshot)
 
 
-@pytest.mark.parametrize("continuation", [True, False])
-def test_video_producer_reads_bound_frames_and_current_clip(harness, settings, monkeypatch, continuation):
-    platform, manage, runner = harness
-    versions = ("video-production-plan-v1", "video-production-check-v1")
+@pytest.mark.parametrize("value", [None, "", "1", "false", " 0", "0"])
+def test_only_explicit_zero_disables_video_self_check(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("STUDIO_VIDEO_SELF_CHECK", raising=False)
+    else:
+        monkeypatch.setenv("STUDIO_VIDEO_SELF_CHECK", value)
+    config = run_path(str(Path(__file__).parents[1] / "agent_service" / "settings.py"))
+    assert config["VIDEO_SELF_CHECK"] is (value != "0")
+
+
+def test_video_position_requires_images_when_self_check_disabled(harness, settings):
+    _, manage, _ = harness
+    url = f"{MANAGE}/agents/{Agent.objects.get(role='video_producer').id}"
+    update = {"configVersion": 1, "modelId": "fixed"}
     model = settings.AGENT_MODEL_REGISTRY["fixed"]
-    model.update(capabilities=["text", "image", "video"], response={"decision": "produce", "instructions": "shoot"})
+    settings.VIDEO_SELF_CHECK = False
+    response = manage.patch(url, update, format="json")
+    assert response.status_code == 400 and "图片" in str(response.json())
+    model["capabilities"] = ["text", "image"]
+    settings.VIDEO_SELF_CHECK = True
+    response = manage.patch(url, update, format="json")
+    assert response.status_code == 400 and "视频" in str(response.json())
+    settings.VIDEO_SELF_CHECK = False
+    activate(manage, "video_producer")
+    assert manage.get(url).json()["modelId"] == "fixed"
+    assert manage.post(f"{url}/stop").json()["status"] == "stopped"
+    model["capabilities"] = ["text"]
+    assert manage.post(f"{url}/start").status_code == 409
+    model["capabilities"] = ["text", "image"]
+    settings.VIDEO_SELF_CHECK = True
+    assert manage.get(url).json()["modelId"] == ""
+    assert manage.post(f"{url}/start").status_code == 409
+
+
+def test_video_intake_uses_frozen_platform_policy(harness, settings, monkeypatch):
+    platform, manage, runner = harness
+    settings.VIDEO_SELF_CHECK = False
+    model = settings.AGENT_MODEL_REGISTRY["fixed"]
+    model["capabilities"] = ["text", "image"]
+    agent = activate(manage, "video_producer")
+    fixed = {"videoProducer": agent, "handoffUploadId": str(uuid4())}
+    monkeypatch.setattr(PlatformClient, "context", lambda self, *args, **kwargs: {
+        **platform.context(*args, **kwargs), "fixedInput": dict(fixed),
+    })
+    plan = request(agent, platform, role="video_producer", stepVersion=video_producer.PLAN)
+    check = {**plan, "stepKey": "review", "stepVersion": video_producer.CHECK}
+    assert runner.post(RUNS, plan, format="json").status_code == 409
+    assert runner.post(RUNS, {**plan, "videoSelfCheck": False}, format="json").status_code == 400
+    for flag in (True, 0, None, "false"):
+        fixed["videoSelfCheck"] = flag
+        assert runner.post(RUNS, plan, format="json").status_code == 409
+    fixed.update(videoSelfCheck=True, videoReviewUploadId=str(uuid4()))
+    assert runner.post(RUNS, check, format="json").status_code == 409
+
+    settings.VIDEO_SELF_CHECK = True
+    fixed["videoSelfCheck"] = False
+    assert runner.post(RUNS, check, format="json").status_code == 400
+    assert runner.post(RUNS, plan, format="json").status_code == 400
+    model["capabilities"] = ["text", "image", "video"]
+    assert runner.post(RUNS, check, format="json").status_code == 400
+    del fixed["videoReviewUploadId"]
+    model["capabilities"] = ["text"]
+    assert runner.post(RUNS, plan, format="json").status_code == 409
+    model["capabilities"] = ["text", "image"]
+    accepted = post_run(runner, plan)
+    assert Run.objects.get(pk=accepted["id"]).snapshot["fixedInput"]["videoSelfCheck"] is False
+
+
+@pytest.mark.parametrize("continuation", [True, False])
+@pytest.mark.parametrize("self_check", [None, True, False])
+def test_video_producer_reads_bound_frames_and_current_clip(harness, settings, monkeypatch, continuation, self_check):
+    platform, manage, runner = harness
+    settings.VIDEO_SELF_CHECK = self_check is not False
+    capabilities = ["text", "image", "video"] if settings.VIDEO_SELF_CHECK else ["text", "image"]
+    model = settings.AGENT_MODEL_REGISTRY["fixed"]
+    model.update(capabilities=capabilities, response={"decision": "produce", "instructions": "shoot"})
     agent = activate(manage, "video_producer")
     frame, clip = str(uuid4()), str(uuid4())
     ref = {"versionId": frame, "assetKey": "first", "kind": "image"}
     fixed = {"videoProducer": agent, **({"handoffUploadId": frame} if continuation else {"firstFrame": ref})}
+    if self_check is not None:
+        fixed["videoSelfCheck"] = self_check
     refs = [] if continuation else [ref]
     monkeypatch.setattr(PlatformClient, "context", lambda self, *args, **kwargs: {
         **platform.context(*args, **kwargs), "inputRefs": refs, "fixedInput": dict(fixed),
     })
-    body = request(agent, platform, role="video_producer", stepVersion=versions[0], sessionName="shot", inputRefs=refs)
+    body = request(agent, platform, role="video_producer", stepVersion=video_producer.PLAN, inputRefs=refs)
     model["capabilities"] = ["text"]
     assert runner.post(RUNS, body, format="json").status_code == 409
-    model["capabilities"] = ["text", "image", "video"]
+    model["capabilities"] = capabilities
 
     def read(self, execution, read_scope, source, limit, deadline, **kwargs):
         return {**source, "contentType": "video/mp4" if kwargs.get("video") else "image/png"}, 4
@@ -668,12 +741,16 @@ def test_video_producer_reads_bound_frames_and_current_clip(harness, settings, m
 
     initial = post_run(runner, body)
     assert Worker(adapters=Inspector).tick()
+    assert Run.objects.get(pk=initial["id"]).status == "succeeded"
+    assert "inputVideo" not in calls[0]
+    assert calls[0]["inputImages"][0]["uploadId" if continuation else "versionId"] == frame
+    if self_check is False:
+        return
     fixed["videoReviewUploadId"] = clip
     model["response"] = {"decision": "pass"}
-    checked = post_run(runner, {**body, "stepKey": "review", "stepVersion": versions[1]})
+    checked = post_run(runner, {**body, "stepKey": "review", "stepVersion": video_producer.CHECK})
     assert Worker(adapters=Inspector).tick()
     assert initial["sessionId"] == checked["sessionId"]
-    assert "inputVideo" not in calls[0]
     assert calls[1]["inputVideo"] == {"uploadId": clip, "contentType": "video/mp4"}
     assert calls[1]["inputImages"][0]["uploadId" if continuation else "versionId"] == frame
     saved = Run.objects.get(pk=checked["id"])
