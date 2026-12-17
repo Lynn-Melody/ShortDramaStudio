@@ -462,6 +462,7 @@ class SpeakerVoice(Object):
 
 class NativeVideoInput(VideoInput):
     videoProducer = UUID()
+    videoSelfCheck = s.BooleanField(required=False)
     nativeVideoModel = s.ChoiceField(choices=(NATIVE_VIDEO_MODEL,))
     visualGuide = Text()
     shotDesign = AdoptedShotDesign()

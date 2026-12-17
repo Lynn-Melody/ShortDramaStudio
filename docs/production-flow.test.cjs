@@ -29,6 +29,7 @@ test('production rules document independent cuts and versioned continuation inpu
 
 test('native video uses bounded repairs and delivers the adopted rough cut', () => {
   const flow = readFileSync(resolve(__dirname, 'production-flow.md'), 'utf8');
+  assert.match(flow, /始终检查视频轨、音轨和时长[\s\S]*?关闭自检后[\s\S]*?跳过带声预览和模型返工/);
   assert.match(flow, /每镜使用一个制作会话[\s\S]*?最多重做一次[\s\S]*?原会话复查/);
   assert.match(flow, /采用版视频[\s\S]*?粗剪 MP4、镜头级 WebVTT 字幕和 JSON 时间轴/);
   assert.match(flow, /排他出点[\s\S]*?原声对白保留整镜/);

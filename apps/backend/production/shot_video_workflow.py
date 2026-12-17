@@ -361,6 +361,9 @@ def _candidate(execution, inputs, job_id, directory, url, slot):
                                 metadata={"seedance-job": job_id, "duration-ms": str(duration)})
 
     candidate = {"slot": slot, "uploadId": upload_id, "durationMs": duration, "jobId": job_id}
+    if inputs.get("videoSelfCheck") is False:
+        return candidate
+
     review_slot = slot + "-preview"
     if saved := _stored_object(execution, review_slot, VIDEO_TYPE):
         review_id, metadata = saved
@@ -481,6 +484,8 @@ def advance_native_shot_video(request, inputs, checkpoint, agent_request):
                     scheduler.settle_provider_requests(execution.pk, jobs=execution.provider_jobs)
                 return decision
             if "candidate" in checkpoint:
+                if inputs.get("videoSelfCheck") is False:
+                    return _output(inputs, checkpoint, checkpoint["candidate"])
                 return _producer_turn(request, inputs, checkpoint, agent_request, checking=True)
             step = STEP + "-repair" if checkpoint.get("attempt") else STEP
             slot = "repair" if checkpoint.get("attempt") else "main"

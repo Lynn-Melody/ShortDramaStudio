@@ -146,7 +146,7 @@ class AllEpisodes(ProductionTask):
         episode_input["characterDesigns"] = plan["characterDesigns"]
         if handoff:
             episode_input["previousEpisodeHandoff"] = handoff
-        for key in ("voices", "positions", "maxShotDurationMs", "frameSize"):
+        for key in ("voices", "positions", "maxShotDurationMs", "frameSize", "videoSelfCheck"):
             if key in self.input:
                 episode_input[key] = self.input[key]
         return self.wait_for_stage(str(index + 1), MakeEpisode, episode_input)
@@ -214,6 +214,7 @@ class MakeEpisode(ProductionTask):
                 **scope, "shots": breakdown["shots"], "images": self.child_output("images")["shots"],
                 "voices": self.input["voices"], "visualGuide": guide,
                 "videoProducer": self.input["positions"]["video_producer"],
+                "videoSelfCheck": self.input.get("videoSelfCheck", True),
             })
         if self.cur_step == 5:
             return self.wait_for_stage("edit", leaves.EpisodeEdit, {
@@ -321,6 +322,7 @@ class MakeShot(ProductionTask):
             "voices": [{"speaker": name, "asset": voices[name]} for name in speakers],
             "nativeVideoModel": NATIVE_VIDEO_MODEL, "visualGuide": self.input["visualGuide"],
             "shotDesign": self.input["shotDesign"], "videoProducer": self.input["videoProducer"],
+            "videoSelfCheck": self.input.get("videoSelfCheck", True),
         })
 
     def on_processing(self):
@@ -359,4 +361,5 @@ class AllShots(ShotBatch):
             "visualGuide": self.input["visualGuide"],
             "voices": {name: ref for name, ref in self.input["voices"].items() if name in speakers},
             "videoProducer": self.input["videoProducer"], "shotDesign": image["design"],
+            "videoSelfCheck": self.input.get("videoSelfCheck", True),
         }

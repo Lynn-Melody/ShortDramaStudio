@@ -24,7 +24,7 @@
 
 每个任务按岗位复用独立会话。编剧修改时保留原稿轮次，审核复核时保留原审核轮次。系统规则、岗位指令和各步骤输出契约随代码发布。导演按剧本段落拆镜，分镜导演使用固定版本参考和前后镜上下文。审核输出详见[审核结果契约](../contracts/script-review-v2.schema.json)。
 
-专业视频制作使用 `video_producer/video-production-plan-v1` 与 `video_producer/video-production-check-v1`。在模型注册中声明 `capabilities=["text","image","video"]`，网关须能理解视频的画面和音轨。每次提供实际首帧或交接帧和可选尾帧，依次放入 `input.inputImages`。自检另附 `input.inputVideo`，其结构为 `{uploadId, contentType: "video/mp4", base64}`，仅授权读取当前候选的带声预览。系统提示词由代码发布。制作阶段交付 `produce` 与执行指令，自检交付 `pass` 或带证据和修正指令的 `repair`，两阶段均可交付带责任岗位和证据的 `block`。
+专业视频制作使用 `video_producer/video-production-plan-v1` 与 `video_producer/video-production-check-v1`。默认要求 `capabilities=["text","image","video"]`，网关须能理解视频的画面和音轨。关闭[视频模型自检](production-integration.md#分镜带声直出)的项目只执行制作计划，可用 `["text","image"]`。每次提供实际首帧或交接帧和可选尾帧，依次放入 `input.inputImages`。自检另附 `input.inputVideo`，其结构为 `{uploadId, contentType: "video/mp4", base64}`，仅授权读取当前候选的带声预览。系统提示词由代码发布。制作阶段交付 `produce` 与执行指令，自检交付 `pass` 或带证据和修正指令的 `repair`，两阶段均可交付带责任岗位和证据的 `block`。
 
 视觉模型注册的 `capabilities` 为 `["text", "image"]`。支持视觉的 HTTP 网关接收 `input.inputImages`，数组按候选图、已有参考图的顺序传递 `{uploadId 或 versionId, contentType, base64}`。数据仅用于模型请求，签名 URL 和图像字节不进入会话快照。
 
