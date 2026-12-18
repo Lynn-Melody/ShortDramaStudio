@@ -603,25 +603,50 @@ def _art_prompt_step(inputs, checkpoint, views, work):
 
 
 # Reference images cannot show exact measurements, colour codes or tiny engravings
-# reliably, so such checks only stand when the user's Idea asked for that value.
+# reliably, so such checks only stand when the user's Idea states the same value.
+_UNIT = r"mm|cm|m(?![a-z])|毫米|厘米|公分|米|°|度|%|％|k(?![a-z])|px|kg|公斤"
 _PRECISION_TOKEN = re.compile(
-    r"\d+(?:\.\d+)?\s*(?:mm|cm|毫米|厘米|公分|°|度|%|％|k(?![a-z])|px)|pantone\s*[0-9a-z-]*|ral\s*\d+|#[0-9a-f]{6}(?![0-9a-f])"
-    r"|l\s*\*\s*a\s*\*\s*b|(?<![a-z])cie(?![a-z])|色号|色温",
+    rf"(?<![\d.])(\d+(?:\.\d+)?)\s*({_UNIT})"
+    r"|(?<![\d.])(\d+(?:\.\d+)?)\s*[:：比]\s*(\d+(?:\.\d+)?)(?![\d.])"
+    r"|pantone\s*[0-9a-z-]*|ral\s*\d+|#[0-9a-f]{6}(?![0-9a-f])|l\s*\*\s*a\s*\*\s*b|(?<![a-z])cie(?![a-z])",
     re.IGNORECASE,
 )
-_ENGRAVING = re.compile(r"刻(?:字|有|着|印|上)|内圈刻|刻\s*[‘'“\"「]")
+_UNIT_ALIASES = {"毫米": "mm", "厘米": "cm", "公分": "cm", "米": "m", "度": "°", "％": "%", "公斤": "kg"}
+# 此刻、立刻 and similar time words are not engravings.
+_ENGRAVING = re.compile(r"(?<![此立时片顷即深一])刻(?:字|有|着|印|上|成)|内圈刻|(?<![此立时片顷即深一])刻\s*[‘'“\"「『]")
+_QUOTED = re.compile(r"[‘'“\"「『]([^’'”\"」』]+)[’'”\"」』]")
+_CODE = re.compile(r"[a-z0-9][a-z0-9·.\-]*", re.IGNORECASE)
 
 
 def _compact(text):
     return re.sub(r"\s+", "", text).casefold()
 
 
+def _precision_tokens(text):
+    tokens = set()
+    for match in _PRECISION_TOKEN.finditer(text):
+        if match.group(1):
+            tokens.add(f"{float(match.group(1)):g}{_UNIT_ALIASES.get(match.group(2), match.group(2).casefold())}")
+        elif match.group(3):
+            tokens.add(f"{float(match.group(3)):g}:{float(match.group(4)):g}")
+        else:
+            tokens.add(_compact(match.group()))
+    return tokens
+
+
 def unverifiable_check(check, idea):
     """Whether a check demands a precise value or engraving that the Idea never specified."""
-    idea = _compact(idea)
-    if any(_compact(match.group()) not in idea for match in _PRECISION_TOKEN.finditer(check)):
+    if not _precision_tokens(check) <= _precision_tokens(idea):
         return True
-    return bool(_ENGRAVING.search(check)) and not _ENGRAVING.search(idea)
+    engraving = _ENGRAVING.search(check)
+    if not engraving:
+        return False
+    clause = re.split(r"[，。；,;]", check[engraving.end():], maxsplit=1)[0]
+    content = _QUOTED.findall(check[engraving.start():]) or _CODE.findall(clause)
+    if content:
+        compact_idea = _compact(idea)
+        return any(_compact(text) not in compact_idea for text in content)
+    return not _ENGRAVING.search(idea)
 
 
 def without_unverifiable_checks(draft, idea):
@@ -629,6 +654,24 @@ def without_unverifiable_checks(draft, idea):
         {**entry, "checks": [check for check in entry["checks"] if not unverifiable_check(check, idea)]}
         for entry in draft["views"]
     ]}
+
+
+def _checkpoint_without_unverifiable_checks(checkpoint, idea):
+    """Apply the same filter to prompts approved or drafted before this rule existed."""
+    updated = dict(checkpoint)
+    for key in ("approvedPrompts", "previousPrompts"):
+        if isinstance(checkpoint.get(key), dict):
+            updated[key] = {view: {**entry, "checks": [check for check in entry["checks"]
+                                                       if not unverifiable_check(check, idea)]}
+                            for view, entry in checkpoint[key].items()}
+    work = checkpoint.get("promptWork")
+    if isinstance(work, dict) and isinstance(work.get("previousDraft"), dict):
+        updated["promptWork"] = {**work, "previousDraft": without_unverifiable_checks(work["previousDraft"], idea)}
+    return updated
+
+
+def _project_idea(request):
+    return Project.objects.filter(pk=request.schedule_id).values_list("idea", flat=True).first() or ""
 
 
 def _validate_art_prompt_views(draft, inputs, checkpoint):
@@ -646,7 +689,7 @@ def _validate_art_prompt_views(draft, inputs, checkpoint):
             raise ValidationError("An image repair must keep its approved checks and adopted reference.")
 
 
-def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_request):
+def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_request, idea):
     work = checkpoint.get("promptWork", {})
     round_no, attempt = checkpoint.get("round", 0), work.get("attempt", 0)
     step = f"asset-prompt.{round_no}.{attempt}"
@@ -661,9 +704,8 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
         )
         return progress if isinstance(progress, Failed) else {**checkpoint, "promptWork": progress}
     try:
-        draft = validated(ArtAssetPromptDraft, work["draft"])
-        idea = Project.objects.filter(pk=request.schedule_id).values_list("idea", flat=True).first() or ""
-        draft = without_unverifiable_checks(draft, idea)
+        written = validated(ArtAssetPromptDraft, work["draft"])
+        draft = without_unverifiable_checks(written, idea)
         _validate_art_prompt_views(draft, inputs, checkpoint)
     except ValidationError:
         return Failed("invalid_asset_prompt", "生图提示词格式无效。")
@@ -723,6 +765,12 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
     issues = review["issues"]
     if review["decision"] == "revise":
         source = {item["view"]: [item["prompt"], *item["checks"]] for item in draft["views"]}
+        removed = {item["view"]: [check for check in item["checks"] if check not in source.get(item["view"], ())]
+                   for item in written["views"]}
+        if issues and all(_matches_prompt_quote(item["quote"], removed.get(item["view"], ()))
+                          and not _matches_prompt_quote(item["quote"], source.get(item["view"], ())) for item in issues):
+            # A review requested before the filter existed may only object to checks it has since removed.
+            return approval
         issues = [item for item in issues if _matches_prompt_quote(item["quote"], source.get(item["view"], ()))]
         if not issues:
             return Failed("unverified_asset_prompt_review", "提示词审核没有指出本轮稿件中可核对的返工依据。")
@@ -749,6 +797,8 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
     execution = Execution.objects.select_related("task").get(pk=request.execution_id)
     asset = inputs["asset"]
     views = _views(asset)
+    idea = _project_idea(request)
+    checkpoint = _checkpoint_without_unverifiable_checks(checkpoint, idea)
     if "approvedPrompts" not in checkpoint:
         provider = checkpoint.get("imageProvider", configured_image_provider())
         if not image_provider_ready(provider):
@@ -756,7 +806,7 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
         if not checkpoint:
             return {"imageProvider": provider}
         remaining = {view: description for view, description in views.items() if view not in checkpoint.get("views", {})}
-        return _advance_asset_prompt_review(request, inputs, checkpoint, remaining, agent_request)
+        return _advance_asset_prompt_review(request, inputs, checkpoint, remaining, agent_request, idea)
     if "candidateUploadId" not in checkpoint:
         generated = checkpoint.get("views", {})
         for view in views:

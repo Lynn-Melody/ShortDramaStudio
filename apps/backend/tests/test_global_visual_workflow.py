@@ -13,7 +13,10 @@ from rest_framework.test import APIClient
 
 from media.models import AssetVersion, ExecutionUpload
 from media.workflow_outputs import prepare_workflow_outputs
-from production.global_visual_workflow import scoped_recheck_issues, unverifiable_check
+from production.global_visual_workflow import (
+    _checkpoint_without_unverifiable_checks, _validate_art_prompt_views, scoped_recheck_issues, unverifiable_check,
+    without_unverifiable_checks,
+)
 from production.models import Project
 from production.seedream import SEEDREAM_MODEL, SEEDREAM_URL
 from production.tasks import GlobalAssets
@@ -608,7 +611,21 @@ def test_image_review_issues_must_cite_an_approved_check(criterion, repaired, se
     ("左颊有浅褐色小痣，靠近鼻翼", "", False),
     ("碎裂后保留5片主碴", "", False),
     ("此刻门缝透出暖光", "", False),
+    ("此刻有暖光从门缝透出", "门缝透出暖光", False),
     ("Usable prop view.", "", False),
+    # Values are compared whole, so a different number never borrows an Idea value as a substring.
+    ("钥匙齿长2mm", "钥匙长度12mm", True),
+    ("边缘透明度0%", "透明度为70%", True),
+    ("痣距鼻翼2cm", "痣距鼻翼1.2cm", True),
+    ("痣距鼻翼1.2厘米", "痣距鼻翼1.2cm", False),
+    ("人物身高1.75米", "衣服采用灰蓝色", True),
+    ("门框宽高比为2:3", "门为深色", True),
+    ("门框宽高比为2：3", "门框比例2:3", False),
+    ("灯光色温偏暖", "灯光柔和偏暖", False),
+    ("戒指内圈刻着“LW·2021”", "戒指内圈刻着“AB”", True),
+    ("银戒内圈刻字“2021”", "铜牌刻有姓名", True),
+    ("戒指内圈刻着“LW·2021”", "她的戒指内圈刻着“LW·2021”。", False),
+    ("银戒内圈刻字2021", "铜牌刻有姓名", True),
 ])
 def test_unverifiable_check_needs_the_idea_to_state_the_exact_value(check, idea, dropped):
     assert unverifiable_check(check, idea) is dropped
@@ -635,6 +652,44 @@ def test_precise_checks_absent_from_the_idea_never_gate_the_image(settings, monk
     assert all(fixed["imageReviewChecks"] == {"prop": ["Usable prop view."]} for _, fixed in runtime.review_inputs)
     assert [event[1] for event in runtime.events if event[0] == "seedream"] == ["Approved key."]
     assert task.state == TaskState.COMPLETED and AssetVersion.objects.get().upload.slot == "r0-prop"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_review_that_only_quotes_removed_checks_approves_the_filtered_draft(settings, monkeypatch, tmp_path):
+    runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
+    runtime.schedule("prop")
+    precise = "钥匙齿长12mm"
+    written = {"views": [{"view": "prop", "prompt": "Approved key.", "checks": ["Usable prop view.", precise],
+                          "baseView": "none"}]}
+    # A review requested before the filter existed can still quote the check it has since removed.
+    runtime.prompt_results[:] = [written, {"decision": "revise", "issues": [
+        prompt_issue(precise, "说明齿长的测量方式。", view="prop"),
+    ]}]
+    runtime.programmed_reviews[:] = [PASS]
+    task = runtime.drive(ExecutionState.SUCCEEDED, task_type="prop_asset")
+
+    assert [event[1] for event in runtime.events if event[0] == "seedream"] == ["Approved key."]
+    [(_, fixed)] = runtime.review_inputs
+    assert fixed["imageReviewChecks"] == {"prop": ["Usable prop view."]}
+    assert task.state == TaskState.COMPLETED
+
+
+def test_legacy_checkpoint_checks_match_the_filtered_repair_draft():
+    precise, kept, idea = "钥匙齿长12mm", "银色钥匙", "一把银色钥匙。"
+    entry = {"view": "prop", "prompt": "Key.", "checks": [kept, precise], "baseView": "none"}
+    legacy = {
+        "approvedPrompts": {"prop": entry}, "previousPrompts": {"prop": entry},
+        "promptWork": {"previousDraft": draft("Key.", precise, view="prop"), "attempt": 1}, "round": 1,
+    }
+    normalized = _checkpoint_without_unverifiable_checks(legacy, idea)
+    assert normalized["approvedPrompts"]["prop"]["checks"] == [kept]
+    assert normalized["previousPrompts"]["prop"]["checks"] == [kept]
+    assert normalized["promptWork"]["previousDraft"]["views"][0]["checks"] == []
+    assert normalized["round"] == 1 and entry["checks"] == [kept, precise]
+    assert _checkpoint_without_unverifiable_checks(normalized, idea) == normalized
+    # The writer copies the old approved checks verbatim; after filtering both sides agree.
+    repair = without_unverifiable_checks({"views": [{**entry, "prompt": "Key, repaired."}]}, idea)
+    _validate_art_prompt_views(repair, {}, normalized)
 
 
 BACK_BEFORE = "左手垂于体后，小指根部朝向镜头一侧，淡粉色烫伤疤痕清晰可见"

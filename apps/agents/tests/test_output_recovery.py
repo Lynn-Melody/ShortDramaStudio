@@ -7,7 +7,9 @@ from django.utils import timezone
 from agent_service import context
 from agent_service.adapters import Evidence
 from agent_service.models import Run
-from agent_service.output_schemas import ART_ASSET_PROMPT, ROLE_VERSIONS, SCRIPT_REVISION_WITH_HANDOFF
+from agent_service.output_schemas import (
+    ART_ASSET_PROMPT, ROLE_VERSIONS, SCRIPT_REVISION_WITH_HANDOFF, TEXT, items, record,
+)
 from agent_service.output_validation import assess, repair_plan, safe_evidence
 from agent_service.worker import Worker
 from test_agent_runtime import activate, harness, post_run, request
@@ -70,6 +72,40 @@ def test_a_misspelled_field_with_one_close_contract_match_is_renamed():
     assert assess(duplicate, schema, "image_reviewer", "global-image-review-v2")[0] is None
     assert assess({"decision": "pass", "issues": []}, schema, "image_reviewer", "global-image-review-v2")[0] == {
         "decision": "pass", "issues": [],
+    }
+
+
+@pytest.mark.parametrize(("wrong", "right"), [
+    ("allocation", "location"),  # a different word that merely contains the field name
+    ("nonacceptance", "acceptance"),  # the opposite meaning
+])
+def test_words_that_only_resemble_a_field_are_not_renamed(wrong, right):
+    schema = ROLE_VERSIONS["image_reviewer"]["global-image-review-v2"]
+    issue = {**{key: value for key, value in REVIEW_ISSUE.items() if key != right}, wrong: REVIEW_ISSUE[right]}
+    assert assess({"decision": "revise", "issues": [issue]}, schema, "image_reviewer", "global-image-review-v2")[0] is None
+
+
+def test_field_names_are_matched_within_their_own_object():
+    asset = record(assetKey=TEXT, title=TEXT)
+    schema = record(assets=items(asset), episode=record(assetKeys=items(TEXT), summary=TEXT))
+    # assetKeys is valid in another object, but the asset object only declares assetKey.
+    raw = {"assets": [{"assetKeys": "door", "title": "门"}], "episode": {"assetKeys": ["door"], "summary": "门外"}}
+    expected = {"assets": [{"assetKey": "door", "title": "门"}], "episode": {"assetKeys": ["door"], "summary": "门外"}}
+    assert assess(raw, schema, "director", "test-v1") == (expected, "")
+    # Two misspellings competing for the same field, or one spelling close to two fields, stay invalid.
+    competing = {"assets": [{"assetKy": "door", "assetKe": "door", "title": "门"}], "episode": expected["episode"]}
+    assert assess(competing, schema, "director", "test-v1")[0] is None
+    close_to_two = record(caption=TEXT, captain=TEXT, other=TEXT)
+    assert assess({"captan": "x", "other": "y"}, close_to_two, "director", "test-v1")[0] is None
+
+
+def test_referenced_definitions_guide_the_rename():
+    schema = {"$defs": {"issue": record(evidence=TEXT, severity=TEXT)},
+              "type": "object", "additionalProperties": False, "required": ["issues"],
+              "properties": {"issues": items({"$ref": "#/$defs/issue"})}}
+    raw = {"issues": [{"evidance": "门缝透光", "severity": "minor"}]}
+    assert assess(raw, schema, "script_reviewer", "test-v1")[0] == {
+        "issues": [{"evidence": "门缝透光", "severity": "minor"}],
     }
 
 

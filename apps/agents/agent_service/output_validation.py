@@ -3,7 +3,6 @@
 import json
 import re
 from copy import deepcopy
-from difflib import SequenceMatcher
 
 from jsonschema import Draft202012Validator
 from referencing.exceptions import Unresolvable
@@ -143,41 +142,70 @@ _KEY_ROLES = ("art_director", "director", "screenwriter", "storyboard_director",
               "image_prompt_reviewer", "image_reviewer")
 
 
-def _schema_keys(schema, names):
-    if isinstance(schema, dict):
-        if isinstance(schema.get("properties"), dict):
-            names.update(schema["properties"])
-        for item in schema.values():
-            _schema_keys(item, names)
-    elif isinstance(schema, list):
-        for item in schema:
-            _schema_keys(item, names)
-    return names
+def _resolve(schema, root):
+    while isinstance(schema, dict) and isinstance(schema.get("$ref"), str) and schema["$ref"].startswith("#/"):
+        target = root
+        for part in schema["$ref"][2:].split("/"):
+            target = target.get(part, {}) if isinstance(target, dict) else {}
+        schema = target
+    return schema if isinstance(schema, dict) else {}
 
 
-def _known_keys(value, names):
-    """Rename a misspelled field only when exactly one unused contract field is a close match."""
+def _branches(schema, root):
+    """The schema and every allOf, oneOf and anyOf branch that applies to the same instance."""
+    schema = _resolve(schema, root)
+    found = [schema]
+    for key in ("allOf", "oneOf", "anyOf"):
+        for branch in schema.get(key, ()):
+            found.extend(_branches(branch, root))
+    return found
+
+
+def _edit_distance(left, right):
+    previous = list(range(len(right) + 1))
+    for i, a in enumerate(left, 1):
+        current = [i]
+        for j, b in enumerate(right, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a != b)))
+        previous = current
+    return previous[-1]
+
+
+def _misspelling(key, name):
+    # Same leading letters and at most two edits; unrelated words such as allocation/location differ early.
+    return (min(len(key), len(name)) >= 6 and key[:3].casefold() == name[:3].casefold()
+            and abs(len(key) - len(name)) <= 2 and _edit_distance(key.casefold(), name.casefold()) <= 2)
+
+
+def _known_keys(value, schema, root):
+    """Rename a misspelled field only to the one unused field its own object contract declares."""
+    branches = _branches(schema, root)
     if isinstance(value, list):
-        return [_known_keys(item, names) for item in value]
+        items = [branch["items"] for branch in branches if isinstance(branch.get("items"), dict)]
+        return [_known_keys(item, {"anyOf": items}, root) for item in value] if items else value
     if not isinstance(value, dict):
         return value
-    renamed = {}
-    for key, item in value.items():
-        if key not in names and len(key) >= 5:
-            matches = [name for name in names if name not in value and name not in renamed
-                       and SequenceMatcher(None, key, name).ratio() >= 0.8]
+    properties = {}
+    for branch in branches:
+        for name, sub in (branch.get("properties") or {}).items():
+            properties.setdefault(name, []).append(sub)
+    claims = {}
+    for key in value:
+        if key not in properties:
+            matches = [name for name in properties if name not in value and _misspelling(key, name)]
             if len(matches) == 1:
-                key = matches[0]
-        if key in renamed:
-            return value
-        renamed[key] = _known_keys(item, names)
-    return renamed
+                claims.setdefault(matches[0], []).append(key)
+    renames = {keys[0]: name for name, keys in claims.items() if len(keys) == 1}
+    return {
+        renames.get(key, key): _known_keys(item, {"anyOf": properties.get(renames.get(key, key), [])}, root)
+        for key, item in value.items()
+    }
 
 
 def _with_known_keys(value, schema, role):
     if role not in _KEY_ROLES or _validator(schema).is_valid(value):
         return value
-    return _known_keys(value, _schema_keys(schema, set()))
+    return _known_keys(value, schema, schema)
 
 
 def _local_value(raw, schema, role, version):
