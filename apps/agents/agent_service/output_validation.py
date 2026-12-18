@@ -138,10 +138,99 @@ def _unwrap(value, expected):
     return None
 
 
+_KEY_ROLES = ("art_director", "director", "screenwriter", "storyboard_director", "script_reviewer",
+              "image_prompt_reviewer", "image_reviewer")
+
+
+def _resolve(schema, root):
+    while isinstance(schema, dict) and isinstance(schema.get("$ref"), str) and schema["$ref"].startswith("#/"):
+        target = root
+        for part in schema["$ref"][2:].split("/"):
+            target = target.get(part, {}) if isinstance(target, dict) else {}
+        schema = target
+    return schema if isinstance(schema, dict) else {}
+
+
+def _fits(branch, value, root):
+    """Whether no discriminating const or enum in the branch contradicts the instance."""
+    if not isinstance(value, dict):
+        return True
+    for name, rule in (_resolve(branch, root).get("properties") or {}).items():
+        rule = _resolve(rule, root)
+        if name in value and ("const" in rule and value[name] != rule["const"]
+                              or "enum" in rule and value[name] not in rule["enum"]):
+            return False
+    return True
+
+
+def _branches(schema, root, value=None):
+    """The schema plus every allOf branch and each oneOf/anyOf branch the instance can still select."""
+    schema = _resolve(schema, root)
+    found = [schema]
+    for branch in schema.get("allOf", ()):
+        found.extend(_branches(branch, root, value))
+    for key in ("oneOf", "anyOf"):
+        for branch in schema.get(key, ()):
+            if _fits(branch, value, root):
+                found.extend(_branches(branch, root, value))
+    return found
+
+
+def _edit_distance(left, right):
+    previous = list(range(len(right) + 1))
+    for i, a in enumerate(left, 1):
+        current = [i]
+        for j, b in enumerate(right, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a != b)))
+        previous = current
+    return previous[-1]
+
+
+def _misspelling(key, name):
+    # Same leading letters and at most two edits; unrelated words such as allocation/location differ early.
+    key, name = key.casefold(), name.casefold()
+    longer, shorter = (key, name) if len(key) >= len(name) else (name, key)
+    if longer.startswith(shorter) and longer[len(shorter):] in ("id", "ids"):
+        return False  # locationId names an identifier, not the location text.
+    return (len(shorter) >= 6 and key[:3] == name[:3] and len(longer) - len(shorter) <= 2
+            and _edit_distance(key, name) <= 2)
+
+
+def _known_keys(value, schema, root):
+    """Rename a misspelled field only to the one unused field its own object contract declares."""
+    branches = _branches(schema, root, value)
+    if isinstance(value, list):
+        items = [branch["items"] for branch in branches if isinstance(branch.get("items"), dict)]
+        return [_known_keys(item, {"anyOf": items}, root) for item in value] if items else value
+    if not isinstance(value, dict):
+        return value
+    properties = {}
+    for branch in branches:
+        for name, sub in (branch.get("properties") or {}).items():
+            properties.setdefault(name, []).append(sub)
+    claims = {}
+    for key in value:
+        if key not in properties:
+            matches = [name for name in properties if name not in value and _misspelling(key, name)]
+            if len(matches) == 1:
+                claims.setdefault(matches[0], []).append(key)
+    renames = {keys[0]: name for name, keys in claims.items() if len(keys) == 1}
+    return {
+        renames.get(key, key): _known_keys(item, {"anyOf": properties.get(renames.get(key, key), [])}, root)
+        for key, item in value.items()
+    }
+
+
+def _with_known_keys(value, schema, role):
+    if role not in _KEY_ROLES or _validator(schema).is_valid(value):
+        return value
+    return _known_keys(value, schema, schema)
+
+
 def _local_value(raw, schema, role, version):
     value = _normalized(raw, schema, role, version)
     if role not in ("art_director", "director", "screenwriter", "storyboard_director", "script_reviewer"):
-        return value
+        return _with_known_keys(value, schema, role)
     validator = _validator(schema)
     if not isinstance(value, dict):
         decoded = _unwrap(value, "object")
@@ -170,7 +259,7 @@ def _local_value(raw, schema, role, version):
         replacement = _unwrap(parent[key], error.validator_value)
         if replacement is not None:
             parent[key] = replacement
-    return _normalized(value, schema, role, version)
+    return _with_known_keys(_normalized(value, schema, role, version), schema, role)
 
 
 def assess(raw, schema, role, step_version):
