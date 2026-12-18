@@ -813,6 +813,45 @@ def test_shot_retry_compacts_an_oversized_previous_draft(harness, settings, role
     assert pinned_run.status == "failed" and pinned_run.error["code"] == "context_limit"
 
 
+@pytest.mark.parametrize("version,decision,severity", [
+    ("series-plan-review-v2", "PASS", None),
+    ("episode-script-review-v3", "REVISE", "major"),
+    ("episode-script-review-v3", "REJECT", "critical"),
+])
+def test_review_completes_only_missing_severity(harness, settings, version, decision, severity):
+    platform, manage, runner = harness
+    issue = {
+        "location": "world", "description": "Unclear rule", "evidence": "Nobody can see.",
+        "impact": "Ambiguous scene", "suggestion": "Name the observer",
+        "acceptance": "Specify who can see", "afterExample": "Mei cannot see.",
+    }
+    review = {
+        "decision": decision, "suggestions": [issue, {**issue, "location": "episodes[1].outline"}],
+        "requiredChanges": [issue] if severity else [],
+    }
+    body = request(activate(manage, "script_reviewer"), platform, role="script_reviewer", stepVersion=version)
+    worker = Worker(platform)
+
+    def execute(response):
+        settings.AGENT_MODEL_REGISTRY["fixed"]["response"] = response
+        accepted = post_run(runner, {**body, "executionId": str(uuid4())})
+        assert worker.tick()
+        return Run.objects.get(pk=accepted["id"])
+
+    saved = execute(review)
+    expected = {
+        "decision": decision, "suggestions": [{**item, "severity": "minor"} for item in review["suggestions"]],
+        "requiredChanges": [{**issue, "severity": severity}] if severity else [],
+    }
+    assert saved.status == "succeeded"
+    assert saved.result["data"] == json.loads(saved.reply) == saved.attempts.get().response == expected
+    assert "severity" not in issue
+    for invalid in ({**issue, "severity": "major"}, {**issue, "severity": None},
+                    {k: v for k, v in issue.items() if k != "evidence"}, "invalid"):
+        failed = execute({**review, "suggestions": [invalid]})
+        assert failed.error["code"] == "invalid_model_output"
+
+
 def test_production_script_review_uses_read_only_contract(harness, settings):
     platform, manage, runner = harness
     contract_path = Path(__file__).resolve().parents[3] / "contracts/script-review-v2.schema.json"
@@ -837,7 +876,7 @@ def test_production_script_review_uses_read_only_contract(harness, settings):
     assert "skills" not in saved.snapshot
     assert "## 分集剧本审核" in saved.snapshot["systemPrompt"]
     assert "## 生产协作规则" in saved.snapshot["systemPrompt"]
-    assert saved.attempts.get(phase="answer").manifest["productionPromptVersion"] == "script-reviewer-v1"
+    assert saved.attempts.get(phase="answer").manifest["productionPromptVersion"] == "script-reviewer-v2"
 
     validator = Draft202012Validator(review_contract)
     assert validator.is_valid(review)
@@ -918,3 +957,152 @@ def test_agent_runtime_openapi_is_current():
     current = Path(__file__).resolve().parents[3] / "contracts/agent-runtime.yaml"
     schema = SchemaGenerator(urlconf="agent_service.run_urls").get_schema(public=True)
     assert current.read_bytes().replace(b"\r\n", b"\n") == OpenApiYamlRenderer().render(schema)
+
+
+def failed_art_turn(harness, settings):
+    platform, manage, runner = harness
+    settings.AGENT_MODEL_REGISTRY["fixed"].update(adapter="http", connection="OFFLINE", lookup=True)
+    body = request(activate(manage, "art_director"), platform, role="art_director",
+                   stepVersion="art-asset-prompt-v1", stepKey="asset-prompt.0.0.write")
+    run = Run.objects.get(pk=post_run(runner, body)["id"])
+    run.status, run.finished_at = "failed", timezone.now()
+    run.error = {"code": "invalid_model_output", "detail": "Legacy error"}
+    run.save()
+    fence = run.receipt.execution
+    fence.frozen = True
+    fence.save()
+    attempt = run.attempts.create(phase="answer", generation=1, state="completed", registered=True, job_id="job")
+    return body, run, attempt
+
+
+def art_raw():
+    return {"views": [{"view": "overview", "baseView": "none", "prompt": "A station", "checks": [],
+                       "referenceVersionId": None}]}
+
+
+@pytest.mark.parametrize("raw", [art_raw(), json.dumps(art_raw()), [art_raw()]])
+def test_stage_and_reuse_old_art_evidence_without_new_call(harness, settings, monkeypatch, raw):
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+
+    _, _, runner = harness
+    body, old, attempt = failed_art_turn(harness, settings)
+    evidence = Evidence("completed", job_id="different", result=art_raw())
+    reads = []
+
+    def lookup(self, key, phase, deadline):
+        reads.append((key, phase))
+        return evidence
+
+    monkeypatch.setattr("agent_service.adapters.HttpAdapter.lookup", lookup)
+    monkeypatch.setattr("agent_service.adapters.HttpAdapter.submit", lambda *a: pytest.fail("must never resubmit"))
+    monkeypatch.setenv("OFFLINE_URL", "http://localhost:1")
+    monkeypatch.setenv("OFFLINE_TOKEN", "offline")
+    args = ["revalidate_agent_outputs", "--project", body["projectId"], "--execution", body["executionId"]]
+    with pytest.raises(CommandError, match="no matching"):
+        call_command(*args, "--apply")
+    evidence = Evidence("completed", job_id="job", result=raw)
+    call_command(*args)
+    attempt.refresh_from_db()
+    assert attempt.raw_response is None
+    call_command(*args, "--apply")
+    call_command(*args, "--apply")
+    assert reads == [(attempt.key, "answer")] * 3
+    retry = {**body, "executionId": str(uuid4())}
+    saved = Run.objects.get(pk=post_run(runner, retry)["id"])
+    assert saved.status == "succeeded" and saved.snapshot["recoveredFrom"] == str(old.id)
+    assert "referenceVersionId" not in saved.result["data"]["views"][0]
+    assert json.loads(saved.reply) == saved.result["data"]
+    assert not saved.attempts.exists() and not Worker(harness[0]).tick()
+    assert runner.post(RUNS, retry, format="json").json()["id"] == str(saved.id)
+    old.refresh_from_db()
+    attempt.refresh_from_db()
+    assert attempt.raw_response == raw and attempt.response is None
+    assert old.status == "failed" and old.reply is None and old.result is None
+
+
+@pytest.mark.parametrize("change", ["prompt", "input", "config", "unfrozen", "job", "step", "bad", "deleted"])
+def test_replay_requires_unchanged_verified_source(harness, settings, change):
+    _, _, runner = harness
+    body, old, attempt = failed_art_turn(harness, settings)
+    attempt.raw_response = art_raw()
+    retry = {**body, "executionId": str(uuid4())}
+    if change == "prompt":
+        retry["prompt"] = "Changed"
+    if change == "step":
+        retry["stepKey"] = "asset-prompt.0.1.write"
+    if change == "input":
+        old.snapshot["fixedInput"] = {"idea": "different"}
+        old.save()
+    if change == "config":
+        old.snapshot["configVersion"] += 1
+        old.save()
+    if change == "unfrozen":
+        fence = old.receipt.execution
+        fence.frozen = False
+        fence.save()
+    if change == "job":
+        attempt.registered = False
+    if change == "bad":
+        attempt.raw_response["views"][0]["referenceVersionId"] = "not-a-uuid"
+    if change == "deleted":
+        old.receipt.deleted_at = timezone.now()
+        old.receipt.save()
+    attempt.save()
+    assert post_run(runner, retry)["status"] == "queued"
+
+
+def test_review_retry_reuses_valid_writer_turn_only(harness):
+    platform, manage, runner = harness
+    draft = request(activate(manage), platform, stepKey="episode-script.draft")
+    original = post_run(runner, draft)
+    assert Worker(platform).tick()
+    review = {**draft, "stepKey": "episode-script.review", "role": "script_reviewer",
+              "sessionName": "review", "agentId": activate(manage, "script_reviewer"),
+              "stepVersion": "episode-script-review-v3", "prompt": "Review this draft"}
+    rejected = Run.objects.get(pk=post_run(runner, review)["id"])
+    assert Worker(platform).tick()
+    rejected.refresh_from_db()
+    assert rejected.status == "failed"
+    fence = rejected.receipt.execution
+    fence.frozen = True
+    fence.save()
+    retry = str(uuid4())
+    replayed = post_run(runner, {**draft, "executionId": retry})
+    assert replayed["status"] == "succeeded" and replayed["turnNo"] == original["turnNo"] + 1
+    assert not Run.objects.get(pk=replayed["id"]).attempts.exists()
+    assert post_run(runner, {**review, "executionId": retry})["status"] == "queued"
+
+
+@pytest.mark.parametrize("change", ["none", "feedback", "stale_turn"])
+def test_retry_maps_only_the_same_sessions_replayed_draft(harness, change):
+    platform, manage, runner = harness
+    draft = request(activate(manage), platform, stepKey="episode-script.draft")
+    first = post_run(runner, draft)
+    assert Worker(platform).tick()
+
+    def revision(turn, note):
+        return {**draft, "stepKey": "episode-script.revise", "stepVersion": "episode-script-revision-v2",
+                "prompt": "Revise\n" + json.dumps({"draftTurn": turn, "review": note}, separators=(",", ":")),
+                "preserveTurns": [turn]}
+
+    failed = Run.objects.get(pk=post_run(runner, revision(first["turnNo"], "keep 1"))["id"])
+    assert Worker(platform).tick()
+    failed.refresh_from_db()
+    assert failed.status == "failed"
+    raw = {"action": "revise", "rationale": "Fix", "draft": {"script": "Edited", "nextEpisodeHandoff": ""}}
+    failed.attempts.update(raw_response=raw, registered=True, job_id="job")
+    fence = failed.receipt.execution
+    fence.frozen = True
+    fence.save()
+    retry = str(uuid4())
+    replay = post_run(runner, {**draft, "executionId": retry})
+    assert replay["status"] == "succeeded" and replay["turnNo"] != first["turnNo"]
+    turn = first["turnNo"] if change == "stale_turn" else replay["turnNo"]
+    body = revision(turn, "keep 2" if change == "feedback" else "keep 1")
+    result = post_run(runner, {**body, "executionId": retry})
+    if change == "none":
+        assert result["status"] == "succeeded" and result["result"]["data"] == raw
+        assert not Run.objects.get(pk=result["id"]).attempts.exists()
+    else:
+        assert result["status"] == "queued"

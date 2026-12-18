@@ -99,6 +99,9 @@ def advance_workflow(request, inputs, checkpoint):
 
     run = _request("GET", f"{AGENT_RUNS_PATH}/{checkpoint['runId']}", request, params=scope)
     if run["status"] in ("failed", "expired"):
+        error = run.get("error") or {}
+        if error.get("code") == "invalid_model_output":
+            return Failed("agent_step_failed", f"{step.key} 输出校验失败。{error['detail'][:500]}")
         return Failed("agent_step_failed", f"Agent step {step.key} did not succeed.")
     if run["status"] != "succeeded":
         return checkpoint

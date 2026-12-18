@@ -121,13 +121,24 @@ def with_summary(run, fallback, request, attempt):
     return answer
 
 
+def format_repair_payload(run, raw, detail):
+    """Ask for a lossless split without sending any history, media or input references."""
+    payload = {
+        "role": run.snapshot["role"], "schema": run.snapshot["schema"],
+        "systemPrompt": "仅把过长的 checks 在现有标点处分成多个可单独核对的条目，每项不超过契约长度。保留标点，逐项拼接必须逐字等于原文。其他字段完全照录。",
+        "prompt": f"根据输出契约拆分过长的核对条目。{detail}",
+        "fixedInput": {"previousAnswer": raw}, "history": [], "summary": None, "inputRefs": [],
+    }
+    return payload if _fits(payload, run.snapshot["model"]) else None
+
+
 def manifest(run, payload, phase, summary=None):
     snapshot = run.snapshot
     used_summary = payload.get("summary")
     return {
         "phase": phase, "configVersion": snapshot["configVersion"], "modelId": snapshot["model"]["id"],
         "productionPromptVersion": snapshot["productionPromptVersion"],
-        "inputRefs": snapshot["inputRefs"], "historyTurns": [row["turnNo"] for row in payload.get("history", [])],
+        "inputRefs": payload.get("inputRefs", snapshot["inputRefs"]), "historyTurns": [row["turnNo"] for row in payload.get("history", [])],
         "summarySourceTurns": sorted({
             turn for item in (payload.get("summary") or {}).get("items", []) for turn in item["sourceTurns"]
         }),
