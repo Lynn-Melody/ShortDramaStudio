@@ -21,7 +21,9 @@ def hold(execution_id, checkpoint, kind, *, subject, context, round):
     """
     execution = Execution.objects.get(pk=execution_id)
     try:
-        configured_scheduler().settle_provider_requests(execution.pk, jobs=execution.provider_jobs)
+        configured_scheduler().settle_provider_requests(
+            execution.pk, jobs=execution.provider_jobs, reservations=execution.provider_reservations,
+        )
     except StateConflict as exc:
         raise DeliveryError("review_hold_unsettled") from exc
     return human_review.await_review(checkpoint, kind, subject=subject, context=context, round=round)

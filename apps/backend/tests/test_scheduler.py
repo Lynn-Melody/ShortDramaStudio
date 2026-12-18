@@ -866,3 +866,19 @@ def test_a_manual_retry_after_a_resumed_failure_continues_from_the_hold(held_sch
     # Both executions after the hold start from the saved checkpoint instead of drafting again.
     assert resumed == [{"drafted": True, "awaiting": True}] * 2
     assert task.checkpoint["workflowResume"] == {"drafted": True, "awaiting": True}
+
+
+def test_a_settlement_from_a_stale_read_cannot_cover_a_new_reservation(held_scheduler):
+    _, task, execution, managed = managed_hold_setup(held_scheduler)
+    assert held_scheduler.reserve_provider_request(execution.id)
+    seen = Execution.objects.get(pk=execution.id)
+    # The Agent service reserves another request between the workflow's read and its settlement.
+    assert held_scheduler.reserve_provider_request(execution.id)
+    with pytest.raises(StateConflict):
+        held_scheduler.settle_provider_requests(
+            execution.id, jobs=seen.provider_jobs, reservations=seen.provider_reservations,
+        )
+    outcome = AwaitReview({"step": 1}, {"kind": "story"})
+    assert held_scheduler.submit_workflow_hold(execution.id, outcome, managed_lease=managed.lease_id) == "applied"
+    task.refresh_from_db()
+    assert (task.hold_reason, task.blocked_reason) == ("", PROVIDER_CHECK)

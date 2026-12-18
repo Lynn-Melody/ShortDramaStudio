@@ -367,23 +367,26 @@ class SelectedSlot(Object):
     selectedSlot = Identifier()
 
 
-# One automatic rework allows two candidates of up to three views each. Every human review round may add one
-# more candidate, and its views and sheet, up to a fixed cap checked before the round is paid for.
+# One automatic rework allows two candidates of up to three views each. Every human decision on the task may
+# pay for one more round (a regenerated front, or a candidate with its views), up to a cap checked at decision time.
 AUTOMATIC_IMAGES, AUTOMATIC_CANDIDATES = 6, 2
 IMAGES_PER_ROUND = 4
 MAX_HUMAN_ROUNDS = 10
-MAX_PRODUCTION_IMAGES = AUTOMATIC_IMAGES + IMAGES_PER_ROUND * MAX_HUMAN_ROUNDS
-MAX_PRODUCTION_CANDIDATES = AUTOMATIC_CANDIDATES + MAX_HUMAN_ROUNDS
+# A character may use its rounds on both the front and a blocked image review.
+MAX_HUMAN_DECISIONS = 2 * MAX_HUMAN_ROUNDS
+MAX_PRODUCTION_IMAGES = AUTOMATIC_IMAGES + IMAGES_PER_ROUND * MAX_HUMAN_DECISIONS
+MAX_PRODUCTION_CANDIDATES = AUTOMATIC_CANDIDATES + MAX_HUMAN_DECISIONS
 FORCE_ADOPT = "force_adopt"
 
 
 class ImageProductionResult(Object):
     images = s.ListField(child=s.DictField(), min_length=1, max_length=MAX_PRODUCTION_IMAGES)
     candidates = s.ListField(child=s.DictField(), min_length=1, max_length=MAX_PRODUCTION_CANDIDATES)
+    humanRounds = s.IntegerField(required=False, min_value=1, max_value=MAX_HUMAN_DECISIONS)
 
     def validate(self, attrs):
         # Records beyond one automatic rework are only valid when people sent the image back.
-        human = sum(1 for candidate in attrs["candidates"] if isinstance(candidate.get("humanReview"), dict))
+        human = attrs.get("humanRounds", 0)
         if (len(attrs["candidates"]) > AUTOMATIC_CANDIDATES + human
                 or len(attrs["images"]) > AUTOMATIC_IMAGES + IMAGES_PER_ROUND * human):
             raise ValidationError("Image production records exceed one automatic rework.")

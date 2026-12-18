@@ -27,6 +27,8 @@ export function ReviewWorkspace({ visible, target, onLocate }: {
   // undefined: follow the first item in the queue; a string: the chosen review; null: none chosen.
   const [selectedId, setSelectedId] = useState<string | null | undefined>(undefined)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  // Submission messages live here, by review, so a detail view remounted by a list refresh still shows them.
+  const [errors, setErrors] = useState<Record<string, string>>({})
 
   const filter = { projectId, kind }
   const list = useInfiniteQuery({
@@ -49,15 +51,22 @@ export function ReviewWorkspace({ visible, target, onLocate }: {
     setSelectedId(target.id)
   }, [target])
 
+  // A submission pins its review, so a queue refresh while it is in flight cannot swap the view away.
+  const submitting = (item: ReviewDetail) => {
+    setSelectedId(current => (current === undefined ? item.id : current))
+    setErrors(({ [item.id]: _, ...rest }) => rest)
+  }
   const decided = (item: ReviewDetail) => {
-    setSelectedId(nextReviewId(items, item.id) ?? undefined)
+    // Move on only if the user is still looking at the review they decided.
+    setSelectedId(current => (current === item.id || current === undefined
+      ? nextReviewId(items, item.id) ?? undefined : current))
     setDrafts(({ [item.id]: _, ...rest }) => rest)
     return afterDecision(client, item.projectId)
   }
-  // Someone else decided first: keep this review on screen with its conflict and saved decision until the user moves on.
-  const conflicted = (item: ReviewDetail) => {
-    setSelectedId(item.id)
-    return afterDecision(client, item.projectId)
+  // Someone else decided first: the review stays on screen with its conflict and saved decision until the user moves on.
+  const failed = (item: ReviewDetail, message: string, conflict: boolean) => {
+    setErrors(current => ({ ...current, [item.id]: message }))
+    return conflict ? afterDecision(client, item.projectId) : Promise.resolve()
   }
   const projectOptions = (projects.data?.results ?? []).filter(item => item.reviewPendingCount > 0 || item.id === projectId)
 
@@ -102,8 +111,14 @@ export function ReviewWorkspace({ visible, target, onLocate }: {
           visible={visible}
           draft={activeId ? drafts[activeId] ?? '' : ''}
           onDraft={text => activeId && setDrafts(current => ({ ...current, [activeId]: text }))}
+          error={activeId ? errors[activeId] ?? null : null}
+          onError={message => activeId && setErrors(current => {
+            const { [activeId]: _, ...rest } = current
+            return message ? { ...rest, [activeId]: message } : rest
+          })}
+          onSubmitting={submitting}
           onDecided={decided}
-          onConflict={conflicted}
+          onFailed={failed}
           onLocate={onLocate}
           empty={list.isSuccess && !items.length}
         />
@@ -129,13 +144,18 @@ function ReviewRow({ item, selected, onSelect }: { item: ReviewItem; selected: b
   )
 }
 
-function ReviewDetailView({ reviewId, visible, draft, onDraft, onDecided, onConflict, onLocate, empty }: {
+function ReviewDetailView({
+  reviewId, visible, draft, onDraft, error, onError, onSubmitting, onDecided, onFailed, onLocate, empty,
+}: {
   reviewId: string | null
   visible: boolean
   draft: string
   onDraft: (text: string) => void
+  error: string | null
+  onError: (message: string | null) => void
+  onSubmitting: (review: ReviewDetail) => void
   onDecided: (review: ReviewDetail) => Promise<void>
-  onConflict: (review: ReviewDetail) => Promise<void>
+  onFailed: (review: ReviewDetail, message: string, conflict: boolean) => Promise<void>
   onLocate: (projectId: string, taskId: string) => void
   empty: boolean
 }) {
@@ -176,8 +196,8 @@ function ReviewDetailView({ reviewId, visible, draft, onDraft, onDecided, onConf
   return (
     <>
       <ReviewContent review={review} />
-      <DecisionPanel review={review} draft={draft} onDraft={onDraft} onDecided={onDecided} onConflict={onConflict}
-        onLocate={onLocate} />
+      <DecisionPanel review={review} draft={draft} onDraft={onDraft} error={error} onError={onError}
+        onSubmitting={onSubmitting} onDecided={onDecided} onFailed={onFailed} onLocate={onLocate} />
     </>
   )
 }
@@ -256,15 +276,17 @@ function JsonView({ node, story = false }: { node: JsonNode; story?: boolean }) 
 
 const DECISION_ORDER: ReviewDecision[] = ['approve', 'force_adopt', 'revise', 'redo', 'keep_blocked']
 
-function DecisionPanel({ review, draft, onDraft, onDecided, onConflict, onLocate }: {
+function DecisionPanel({ review, draft, onDraft, error, onError, onSubmitting, onDecided, onFailed, onLocate }: {
   review: ReviewDetail
   draft: string
   onDraft: (text: string) => void
+  error: string | null
+  onError: (message: string | null) => void
+  onSubmitting: (review: ReviewDetail) => void
   onDecided: (review: ReviewDetail) => Promise<void>
-  onConflict: (review: ReviewDetail) => Promise<void>
+  onFailed: (review: ReviewDetail, message: string, conflict: boolean) => Promise<void>
   onLocate: (projectId: string, taskId: string) => void
 }) {
-  const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const open = review.state === 'pending'
   const allowed = DECISION_ORDER.filter(decision => review.allowedDecisions.includes(decision))
@@ -273,21 +295,21 @@ function DecisionPanel({ review, draft, onDraft, onDecided, onConflict, onLocate
   const submit = async (decision: ReviewDecision) => {
     const problem = validateDecision(decision, draft)
     if (problem) {
-      setError(problem)
+      onError(problem)
       return
     }
     setBusy(true)
-    setError(null)
+    onSubmitting(review)
     try {
       await api.decide(review.id, decision, draft.trim())
       await onDecided(review)
     } catch (exc) {
       if (exc instanceof ApiError) {
         const field = exc.fields.comment?.[0] ?? exc.fields.decision?.[0]
-        setError(conflictMessage(exc.code) ?? field ?? `提交失败：${exc.message}`)
-        if (exc.code === 'review_decided' || exc.code === 'review_stale') await onConflict(review)
+        const conflict = exc.code === 'review_decided' || exc.code === 'review_stale'
+        await onFailed(review, conflictMessage(exc.code) ?? field ?? `提交失败：${exc.message}`, conflict)
       } else {
-        setError(`提交失败：${(exc as Error).message}`)
+        await onFailed(review, `提交失败：${(exc as Error).message}`, false)
       }
     } finally {
       setBusy(false)
@@ -305,7 +327,7 @@ function DecisionPanel({ review, draft, onDraft, onDecided, onConflict, onLocate
             <label htmlFor="review-comment">意见{allowed.some(needsComment) ? '（定向退回、退回重做必填）' : '（选填）'}</label>
             <textarea id="review-comment" rows={6} value={draft} maxLength={COMMENT_MAX + 200}
               aria-invalid={length > COMMENT_MAX} aria-describedby="review-comment-count"
-              onChange={event => { onDraft(event.target.value); setError(null) }}
+              onChange={event => { onDraft(event.target.value); onError(null) }}
               placeholder="写明需要修改的地方，退回时会交给执行者" />
             <div id="review-comment-count" className={`review-count${length > COMMENT_MAX ? ' over' : ''}`}>{length}/{COMMENT_MAX}</div>
             <div className="review-actions" role="group" aria-label="选择结论">

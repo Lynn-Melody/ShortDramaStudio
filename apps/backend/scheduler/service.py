@@ -803,7 +803,8 @@ class Scheduler:
             return False
         # A new reservation invalidates an earlier settlement: the request it authorizes is not settled yet.
         execution.provider_requests_reserved, execution.provider_jobs_checked_at = True, None
-        execution.save(update_fields=["provider_requests_reserved", "provider_jobs_checked_at"])
+        execution.provider_reservations += 1
+        execution.save(update_fields=["provider_requests_reserved", "provider_jobs_checked_at", "provider_reservations"])
         return True
 
     @transaction.atomic
@@ -834,12 +835,17 @@ class Scheduler:
             )
 
     @transaction.atomic
-    def settle_provider_requests(self, execution_id, *, jobs):
-        """Record that a current workflow finished its registered provider requests."""
+    def settle_provider_requests(self, execution_id, *, jobs, reservations=None):
+        """Record that a current workflow finished its registered provider requests.
+
+        ``reservations`` is the reservation count read with ``jobs``. When given, a request reserved after that
+        read makes the settlement stale, even before its job ID is registered.
+        """
         execution = self._locked_execution(execution_id)
         if (not self._current(execution) or execution.state != ExecutionState.ACCEPTED
                 or execution.workflow_accepted_at is None or execution.deadline_at <= _clock()
-                or jobs != execution.provider_jobs):
+                or jobs != execution.provider_jobs
+                or (reservations is not None and reservations != execution.provider_reservations)):
             raise StateConflict("Provider jobs no longer match the current execution")
         execution.provider_jobs_checked_at = _clock()
         execution.save(update_fields=["provider_jobs_checked_at"])

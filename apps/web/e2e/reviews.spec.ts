@@ -16,6 +16,8 @@ class ReviewFake {
   pending = [review('r1', '全剧故事定稿', 9), review('r2', '另一部剧的故事定稿', 3)]
   decided = new Map<string, Decision>()
   posts: string[] = []
+  /** When set, decision responses wait for this promise, so other requests can complete first. */
+  holdDecisions: Promise<void> | null = null
 
   detail(id: string) {
     const item = [...this.pending, review('r1', '全剧故事定稿', 9), review('r2', '另一部剧的故事定稿', 3)]
@@ -46,6 +48,7 @@ class ReviewFake {
     if (decision) {
       const id = decision[1]
       this.posts.push(id)
+      if (this.holdDecisions) await this.holdDecisions
       const body = route.request().postDataJSON() as Decision
       const saved = this.decided.get(id)
       if (saved && saved.decision !== body.decision) {
@@ -98,5 +101,27 @@ test('a review decided elsewhere stays on screen with the conflict and the saved
   // The refreshed queue no longer lists it, yet the view stays until the user picks another review.
   await expect(page.getByRole('complementary', { name: '待审列表' }).getByRole('button')).toHaveCount(1)
   await page.waitForTimeout(500)
+  await expect(page.getByRole('heading', { level: 1, name: '全剧故事定稿' })).toBeVisible()
+})
+
+test('a conflict that returns after the queue refreshed still shows its message and the saved decision', async ({ page }) => {
+  await page.clock.install()
+  const fake = new ReviewFake()
+  await openReviews(page, fake)
+  await expect(page.getByRole('heading', { level: 1, name: '全剧故事定稿' })).toBeVisible()
+
+  let release = () => {}
+  fake.holdDecisions = new Promise(resolve => { release = resolve })
+  fake.decide('r1', { decision: 'approve' })
+  await decisionPanel(page).getByRole('textbox').fill('第二集节奏太慢。')
+  await decisionPanel(page).getByRole('button', { name: '定向退回' }).click()
+  // While the submission is in flight, the 30 s poll refreshes the queue without the review decided elsewhere.
+  await page.clock.runFor(31_000)
+  await expect(page.getByRole('complementary', { name: '待审列表' }).getByRole('button')).toHaveCount(1)
+  await expect(page.getByRole('heading', { level: 1, name: '全剧故事定稿' })).toBeVisible()
+
+  release()
+  await expect(decisionPanel(page).getByText('这项审核已有其他结论')).toBeVisible()
+  await expect(decisionPanel(page).getByText('结论：通过')).toBeVisible()
   await expect(page.getByRole('heading', { level: 1, name: '全剧故事定稿' })).toBeVisible()
 })

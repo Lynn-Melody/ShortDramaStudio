@@ -27,6 +27,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 MANUAL = {"decision": "manual", "issues": [{**SIDE_ISSUE, "view": "prop", "criterion": "结构崩坏"}]}
 UNCITED = {"decision": "revise", "issues": [{**SIDE_ISSUE, "view": "prop", "criterion": "细节偏好"}]}
 FRONT_CHECK = "Full body is visible from the front."
+SIDE_REVISE = {"decision": "revise", "issues": [{**SIDE_ISSUE, "criterion": "结构崩坏"}]}
 
 
 def pending(**filters):
@@ -268,6 +269,34 @@ def test_character_front_is_held_revised_in_place_and_then_fixes_side_and_back(s
     assert version.upload.slot == "r0-sheet" and version.upload.execution_id == task.current_execution_id
     assert task.completion_reason == "" and len(runtime.writer_requests) == 2
     assert list(HumanReview.objects.order_by("round").values_list("decision", flat=True)) == ["revise", "approve"]
+
+
+@pytest.mark.parametrize("revisions", [4, 9])
+def test_many_front_revisions_still_complete_within_the_record_limits(revisions, settings, monkeypatch, tmp_path):
+    runtime = AssetRuntime(settings, monkeypatch, tmp_path)
+    runtime.schedule("character", "characterFront")
+    runtime.programmed_reviews[:] = [SIDE_REVISE, PASS]
+    drive(lambda: pending().exists())
+    for round_no in range(2, revisions + 2):
+        decide("revise", f"Front change {round_no}.")
+        drive(lambda round_no=round_no: pending(round=round_no).exists())
+    decide("approve")
+    drive(completed("character"))
+    production = task_of("character").output["imageProduction"]
+    # Every front, side and back, then the side again after one automatic rework: paid for by the human decisions.
+    assert len(production["images"]) == revisions + 1 + 3 and len(production["candidates"]) == 2
+    assert production["humanRounds"] == revisions + 1
+
+
+def test_records_beyond_one_automatic_rework_need_human_rounds():
+    from contracts import production_v1 as v1
+    from rest_framework.exceptions import ValidationError
+
+    record = {"uploadId": str(uuid4())}
+    assert v1.validated(v1.ImageProductionResult, {"images": [record] * 6, "candidates": [record] * 2})
+    with pytest.raises(ValidationError):
+        v1.validated(v1.ImageProductionResult, {"images": [record] * 7, "candidates": [record]})
+    assert v1.validated(v1.ImageProductionResult, {"images": [record] * 7, "candidates": [record], "humanRounds": 1})
 
 
 @pytest.mark.parametrize("override", [False, True])

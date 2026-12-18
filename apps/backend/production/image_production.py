@@ -107,10 +107,13 @@ def candidate_record(checkpoint):
 
 
 def production_result(checkpoint):
-    return {
+    result = {
         "images": checkpoint["imageProductionRecords"],
         "candidates": [*checkpoint.get("imageProductionCandidates", ()), candidate_record(checkpoint)],
     }
+    # Each human decision on this task may have paid for one more image round, of any review kind.
+    rounds = len(checkpoint.get("humanDecisions", ()))
+    return {**result, "humanRounds": rounds} if rounds else result
 
 
 def production_repair(checkpoint):

@@ -103,6 +103,8 @@ class Execution(models.Model):
     result = models.JSONField(null=True)
     workflow_accepted_at = models.DateTimeField(null=True)
     provider_requests_reserved = models.BooleanField(default=False)
+    # Counts reservations so a settlement can prove it saw every request authorized so far.
+    provider_reservations = models.PositiveIntegerField(default=0)
     provider_jobs = models.JSONField(default=dict)
     provider_jobs_checked_at = models.DateTimeField(null=True)
 
