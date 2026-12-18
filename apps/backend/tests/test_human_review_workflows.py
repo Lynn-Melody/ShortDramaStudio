@@ -50,6 +50,7 @@ class StoryRuntime(AgentRuntime):
         super().__init__(settings, monkeypatch)
         self.art_fails = False
         self.human_revisions = 0
+        self.human_action = "revise"
 
     def request(self, method, url, *, params, json, headers, **options):
         if method == "POST" and json["stepKey"] == "series-plan.human-revise":
@@ -61,7 +62,8 @@ class StoryRuntime(AgentRuntime):
                     "id": str(uuid4()), "agentId": json["agentId"], "sessionId": str(uuid4()), "turnId": str(uuid4()),
                     "turnNo": 2 + self.human_revisions, "status": "succeeded", "deadlineAt": json["deadlineAt"],
                     "error": None, "result": {"schemaVersion": json["stepVersion"], "data": {
-                        "action": "revise", "rationale": "Follow the comment.", "draft": draft,
+                        "action": self.human_action, "rationale": "Follow the comment.",
+                        **({"draft": draft} if self.human_action == "revise" else {}),
                     }},
                 }
                 self.runs[run["id"]] = run
@@ -120,6 +122,19 @@ def test_story_is_held_after_script_review_and_revised_in_the_screenwriters_sess
     visual = Task.objects.get(task_type="series_visual_plan")
     assert visual.input["plan"] == story.output and "humanReview" not in visual.input
     assert not pending().exists() and root.input["humanReview"]["seriesStory"] is True
+
+
+def test_story_human_revision_must_change_the_draft(settings, monkeypatch):
+    settings.HUMAN_REVIEW = frozenset({"seriesStory"})
+    agent = StoryRuntime(settings, monkeypatch)
+    project, _ = create_project(IDEA)
+    agent.scheduler.set_enabled(project.pk, True)
+    agent.drive(lambda: pending().exists())
+    agent.human_action = "retain"
+    decide("revise", "Let Mei choose.")
+    agent.drive(lambda: Task.objects.filter(
+        task_type="series_story", blocked_reason="story_human_revision_retained").exists())
+    assert not pending().exists() and HumanReview.objects.count() == 1
 
 
 def test_story_review_blocks_keep_failing_before_any_hold(settings, monkeypatch):
@@ -318,6 +333,19 @@ def test_force_adopt_registers_the_blocked_candidate(settings, monkeypatch, tmp_
     assert runtime.views() == ["r0-prop"]
 
 
+def test_a_force_adoption_without_its_decided_review_is_refused():
+    from production.completion import _check_force_adoption
+    from scheduler.tasks import PlanError
+
+    class Execution:
+        task_id = uuid4()
+
+    claimed = {"imageProduction": {"candidates": [{"humanReview": {"reviewId": str(uuid4()), "decision": "force_adopt"}}]}}
+    with pytest.raises(PlanError):
+        _check_force_adoption(Execution(), claimed)
+    _check_force_adoption(Execution(), {"imageProduction": {"candidates": [{"review": PASS}]}})
+
+
 @pytest.mark.parametrize(("reviews", "code"), [
     ([MANUAL], "image_review_needs_confirmation"),
     ([UNCITED, UNCITED], "image_review_unverified"),
@@ -335,6 +363,7 @@ def test_keep_blocked_fails_with_the_original_error_and_a_retry_starts_over(
     task = task_of("prop")
     assert task.current_execution.result["error_code"] == code
     assert not AssetVersion.objects.exists() and HumanReview.objects.get().decision == "keep_blocked"
+    assert "workflowResume" not in task.checkpoint
 
     runtime.programmed_reviews[:] = [PASS]
     configured_scheduler().retry(schedule.pk, task.pk)

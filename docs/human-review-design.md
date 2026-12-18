@@ -30,10 +30,10 @@
 
 调度核心新增一种通用能力：「人工挂起」。调度核心不了解审核内容，只负责保管挂起状态、解除挂起和恢复执行。
 
-1. 托管工作流的某一步可以返回 `AwaitReview(hold_key, checkpoint)`。平台在项目锁内校验以下几点：当前执行有效、租约有效、本次执行预留的供应商请求均已结清。校验通过后，在同一事务中完成以下操作：调用生产模块登记审核记录；以 `awaiting_review` 结束本次执行，执行状态为 `succeeded`；把工作流检查点保存到任务的 `checkpoint["workflowResume"]`；任务回到 `waiting`，`hold_reason` 设为 `human_review`。校验不通过时，按无效工作流结果处理。
+1. 托管工作流的某一步可以返回 `AwaitReview(checkpoint, review)`。平台在项目锁内校验以下几点：当前执行有效、租约有效、本次执行预留的供应商请求均已结清。结清后再预留新请求会使结清失效。挂起点必须位于已提交的生成请求全部完成之后。校验通过后，在同一事务中完成以下操作：调用生产模块登记审核记录；以 `awaiting_review` 结束本次执行，执行状态为 `succeeded`；把工作流检查点保存到任务的 `checkpoint["workflowResume"]`；任务回到 `waiting`，`hold_reason` 设为 `human_review`。校验不通过时，按无效工作流结果处理。
 2. `hold_reason` 是独立于 `blocked_reason` 的新字段。任务仍只有四种状态。挂起中的任务不会被领取，没有在途执行，不占并发，也不会超时。`retry()` 对挂起中的任务返回冲突。
 3. `release_hold(schedule_id, task_id, execution_id)` 在项目锁内校验以下几点：任务仍处于挂起状态，且挂起它的就是这次执行。校验通过后清除 `hold_reason`，重置 `waiting_since` 和自动重试计数。挂起不计入失败次数。
-4. 解除挂起后，任务照常被领取。具体任务类再次返回托管工作流调用。平台从 `workflowResume` 初始化本次派发的检查点，并删除该键。工作流根据检查点中的审核编号读取结论，继续推进。Agent 会话按任务和职责复用，所以返工能回到原会话。
+4. 解除挂起后，任务照常被领取。具体任务类再次返回托管工作流调用。平台从 `workflowResume` 初始化本次派发的检查点，并保留该键：恢复的执行失败后手动重试，仍从挂起点继续，并再次执行同一结论，可能再次产生费用。唯一例外是「保持阻塞」：它以原错误失败并通过 `Failed(..., resume=False)` 清除该键，之后的手动重试从头开始。工作流根据检查点中的审核编号读取结论，继续推进。Agent 会话按任务和职责复用，所以返工能回到原会话。
 5. 项目暂停不影响提交结论。项目暂停期间解除挂起的任务，要等项目继续后才会被派发。进度规则不变：挂起不新增子任务，已挂起的叶子任务进度仍为 `0`。
 
 方案选择上考虑过两种替代做法，均未采用：
@@ -51,7 +51,7 @@
 
 审核记录不保存审核人身份，仅用于以下几件事：校验版本、提交去重，以及把意见交回原会话。
 
-提交结论时，生产服务先锁项目行，再校验三点：记录处于 `pending`；任务仍被同一执行挂起；结论属于该节点允许的选项。定向退回和退回重做必须填写意见，长度为 1 到 2000 字。校验通过后，在同一事务中写入结论并调用 `release_hold`。重复提交相同结论时返回已处理；已有其他结论，或审核对象已过期时，返回冲突。
+提交结论时，生产服务先锁项目行，再校验三点：记录处于 `pending`；任务仍被同一执行挂起；结论属于该节点允许的选项。定向退回和退回重做必须填写意见。意见去除首尾空格后不超过 2000 字，超长时接口返回 400 字段错误。校验通过后，在同一事务中写入结论并调用 `release_hold`。重复提交相同结论时返回已处理；已有其他结论，或审核对象已过期时，返回冲突。
 
 ## 公开接口
 
@@ -62,7 +62,7 @@
 | `GET /reviews/summary` | 返回 `pendingCount`、`overdueCount` 和 `remindAfterSeconds`，供顶栏角标轮询 |
 | `GET /reviews` | 待审列表，按创建时间正序，支持按 `projectId`、`kind` 筛选，使用游标分页。每项包含项目名、任务 ID、节点类型、标题、集号和镜号（如有）、人工轮次、创建时间和 `overdue` |
 | `GET /reviews/{reviewId}` | 审核详情。按节点类型返回稿件、候选图的临时读取地址、提示词、验收项、AI 意见和返工记录，以及 `allowedDecisions` |
-| `POST /reviews/{reviewId}/decision` | 提交 `decision` 和 `comment`，成功返回 204。返回 409 时，`review_decided` 表示已有其他结论，`review_stale` 表示审核对象已过期，`review_decision_invalid`、`review_comment_required`、`review_comment_too_long` 表示结论或意见不合规 |
+| `POST /reviews/{reviewId}/decision` | 提交 `decision` 和 `comment`，成功返回 204。返回 409 时，`review_decided` 表示已有其他结论，`review_stale` 表示审核对象已过期，`review_decision_invalid`、`review_comment_required` 表示结论或意见不合规。超长意见返回 400 字段错误 |
 
 现有接口也做相应调整：
 

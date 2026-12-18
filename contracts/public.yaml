@@ -2180,7 +2180,6 @@ components:
       - review_stale
       - review_decision_invalid
       - review_comment_required
-      - review_comment_too_long
       type: string
       description: |-
         * `project_conflict` - project_conflict
@@ -2193,7 +2192,6 @@ components:
         * `review_stale` - review_stale
         * `review_decision_invalid` - review_decision_invalid
         * `review_comment_required` - review_comment_required
-        * `review_comment_too_long` - review_comment_too_long
     Delivery:
       type: object
       properties:
@@ -2406,7 +2404,6 @@ components:
             * `review_stale` - review_stale
             * `review_decision_invalid` - review_decision_invalid
             * `review_comment_required` - review_comment_required
-            * `review_comment_too_long` - review_comment_too_long
       required:
       - detail
     ExecutionProviderJob:
@@ -2872,9 +2869,10 @@ components:
           - type: 'null'
           description: character_front and image_review_override candidate.
         story:
-          oneOf:
-          - {}
-          - type: 'null'
+          type:
+          - object
+          - 'null'
+          additionalProperties: {}
           description: 'series_story: the adopted story draft.'
         prompt:
           type:
@@ -2887,13 +2885,16 @@ components:
             type: string
           description: 'character_front: acceptance items.'
         aiReview:
-          oneOf:
-          - {}
-          - type: 'null'
+          type:
+          - object
+          - 'null'
+          additionalProperties: {}
           description: The AI reviewer's conclusion, when present.
         history:
           type: array
-          items: {}
+          items:
+            type: object
+            additionalProperties: {}
           description: Earlier rounds of this task.
         previousComment:
           type:

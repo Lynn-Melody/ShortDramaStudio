@@ -1,6 +1,6 @@
 """Managed-workflow steps shared by the human review nodes."""
 
-from scheduler.models import Execution, ExecutionState
+from scheduler.models import Execution
 from scheduler.service import StateConflict
 from scheduler.tasks import Failed
 from scheduler.worker import DeliveryError, configured_scheduler
@@ -14,7 +14,11 @@ BLOCKED = "blockedBy"
 
 
 def hold(execution_id, checkpoint, kind, *, subject, context, round):
-    """Settle this execution's finished provider requests, then suspend for a person's decision."""
+    """Settle this execution's finished provider requests, then suspend for a person's decision.
+
+    Call only after every provider request this execution submitted has produced its result: settling
+    declares them finished, and a held task is never checked against its provider again.
+    """
     execution = Execution.objects.get(pk=execution_id)
     try:
         configured_scheduler().settle_provider_requests(execution.pk, jobs=execution.provider_jobs)
@@ -50,11 +54,7 @@ def blocked(checkpoint, failure):
     return {**checkpoint, BLOCKED: {"code": failure.error_code, "message": failure.message}}
 
 
-def keep_blocked(execution_id, review, checkpoint):
-    """Fail with the original error. A manual retry after that starts the workflow over."""
+def keep_blocked(checkpoint):
+    """Fail with the original error and drop the review hold, so a manual retry starts the workflow over."""
     failure = checkpoint[BLOCKED]
-    retried = Execution.objects.filter(
-        task_id=review.task_id, started_at__gt=review.execution.started_at, state=ExecutionState.FAILED,
-        result__error_code=failure["code"],
-    ).exclude(pk=execution_id).exists()
-    return {} if retried else Failed(failure["code"], failure["message"])
+    return Failed(failure["code"], failure["message"], resume=False)

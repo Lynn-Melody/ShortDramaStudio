@@ -385,6 +385,9 @@ class Scheduler:
     def _fail(self, execution, outcome, now, *, retryable=None):
         _validate_failure(outcome)
         task = execution.task
+        if not outcome.resume and WORKFLOW_RESUME in task.checkpoint:
+            task.checkpoint = {key: value for key, value in task.checkpoint.items() if key != WORKFLOW_RESUME}
+            task.save(update_fields=["checkpoint"])
         policy = self.registry.resolve(task.task_type, task.definition_version).retry_policy
         if retryable is None:
             retryable = outcome.error_code in policy.retryable_error_codes
@@ -798,9 +801,9 @@ class Scheduler:
         if (not self._current(execution) or execution.state != ExecutionState.ACCEPTED
                 or execution.workflow_accepted_at is None or execution.deadline_at <= _clock()):
             return False
-        if not execution.provider_requests_reserved:
-            execution.provider_requests_reserved = True
-            execution.save(update_fields=["provider_requests_reserved"])
+        # A new reservation invalidates an earlier settlement: the request it authorizes is not settled yet.
+        execution.provider_requests_reserved, execution.provider_jobs_checked_at = True, None
+        execution.save(update_fields=["provider_requests_reserved", "provider_jobs_checked_at"])
         return True
 
     @transaction.atomic

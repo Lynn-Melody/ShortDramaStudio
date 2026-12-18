@@ -19,7 +19,7 @@ RESOLVED_SCOPES = ("shared", "all", "episode")
 DOCUMENT_KINDS = ("plan", "script", "breakdown")
 ERROR_CODES = ("project_conflict", "project_completed", "retry_unavailable", "provider_check_pending",
                "character_voice_choice_conflict", "review_pending", "review_decided", "review_stale",
-               "review_decision_invalid", "review_comment_required", "review_comment_too_long")
+               "review_decision_invalid", "review_comment_required")
 REVIEW_KINDS = ("series_story", "character_front", "image_review_override")
 REVIEW_DECISIONS = ("approve", "revise", "force_adopt", "redo", "keep_blocked")
 REVIEW_STATES = ("pending", "decided", "superseded")
@@ -446,9 +446,9 @@ class ReviewDetail(ReviewItem):
     costlyDecisions = s.ListField(child=s.ChoiceField(choices=REVIEW_DECISIONS),
                                   help_text="Decisions that start a new paid generation.")
     image = ReviewImage(allow_null=True, help_text="character_front and image_review_override candidate.")
-    story = s.JSONField(allow_null=True, help_text="series_story: the adopted story draft.")
+    story = s.DictField(allow_null=True, help_text="series_story: the adopted story draft.")
     prompt = s.CharField(allow_null=True, help_text="character_front: the approved front prompt.")
     checks = s.ListField(child=s.CharField(), help_text="character_front: acceptance items.")
-    aiReview = s.JSONField(allow_null=True, help_text="The AI reviewer's conclusion, when present.")
-    history = s.ListField(child=s.JSONField(), help_text="Earlier rounds of this task.")
+    aiReview = s.DictField(allow_null=True, help_text="The AI reviewer's conclusion, when present.")
+    history = s.ListField(child=s.DictField(), help_text="Earlier rounds of this task.")
     previousComment = s.CharField(allow_null=True, help_text="The comment that produced this round.")

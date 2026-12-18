@@ -57,6 +57,8 @@ class Completed:
 class Failed:
     error_code: str
     message: str = ""
+    # False discards a saved review-hold checkpoint, so the next retry starts the workflow over.
+    resume: bool = True
 
 
 @dataclass(frozen=True)

@@ -37,7 +37,6 @@ const CONFLICTS: Record<string, string> = {
   review_stale: '审核对象已更新或不再等待审核，页面已刷新为最新状态。',
   review_decision_invalid: '当前审核不允许这个结论，请重新选择。',
   review_comment_required: '这个结论必须填写意见。',
-  review_comment_too_long: `意见不能超过 ${COMMENT_MAX} 字。`,
 }
 
 export function conflictMessage(code: string | undefined) {

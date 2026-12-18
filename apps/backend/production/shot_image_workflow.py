@@ -145,7 +145,7 @@ def _generate_frame(request, execution, inputs, checkpoint, direction, selected)
 def _resume_review(execution, checkpoint):
     review, checkpoint = consume(checkpoint)
     if review.decision == "keep_blocked":
-        return keep_blocked(execution.pk, review, checkpoint)
+        return keep_blocked(checkpoint)
     ruling = {"reviewId": str(review.pk), "round": review.round, "decision": review.decision, "comment": review.comment}
     checkpoint = {key: value for key, value in checkpoint.items() if key != BLOCKED}
     if review.decision == "force_adopt":

@@ -90,7 +90,7 @@ def _state(review):
 
 def review_detail(review):
     context = review.context
-    allowed = list(human_review.DECISIONS[review.kind])
+    allowed = list(human_review.allowed_decisions(review))
     return {
         **_item(review, timezone.now()),
         "state": _state(review),

@@ -817,7 +817,7 @@ def _resume_front(execution, review, checkpoint):
 
 def _resume_override(execution, views, review, checkpoint):
     if review.decision == "keep_blocked":
-        return keep_blocked(execution.pk, review, checkpoint)
+        return keep_blocked(checkpoint)
     ruling = {"reviewId": str(review.pk), "round": review.round, "decision": review.decision, "comment": review.comment}
     checkpoint = {key: value for key, value in checkpoint.items() if key != BLOCKED}
     if review.decision == "force_adopt":

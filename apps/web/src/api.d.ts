@@ -724,10 +724,9 @@ export interface components {
          *     * `review_stale` - review_stale
          *     * `review_decision_invalid` - review_decision_invalid
          *     * `review_comment_required` - review_comment_required
-         *     * `review_comment_too_long` - review_comment_too_long
          * @enum {string}
          */
-        CodeEnum: "project_conflict" | "project_completed" | "retry_unavailable" | "provider_check_pending" | "character_voice_choice_conflict" | "review_pending" | "review_decided" | "review_stale" | "review_decision_invalid" | "review_comment_required" | "review_comment_too_long";
+        CodeEnum: "project_conflict" | "project_completed" | "retry_unavailable" | "provider_check_pending" | "character_voice_choice_conflict" | "review_pending" | "review_decided" | "review_stale" | "review_decision_invalid" | "review_comment_required";
         Delivery: {
             /** Format: uuid */
             id: string;
@@ -821,7 +820,6 @@ export interface components {
              *     * `review_stale` - review_stale
              *     * `review_decision_invalid` - review_decision_invalid
              *     * `review_comment_required` - review_comment_required
-             *     * `review_comment_too_long` - review_comment_too_long
              */
             code?: components["schemas"]["CodeEnum"];
         };
@@ -1046,15 +1044,21 @@ export interface components {
             /** @description character_front and image_review_override candidate. */
             image: components["schemas"]["ReviewImage"] | null;
             /** @description series_story: the adopted story draft. */
-            story: unknown | null;
+            story: {
+                [key: string]: unknown;
+            } | null;
             /** @description character_front: the approved front prompt. */
             prompt: string | null;
             /** @description character_front: acceptance items. */
             checks: string[];
             /** @description The AI reviewer's conclusion, when present. */
-            aiReview: unknown | null;
+            aiReview: {
+                [key: string]: unknown;
+            } | null;
             /** @description Earlier rounds of this task. */
-            history: unknown[];
+            history: {
+                [key: string]: unknown;
+            }[];
             /** @description The comment that produced this round. */
             previousComment: string | null;
         };

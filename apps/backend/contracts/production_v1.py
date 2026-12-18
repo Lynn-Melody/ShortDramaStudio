@@ -367,15 +367,27 @@ class SelectedSlot(Object):
     selectedSlot = Identifier()
 
 
-# Human review rounds add images and candidates beyond the single automatic rework.
-MAX_PRODUCTION_IMAGES = 100
-MAX_PRODUCTION_CANDIDATES = 50
+# One automatic rework allows two candidates of up to three views each. Every human review round may add one
+# more candidate, and its views and sheet, up to a fixed cap checked before the round is paid for.
+AUTOMATIC_IMAGES, AUTOMATIC_CANDIDATES = 6, 2
+IMAGES_PER_ROUND = 4
+MAX_HUMAN_ROUNDS = 10
+MAX_PRODUCTION_IMAGES = AUTOMATIC_IMAGES + IMAGES_PER_ROUND * MAX_HUMAN_ROUNDS
+MAX_PRODUCTION_CANDIDATES = AUTOMATIC_CANDIDATES + MAX_HUMAN_ROUNDS
 FORCE_ADOPT = "force_adopt"
 
 
 class ImageProductionResult(Object):
     images = s.ListField(child=s.DictField(), min_length=1, max_length=MAX_PRODUCTION_IMAGES)
     candidates = s.ListField(child=s.DictField(), min_length=1, max_length=MAX_PRODUCTION_CANDIDATES)
+
+    def validate(self, attrs):
+        # Records beyond one automatic rework are only valid when people sent the image back.
+        human = sum(1 for candidate in attrs["candidates"] if isinstance(candidate.get("humanReview"), dict))
+        if (len(attrs["candidates"]) > AUTOMATIC_CANDIDATES + human
+                or len(attrs["images"]) > AUTOMATIC_IMAGES + IMAGES_PER_ROUND * human):
+            raise ValidationError("Image production records exceed one automatic rework.")
+        return attrs
 
 
 def force_adopted(candidate):

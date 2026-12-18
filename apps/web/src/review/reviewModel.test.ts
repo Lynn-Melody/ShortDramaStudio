@@ -30,7 +30,7 @@ test('decision labels follow the review design', () => {
 })
 
 test('conflict codes map to messages and unknown codes do not', () => {
-  for (const code of ['review_decided', 'review_stale', 'review_decision_invalid', 'review_comment_required', 'review_comment_too_long']) {
+  for (const code of ['review_decided', 'review_stale', 'review_decision_invalid', 'review_comment_required']) {
     expect(conflictMessage(code)).toBeTruthy()
   }
   expect(conflictMessage('project_conflict')).toBeUndefined()

@@ -8,6 +8,7 @@ from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 
+from contracts import production_v1 as v1
 from scheduler.models import Schedule
 from scheduler.tasks import AwaitReview, PlanError
 from scheduler.worker import configured_scheduler
@@ -23,6 +24,8 @@ DECISIONS = {
 }
 NEEDS_COMMENT = frozenset({"revise", "redo"})
 MAX_COMMENT = 2000
+# Paid image rounds a person may request for one task; production records are bounded by the same number.
+MAX_IMAGE_ROUNDS = v1.MAX_HUMAN_ROUNDS
 
 
 class ReviewConflict(Exception):
@@ -83,14 +86,22 @@ def decided_review(checkpoint):
     return review
 
 
+def allowed_decisions(review):
+    """Image reviews stop offering paid rework once a task has used its rounds."""
+    allowed = DECISIONS[review.kind]
+    if review.kind != HumanReview.Kind.SERIES_STORY and review.round >= MAX_IMAGE_ROUNDS:
+        allowed = tuple(decision for decision in allowed if decision not in NEEDS_COMMENT)
+    return allowed
+
+
 def _validated(review, decision, comment):
-    if decision not in DECISIONS[review.kind]:
+    if decision not in allowed_decisions(review):
         raise ReviewConflict("review_decision_invalid", "该审核不支持这个结论。")
     comment = (comment or "").strip()
     if decision in NEEDS_COMMENT and not comment:
         raise ReviewConflict("review_comment_required", "退回时请填写意见。")
     if len(comment) > MAX_COMMENT:
-        raise ReviewConflict("review_comment_too_long", f"意见不能超过 {MAX_COMMENT} 字。")
+        raise ValueError("The serializer bounds comments")
     return comment
 
 

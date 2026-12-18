@@ -90,7 +90,6 @@ def test_revise_then_approve_records_each_round_and_resumes_the_workflow(held, s
 @pytest.mark.parametrize(("decision", "comment", "code"), [
     ("force_adopt", "", "review_decision_invalid"),
     ("revise", "   ", "review_comment_required"),
-    ("revise", "x" * 2001, "review_comment_too_long"),
 ])
 def test_invalid_decisions_leave_the_task_held(held, scheduler, decision, comment, code):
     project, task, _ = held
@@ -129,3 +128,15 @@ def test_new_projects_freeze_the_enabled_review_nodes(settings):
     assert replay.input["humanReview"]["seriesStory"] is True
     assert human_review.enabled(root.input, "seriesStory")
     assert not human_review.enabled({}, "seriesStory")
+
+
+def test_image_reviews_stop_offering_paid_rework_after_the_round_cap(held, scheduler):
+    project, task, _ = held
+    review = HumanReview.objects.get(task=task)
+    HumanReview.objects.filter(pk=review.pk).update(kind="image_review_override", round=human_review.MAX_IMAGE_ROUNDS)
+    review.refresh_from_db()
+    assert human_review.allowed_decisions(review) == ("force_adopt", "keep_blocked")
+    with pytest.raises(human_review.ReviewConflict) as conflict:
+        human_review.decide(project, review.pk, "redo", "再来一次", scheduler=scheduler)
+    assert conflict.value.code == "review_decision_invalid"
+    human_review.decide(project, review.pk, "keep_blocked", scheduler=scheduler)

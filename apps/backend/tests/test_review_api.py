@@ -1,8 +1,11 @@
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+import jsonschema
 import pytest
+import yaml
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -91,6 +94,7 @@ def test_queue_detail_and_decision_release_the_task(api, held, settings):
     assert decide(api, review.pk, 400, decision="maybe")["decision"]
     assert decide(api, review.pk, 409, decision="revise", comment=" ")["code"] == "review_comment_required"
     assert decide(api, review.pk, 409, decision="force_adopt")["code"] == "review_decision_invalid"
+    assert decide(api, review.pk, 400, decision="revise", comment="x" * 2001)["comment"]
     decide(api, review.pk, decision="approve")
     decide(api, review.pk, decision="approve")
     assert decide(api, review.pk, 409, decision="revise", comment="再改")["code"] == "review_decided"
@@ -128,6 +132,28 @@ def test_overdue_paused_and_image_reviews(api, held, settings):
     # A decision on a paused project is saved, and the task stays unclaimed until resume.
     decide(api, review.pk, decision="revise", comment="发色再浅一些")
     assert human_review.pending().count() == 0
+
+
+def openapi_validator(name):
+    """Validate a response body against the committed public contract, resolving component references."""
+    spec = yaml.safe_load((Path(__file__).resolve().parents[3] / "contracts/public.yaml").read_text(encoding="utf-8"))
+    schema = {**spec["components"]["schemas"][name], "components": spec["components"]}
+    return jsonschema.Draft202012Validator(schema)
+
+
+@pytest.mark.parametrize("kind", ["series_story", "character_front", "image_review_override"])
+def test_review_details_match_the_published_schema(api, held, kind):
+    _, task, _ = held
+    review = HumanReview.objects.get(task=task)
+    context = {"story": {"title": "雨夜"}, "aiReview": {"decision": "pass", "issues": []}} if kind == "series_story" else {
+        "title": "林夏", "aiReview": None, "history": [{"source": "human", "decision": "redo"}],
+    }
+    HumanReview.objects.filter(pk=review.pk).update(kind=kind, context=context)
+    detail = get(api, f"{REVIEWS}/{review.pk}")
+    assert (detail["story"] is None) == (kind != "series_story")
+    openapi_validator("ReviewDetail").validate(detail)
+    openapi_validator("ReviewList").validate(get(api, REVIEWS))
+    openapi_validator("ReviewSummary").validate(get(api, f"{REVIEWS}/summary"))
 
 
 def test_unknown_or_retired_reviews_are_not_found(api, held):

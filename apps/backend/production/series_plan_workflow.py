@@ -127,8 +127,10 @@ def series_story_step(request, inputs, checkpoint):
         prompt = _prompt(HUMAN_REVISION, draftTurn=story["draftTurn"], humanComment=checkpoint["humanComment"])
         return AgentStep(HUMAN_REVISE, "screenwriter", "series-plan-revision-v1", prompt, (story["draftTurn"],))
     revision = results[HUMAN_REVISE]
-    if revision["data"]["action"] == "revise":
-        story = {**story, "draftTurn": revision["turnNo"], "draft": revision["data"]["draft"]}
+    if revision["data"]["action"] != "revise":
+        # The producer asked for a change; holding the unchanged draft again would only cost another review round.
+        return Failed("story_human_revision_retained", "编剧未按人工意见修改故事稿。")
+    story = {**story, "draftTurn": revision["turnNo"], "draft": revision["data"]["draft"]}
     rest = {key: value for key, value in rest.items() if key != "humanComment"}
     rest["results"] = {key: value for key, value in results.items() if key != HUMAN_REVISE}
     return _story_hold(request, rest, story)
