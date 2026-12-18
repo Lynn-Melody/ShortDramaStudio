@@ -6,6 +6,7 @@ from contracts import production_v1 as v1
 from scheduler.tasks import BaseTask, Failed, RetryPolicy
 
 from .completion import record_workflow_completion
+from .human_review import record_hold
 
 
 class WorkflowLeaf(BaseTask):
@@ -44,6 +45,7 @@ class EpisodeBreakdown(WorkflowLeaf):
 
 class VisualAsset(WorkflowLeaf):
     metadata = ("assetPromptAgents", "characterDesign", "designReferences", "imageProduction")
+    hold_handler = staticmethod(record_hold)
 
     def on_init(self):
         v1.validated(v1.GlobalVisualAssetInput, self.input)
@@ -76,6 +78,7 @@ class CharacterVoice(BaseTask):
 
 class ShotImage(WorkflowLeaf):
     task_type = "shot_image"
+    hold_handler = staticmethod(record_hold)
     metadata = ("shotImageAgents", "shotDesignContext", "imageProduction")
 
     def on_workflow_result(self, result):

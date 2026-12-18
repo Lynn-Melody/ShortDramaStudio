@@ -4,6 +4,7 @@ from contracts import production_v1 as v1
 from scheduler.tasks import BaseTask, Failed, RetryPolicy
 
 from .completion import publish_series_plan
+from .human_review import record_hold
 
 
 class ProductionTask(BaseTask):
@@ -33,6 +34,7 @@ class PlanningPhase(ProductionTask):
 class SeriesStory(PlanningPhase):
     task_type = "series_story"
     output_contract = v1.SeriesStoryData
+    hold_handler = staticmethod(record_hold)
 
 
 class SeriesVisualPlan(PlanningPhase):
