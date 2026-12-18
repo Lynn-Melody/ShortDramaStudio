@@ -87,7 +87,19 @@ const KEY_LABELS: Record<string, string> = {
   role: '定位', arc: '人物弧光', goal: '目标', conflict: '冲突', hook: '钩子', beats: '情节节点',
   verdict: '结论', issues: '问题', issue: '问题', reason: '原因', reasons: '原因', comment: '意见',
   severity: '严重程度', passed: '是否通过', approved: '是否通过', round: '轮次', decision: '结论',
+  profile: '人物设定', view: '视图', criterion: '验收项', acceptance: '验收要求', attempt: '次序', source: '来源',
+  kind: '类型', uploadId: '图片编号', quote: '引用', voiceDescription: '声线',
 }
+
+/** Known enum values the reviewers and the platform write, shown in Chinese. */
+const VALUE_LABELS: Record<string, string> = {
+  pass: '通过', revise: '返工', reject: '否决', approve: '通过', redo: '退回重做', force_adopt: '强制采用',
+  keep_blocked: '保持阻塞', upstream_conflict: '上游冲突', image_review: 'AI 成图审核', human: '人工审核',
+  human_review: '人工审核', all: '全部视图', front: '正面', side: '侧面', back: '背面', overview: '全貌',
+  reverse: '反向', frame: '首帧', minor: '轻微', major: '严重', critical: '致命',
+  series_story: '全剧故事定稿', character_front: '人物正面基准', image_review_override: '成图审核裁决',
+}
+const ENUM_KEYS = new Set(['decision', 'verdict', 'source', 'view', 'severity', 'kind'])
 
 /** A readable label for a JSON key: known keys get a Chinese name, others are spaced out from camelCase or snake_case. */
 export function humanizeKey(key: string) {
@@ -109,11 +121,16 @@ export function jsonTree(value: unknown, depth = 0): JsonNode {
   if (typeof value === 'boolean') return { kind: 'text', text: value ? '是' : '否' }
   if (typeof value !== 'object') return { kind: 'text', text: String(value) }
   if (depth >= MAX_DEPTH) return { kind: 'text', text: JSON.stringify(value) }
-  if (Array.isArray(value)) return { kind: 'list', items: value.map(item => jsonTree(item, depth + 1)) }
+  if (Array.isArray(value)) {
+    if (!value.length) return { kind: 'text', text: '无' }
+    return { kind: 'list', items: value.map(item => jsonTree(item, depth + 1)) }
+  }
   return {
     kind: 'fields',
     fields: Object.entries(value as Record<string, unknown>).map(([key, item]) => ({
-      key, label: humanizeKey(key), value: jsonTree(item, depth + 1),
+      key, label: humanizeKey(key),
+      value: typeof item === 'string' && ENUM_KEYS.has(key) && VALUE_LABELS[item]
+        ? { kind: 'text', text: VALUE_LABELS[item] } : jsonTree(item, depth + 1),
     })),
   }
 }

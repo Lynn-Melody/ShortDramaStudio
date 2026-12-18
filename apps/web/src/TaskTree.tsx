@@ -82,10 +82,12 @@ export function TaskTree({ project, onShowOutputs, locate: request, onLocated, o
   // Restore the level's saved viewport, or fit when it is first shown. Polling keeps the user's view.
   // Only data for the level being shown may fit or restore, so a previous level's tree cannot leak in.
   const levelData = tree.data && (current === null ? tree.data.view === 'running' : tree.data.rootTaskId === current)
+  // `view` is a dependency so re-entering the level already shown (e.g. locating a task in it) restores a viewport.
+  const viewMissing = view === null
   useEffect(() => {
-    if (!levelData || !size.width) return
+    if (!levelData || !size.width || !viewMissing) return
     setView(existing => existing ?? savedViews.get(key) ?? fitViewport(layout, size.width, size.height))
-  }, [levelData, key, layout, size])
+  }, [levelData, key, layout, size, viewMissing])
 
   useEffect(() => {
     if (!focusTarget || !view) return

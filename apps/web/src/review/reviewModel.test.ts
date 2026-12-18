@@ -79,7 +79,13 @@ test('free-form story JSON becomes labelled nodes without failing on odd shapes'
   expect(tree.fields[2].value).toEqual({ kind: 'list', items: [{ kind: 'fields', fields: [{ key: 'name', label: '名称', value: { kind: 'text', text: '林' } }] }] })
   expect(tree.fields[4].value).toEqual({ kind: 'text', text: '是' })
   expect(jsonTree('plain')).toEqual({ kind: 'text', text: 'plain' })
-  expect(jsonTree([])).toEqual({ kind: 'list', items: [] })
+  expect(jsonTree([])).toEqual({ kind: 'text', text: '无' })
+  expect(jsonTree({ decision: 'pass', view: 'front', comment: 'pass' })).toEqual({ kind: 'fields', fields: [
+    { key: 'decision', label: '结论', value: { kind: 'text', text: '通过' } },
+    { key: 'view', label: '视图', value: { kind: 'text', text: '正面' } },
+    { key: 'comment', label: '意见', value: { kind: 'text', text: 'pass' } },
+  ] })
+  expect(humanizeKey('profile')).toBe('人物设定')
   expect(humanizeKey('episodes')).toBe('分集大纲')
 })
 
