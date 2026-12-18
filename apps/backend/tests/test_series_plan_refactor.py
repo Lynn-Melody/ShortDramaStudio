@@ -215,6 +215,70 @@ def test_art_plan_with_one_shot_specs_is_revised_once_in_the_same_session(settin
     assert Task.objects.get(task_type="global_assets").input["assets"] == agent.art_revision["assets"]
 
 
+@pytest.mark.django_db(transaction=True)
+def test_identical_looking_characters_keep_separate_profiles_in_one_art_revision(settings, monkeypatch):
+    agent = AgentRuntime(settings, monkeypatch)
+    agent.art_fails = False
+    twin = {"name": "Mirror Mei", "profile": "Looks identical to Mei."}
+    agent.revision["draft"] = {**STORY, "characters": [*STORY["characters"], twin]}
+    scene = {"assetKey": "station", "kind": "scene", "title": "Station", "description": "Empty station"}
+    agent.art = {**VISUAL, "assets": [scene], "visualGuide": "A cool tone #112233"}
+    mirror = {**DESIGN, "name": twin["name"], "characterId": "mirror"}
+    costumes = [{"assetKey": "look:" + person["characterId"], "title": person["name"], "kind": "character",
+                 "characterId": person["characterId"], "description": "Grey jacket"} for person in [DESIGN, mirror]]
+    agent.art_revision = {**VISUAL, "characterDesigns": [DESIGN, mirror], "assets": [scene, *costumes]}
+    project, _ = create_project(IDEA)
+    agent.scheduler.set_enabled(project.pk, True)
+    agent.drive(lambda: Task.objects.filter(task_type="global_assets").exists())
+
+    art, revision = [request for request, _ in agent.receipts.values()][-2:]
+    assert agent.steps()[-2:] == ["series-plan.art", "series-plan.art-revise"]
+    assert json.loads(art["prompt"].split("\n", 1)[1])["characterNames"] == ["Mei", "Mirror Mei"]
+    assert revision["sessionName"] == art["sessionName"] and revision["preserveTurns"] == [1]
+    feedback = json.loads(revision["prompt"].split("\n", 1)[1])
+    assert feedback["missingCharacters"] == ["Mirror Mei"]
+    assert feedback["draftTurn"] == 1 and "Grey jacket" not in revision["prompt"]
+    assert feedback["findings"][0]["text"] == "#112233"
+    project.refresh_from_db()
+    assert project.plan["characterDesigns"] == [DESIGN, mirror]
+    assert project.plan["assets"] == [scene, *costumes]
+
+
+def test_missing_profiles_are_reported_once_even_when_idea_names_them_and_findings_are_full():
+    inputs = {"idea": "Mei", "plan": STORY}
+    draft = {**VISUAL, "characterDesigns": [], "visualGuide": " ".join(f"{i}cm" for i in range(20))}
+    results = {"art": {"turnNo": 7, "data": draft}}
+    step = visual_step(results, inputs)
+    assert step.key == "art-revise" and step.preserve == (7,)
+    assert json.loads(step.prompt.split("\n", 1)[1])["missingCharacters"] == ["Mei"]
+    failed = visual_step({**results, "art-revise": {"data": draft}}, inputs)
+    assert failed.error_code == "invalid_series_art" and "Mei" in failed.message
+
+
+@pytest.mark.parametrize("change", ["rename", "drop", "new_prop", "new_character", "reassign", "extra_costume"])
+def test_profile_repair_cannot_replace_identities_or_expand_unrelated_inventory(change):
+    inputs = {"idea": IDEA, "plan": {"characters": [{"name": "Mei"}, {"name": "Twin"}]}}
+    costume = {"assetKey": "uniform", "kind": "character", "title": "Uniform",
+               "characterId": "mei", "description": "Grey"}
+    original = {**VISUAL, "assets": [costume]}
+    other = {**DESIGN, "characterId": "twin", "name": "Twin"}
+    fixed = deepcopy({**original, "characterDesigns": [DESIGN, other]})
+    if change == "rename":
+        fixed["assets"][0]["title"] = "Different"
+    if change == "drop":
+        fixed["assets"] = []
+    if change == "new_prop":
+        fixed["assets"].append({"assetKey": "extra", "kind": "prop", "title": "Key", "description": "Old key"})
+    if change == "new_character":
+        fixed["characterDesigns"].append({**DESIGN, "characterId": "other", "name": "Other"})
+    if change == "reassign":
+        fixed["assets"][0]["characterId"] = "twin"
+    if change == "extra_costume":
+        fixed["assets"].append({**costume, "assetKey": "extra"})
+    outcome = visual_step({"art": {"turnNo": 1, "data": original}, "art-revise": {"data": fixed}}, inputs)
+    assert outcome.error_code == "series_art_revision_inventory_changed"
+
+
 @pytest.mark.parametrize("assets", [
     [],
     [{"assetKey": "prop:other", "kind": "prop", "title": "Clue", "description": "An old key."}],

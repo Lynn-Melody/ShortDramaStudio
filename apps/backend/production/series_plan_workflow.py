@@ -118,20 +118,32 @@ def art_plan_findings(idea, plan, art):
     return findings
 
 
-def _visual_design(data, inputs):
-    data = validated(SeriesVisualPlanData, data)
-    names = {person["name"] for person in inputs.get("plan", {}).get("characters", ())}
-    if not names <= {design["name"] for design in data["characterDesigns"]}:
-        raise ValidationError("Each adopted main character must have a visual design.")
-    return data
+def _design_ids(plan):
+    return {design["name"]: design["characterId"] for design in plan["characterDesigns"]}
 
 
-def _visual_identities(plan):
-    return (
-        sorted((asset["assetKey"], asset["kind"], asset["title"], asset.get("characterId", ""))
-               for asset in plan["assets"]),
-        sorted((design["characterId"], design["name"]) for design in plan.get("characterDesigns", ())),
-    )
+def _asset_identities(plan):
+    return {asset["assetKey"]: (asset["kind"], asset["title"], asset.get("characterId"))
+            for asset in plan["assets"]}
+
+
+def _keeps_inventory(original, revised, names, missing):
+    before, after = _design_ids(original), _design_ids(revised)
+    assets, current = _asset_identities(original), _asset_identities(revised)
+    if not missing:
+        return before == after and assets == current
+    if not before.items() <= after.items() or after.keys() != before.keys() | set(missing):
+        return False
+    if not assets.items() <= current.items():
+        return False
+    # Only a profile repair can add the first look for an adopted character.
+    available = {after[name] for name in names} - {owner for _, _, owner in assets.values()}
+    for key in current.keys() - assets.keys():
+        kind, _, owner = current[key]
+        if kind != "character" or owner not in available:
+            return False
+        available.remove(owner)
+    return True
 
 
 def visual_step(results, inputs):
@@ -142,21 +154,39 @@ def visual_step(results, inputs):
 
 
 def _visual_step(results, inputs):
+    plan = inputs.get("plan", {})
+    names = [person["name"] for person in plan.get("characters", ())]
+    if "art" not in results:
+        return AgentStep(
+            "art", "art_director", ART_PLAN_V2,
+            _prompt("交付完整全剧视觉规划。按 characterNames 逐名填写 characterDesigns，原样保留姓名，"
+                    "每人使用不同的 characterId。同貌角色分别建档，按采用稿保持外观一致。"
+                    "为出镜人物在 assets 中列出人物造型，kind 为 character，characterId 对应本人档案。",
+                    characterNames=names),
+        )
+
+    art = validated(SeriesVisualPlanData, results["art"]["data"])
+    designs = _design_ids(art)
+    missing = [name for name in names if name not in designs]
     if "art-revise" in results:
-        revised = _visual_design(results["art-revise"]["data"], inputs)
-        original = results["art"]["data"]
-        if _visual_identities(original) != _visual_identities(revised):
+        revised = validated(SeriesVisualPlanData, results["art-revise"]["data"])
+        revised_ids = _design_ids(revised)
+        absent = [name for name in names if name not in revised_ids]
+        if absent:
+            return Failed("invalid_series_art", "全剧视觉规划修订稿仍缺少人物档案：" + "、".join(absent))
+        if not _keeps_inventory(art, revised, names, missing):
             return Failed("series_art_revision_inventory_changed", "美术返工改变了已规划的素材清单。")
         return Completed(revised)
-    if "art" in results:
-        art = _visual_design(results["art"]["data"], inputs)
-        findings = art_plan_findings(inputs["idea"], inputs.get("plan", {}), art)
-        if not findings:
-            return Completed(art)
-        turn = results["art"]["turnNo"]
-        return AgentStep(
-            "art-revise", "art_director", ART_PLAN_V2,
-            _prompt("根据 draftTurn 和 findings 定向改写，交付完整视觉规划。", draftTurn=turn, findings=findings),
-            (turn,),
-        )
-    return AgentStep("art", "art_director", ART_PLAN_V2, "交付本项目的完整全剧视觉规划。")
+
+    findings = art_plan_findings(inputs["idea"], plan, art)
+    if not findings and not missing:
+        return Completed(art)
+    turn = results["art"]["turnNo"]
+    instruction = "根据 draftTurn 和 findings 定向改写，保留已有角色、素材标识和归属，交付完整视觉规划。"
+    feedback = {"draftTurn": turn, "findings": findings}
+    if missing:
+        instruction += ("逐名补齐 missingCharacters 中的人物档案，姓名照录，使用新的唯一 characterId。"
+                        "同貌角色分别建档并保持外观一致。仅可为采用稿中尚无造型的出镜角色各补一项"
+                        "kind 为 character 的人物素材，使用该角色的 characterId。")
+        feedback.update(missingCharacters=missing, characterNames=names)
+    return AgentStep("art-revise", "art_director", ART_PLAN_V2, _prompt(instruction, **feedback), (turn,))
