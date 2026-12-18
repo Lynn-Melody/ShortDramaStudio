@@ -21,6 +21,12 @@ PROVIDER_CHECK = "provider_jobs_unverified"
 INVALID_WORKFLOW_RESULT = "invalid_workflow_result"
 REVIEW_PENDING = "review_pending"
 HOLD_UNSETTLED = "review_hold_unsettled"
+# Provider requests as of the managed workflow's last persisted checkpoint, kept on its dispatch.
+PROVIDER_SNAPSHOT = "providerSnapshot"
+
+
+def _provider_snapshot(execution):
+    return {"jobs": execution.provider_jobs, "reservations": execution.provider_reservations}
 WORKFLOW_RESUME = "workflowResume"
 
 
@@ -527,6 +533,8 @@ class Scheduler:
                 if not _valid_key(outcome.name):
                     raise PlanError("Invalid workflow name")
                 payload = {"name": outcome.name, "input": _json_object(outcome.input)}
+                if outcome.managed:
+                    payload[PROVIDER_SNAPSHOT] = _provider_snapshot(execution)
                 if outcome.managed and WORKFLOW_RESUME in task.checkpoint:
                     # Executions after a review hold, including manual retries, continue where it suspended.
                     payload["checkpoint"] = task.checkpoint[WORKFLOW_RESUME]
@@ -597,6 +605,10 @@ class Scheduler:
         if now >= execution.deadline_at or not self._leased(current, dispatch.lease_id) or now >= current.lease_until:
             return
         current.payload["checkpoint"] = _json_object(checkpoint)
+        if not retry:
+            # Durable with an advanced checkpoint. A retried or redelivered step keeps comparing against it, so a
+            # request reserved meanwhile is never absorbed by reading the latest count again.
+            current.payload[PROVIDER_SNAPSHOT] = _provider_snapshot(execution)
         current.failures = current.failures + 1 if retry else 0
         policy = self.registry.resolve(execution.task.task_type, execution.task.definition_version).retry_policy
         delay = policy.delay(current.failures) if retry else timedelta(seconds=1)
@@ -735,15 +747,24 @@ class Scheduler:
             if execution.deadline_at <= now:
                 self._expire(execution, now)
                 return "expired"
-            unsettled = (
-                (execution.provider_requests_reserved or execution.provider_jobs)
-                and execution.provider_jobs_checked_at is None
-            )
+            # The workflow holds only after the steps that made its provider requests finished and were persisted,
+            # so the snapshot taken with that checkpoint covers every finished request. Anything reserved or
+            # registered since may still be running: fail for a provider check rather than hand it to a person.
+            seen = managed.payload.get(PROVIDER_SNAPSHOT) or {"jobs": {}, "reservations": 0}
+            if seen != _provider_snapshot(execution):
+                execution.provider_jobs_checked_at = None
+                execution.save(update_fields=["provider_jobs_checked_at"])
+                self._fail(execution, Failed(
+                    HOLD_UNSETTLED, "Provider requests changed after the workflow's last checkpoint.",
+                ), now, retryable=False)
+                self._deliver(managed, now)
+                return "applied"
+            if execution.provider_requests_reserved or execution.provider_jobs:
+                execution.provider_jobs_checked_at = now
+                execution.save(update_fields=["provider_jobs_checked_at"])
             try:
                 if task_class.hold_handler is None:
                     raise PlanError("This task type cannot hold for review")
-                if unsettled:
-                    raise PlanError("Provider requests must be settled before a hold")
                 checkpoint = _json_object(outcome.checkpoint)
                 review = _json_object(outcome.review)
                 with transaction.atomic():
@@ -845,32 +866,6 @@ class Scheduler:
             raise StateConflict("Provider jobs no longer match the current execution")
         execution.provider_jobs_checked_at = _clock()
         execution.save(update_fields=["provider_jobs_checked_at"])
-
-    @transaction.atomic
-    def settle_before_hold(self, execution_id, *, jobs, reservations):
-        """Settle a workflow's provider requests just before it holds for review, or fail it for a provider check.
-
-        ``jobs`` and ``reservations`` are what the workflow read before deciding to hold. A request reserved or
-        registered since then may still be running, so the execution fails in this same transaction: no later
-        delivery of the dispatch, by this worker or another after a lease expiry, can settle it instead.
-        Returns True when settled, False when the execution failed. Raises StateConflict when it is not current.
-        """
-        execution = self._locked_execution(execution_id)
-        now = _clock()
-        if (not self._current(execution) or execution.state != ExecutionState.ACCEPTED
-                or execution.workflow_accepted_at is None or execution.deadline_at <= now):
-            raise StateConflict("The execution is no longer current")
-        if jobs == execution.provider_jobs and reservations == execution.provider_reservations:
-            execution.provider_jobs_checked_at = now
-            execution.save(update_fields=["provider_jobs_checked_at"])
-            return True
-        self._fail(execution, Failed(
-            HOLD_UNSETTLED, "A provider request was reserved while the workflow prepared its review hold.",
-        ), now, retryable=False)
-        managed = execution.dispatches.filter(kind=DispatchKind.MANAGED).first()
-        if managed is not None:
-            self._deliver(managed, now)
-        return False
 
     @transaction.atomic
     def confirm_provider_jobs_inactive(self, execution_id, *, jobs):

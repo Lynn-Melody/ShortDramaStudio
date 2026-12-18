@@ -24,7 +24,7 @@ T02 从 `scheduler.tasks` 使用 `BaseTask`、`Completed`、`Failed` 和 `RetryP
 | 素材登记 | T03 和 T04 可以传入 `record_outputs(execution, output) -> dict`。函数仅写数据库并返回最终引用，与任务完成同事务。任务类可注册数据库内的 `workflow_completion_handler(execution, mapped, recorded)`，在登记后写入领域数据并返回保存到任务的产出。`mapped` 是任务类映射出的结果字典，`recorded` 是登记函数返回的字典。服务身份、上传与对象验证在调用前由接入层完成 |
 | 供应商任务 | `register_provider_job(execution_id, step_key, provider, job_id)` 幂等登记，也接收仍是当前执行的超时工作流补报的作业 ID。已接收的工作流超时后，接入层核查工作流不会再发起请求、在途请求已查清且供应商作业无后续结果，再调用 `confirm_provider_jobs_inactive(execution_id, jobs=已核查的快照)` 恢复重试策略。登记列表为空时仍需核查工作流与在途请求 |
 | 传输失败 | 派发函数用 `DeliveryError(code, retryable=True)` 表示可重传，同一执行退避重发。确定不可重试时传 `retryable=False` |
-| 人工挂起 | 托管工作流挂起前用 `settle_before_hold(execution_id, jobs=..., reservations=...)` 结清本次读取到的供应商请求；读取后又有新的预留或登记时，执行在同一事务中失败并转入供应商核查。托管工作流返回 `AwaitReview(checkpoint, review)` 时，Worker 调用 `submit_workflow_hold`。任务类须注册仅写数据库的 `hold_handler(execution, review)`，供应商请求须已结清，否则按 `invalid_workflow_result` 阻塞。本次执行以 `awaiting_review` 成功结束，任务带 `hold_reason` 等待，不可领取或重试。业务侧调用 `release_hold(schedule_id, task_id, execution_id=挂起执行)` 解除，之后的执行（含手动重试）从 `checkpoint["workflowResume"]` 继续。返回 `Failed(..., resume=False)` 会清除该检查点，下次重试从头开始 |
+| 人工挂起 | 托管工作流返回 `AwaitReview(checkpoint, review)` 时，Worker 调用 `submit_workflow_hold`。挂起点须位于发起供应商请求的步骤之后。平台在挂起事务中比对上次持久化检查点时的供应商请求快照：一致则结清，之后又有预留或登记则以 `review_hold_unsettled` 失败并转入供应商核查。任务类须注册仅写数据库的 `hold_handler(execution, review)`，供应商请求须已结清，否则按 `invalid_workflow_result` 阻塞。本次执行以 `awaiting_review` 成功结束，任务带 `hold_reason` 等待，不可领取或重试。业务侧调用 `release_hold(schedule_id, task_id, execution_id=挂起执行)` 解除，之后的执行（含手动重试）从 `checkpoint["workflowResume"]` 继续。返回 `Failed(..., resume=False)` 会清除该检查点，下次重试从头开始 |
 
 ## 接入工作台
 
