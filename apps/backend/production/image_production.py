@@ -101,6 +101,8 @@ def candidate_record(checkpoint):
         "consistencyCheck": checkpoint["productionCheck"],
         "review": checkpoint.get("rawImageReview", checkpoint["review"]),
         **({"earlierReview": checkpoint["uncitedImageReview"]} if "uncitedImageReview" in checkpoint else {}),
+        # A person's ruling on a blocked review of this candidate.
+        **({"humanReview": checkpoint["candidateDecision"]} if "candidateDecision" in checkpoint else {}),
     }
 
 

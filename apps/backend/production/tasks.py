@@ -18,6 +18,13 @@ def _image_production(inputs):
     return policy
 
 
+def _human_review(inputs, *nodes):
+    """Pass on the frozen review nodes a stage uses. Nothing is added while they are all off."""
+    frozen = inputs.get("humanReview") or {}
+    flags = {node: bool(frozen.get(node)) for node in nodes}
+    return {"humanReview": flags} if any(flags.values()) else {}
+
+
 def _asset_settings(inputs):
     return {
         "assetPromptAgents": {
@@ -25,6 +32,7 @@ def _asset_settings(inputs):
             "reviewer": inputs["positions"]["quality_reviewer"],
         },
         "imageProduction": _image_production(inputs),
+        **_human_review(inputs, "characterFront", "aiReviewOverride"),
     }
 
 
@@ -42,6 +50,7 @@ class ShortDrama(ProductionTask):
             return self.wait_for_stage("plan", SeriesPlan, {
                 "idea": self.input["idea"],
                 "positions": _positions(self.input, "screenwriter", "script_reviewer", "art_director"),
+                **_human_review(self.input, "seriesStory"),
             })
         plan = self.child_output("plan")
         if self.cur_step == 1:
@@ -146,7 +155,7 @@ class AllEpisodes(ProductionTask):
         episode_input["characterDesigns"] = plan["characterDesigns"]
         if handoff:
             episode_input["previousEpisodeHandoff"] = handoff
-        for key in ("voices", "positions", "maxShotDurationMs", "frameSize", "videoSelfCheck"):
+        for key in ("voices", "positions", "maxShotDurationMs", "frameSize", "videoSelfCheck", "humanReview"):
             if key in self.input:
                 episode_input[key] = self.input[key]
         return self.wait_for_stage(str(index + 1), MakeEpisode, episode_input)
@@ -201,6 +210,7 @@ class MakeEpisode(ProductionTask):
                 **scope, "shots": breakdown["shots"], "visualGuide": guide, "versions": versions,
                 "shotImageAgents": _positions(self.input, "storyboard_director", "quality_reviewer"),
                 "imageProduction": _image_production(self.input),
+                **_human_review(self.input, "aiReviewOverride"),
                 "scriptParagraphs": [
                     {"number": number, "text": text}
                     for number, text in script_paragraphs(self.child_output("script")["script"])
@@ -275,6 +285,7 @@ class AllShotImages(ShotBatch):
             "shotImageAgents": self.input["shotImageAgents"],
             "shotDesignContext": self.design_context(number, shot, keys),
             "imageProduction": self.input["imageProduction"],
+            **({"humanReview": self.input["humanReview"]} if "humanReview" in self.input else {}),
         }
 
     def design_context(self, number, shot, keys):

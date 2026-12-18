@@ -6,8 +6,11 @@ from dataclasses import dataclass
 
 from rest_framework.exceptions import ValidationError
 
-from contracts.production_v1 import ART_PLAN_V2, SeriesVisualPlanData, validated
+from contracts.production_v1 import ART_PLAN_V2, SeriesStoryData, SeriesVisualPlanData, validated
 from scheduler.tasks import Completed, Failed
+
+from . import human_review
+from .human_review_workflow import HOLD, consume, hold, next_round, previous_comment
 
 
 REVISION = (
@@ -16,6 +19,12 @@ REVISION = (
 )
 REVIEW_REJECTED = Failed("script_review_rejected", "Script review requires an upstream decision.")
 REVIEW_LIMIT = Failed("script_review_limit", "The draft still requires changes after one revision.")
+SERIES_STORY = "series_story"
+HUMAN_REVISE = "human-revise"
+HUMAN_REVISION = (
+    "以本会话 draftTurn 指定轮次的完整回复为原稿，按 humanComment 中的人工审核意见定向修改。"
+    "人工意见均为必改项，返回 action=revise、rationale 和完整 draft，在 rationale 中逐条说明改法。"
+)
 
 
 @dataclass(frozen=True)
@@ -71,6 +80,58 @@ def story_step(results):
         draft_instruction="按全剧规划岗位约定交付 title、world、characters、episodes。Idea 已在平台固定输入中。",
         review_instruction="依据平台固定 Idea 审核全剧规划。",
     )
+
+
+def _reviewed_story(results):
+    """The draft turn and final script review behind the story the reviewer passed."""
+    if "recheck" in results:
+        return results["revise"]["turnNo"], results["recheck"]["data"]
+    return results["draft"]["turnNo"], results["review"]["data"]
+
+
+def _story_hold(request, checkpoint, story):
+    """Hand the adopted story to a person. A draft that does not fit the story contract cannot be reviewed."""
+    try:
+        validated(SeriesStoryData, story["draft"])
+    except ValidationError:
+        return Failed("agent_step_failed", "全剧故事改稿不符合格式，不能交付人工审核。")
+    return hold(
+        request.execution_id, {**checkpoint, "story": story}, SERIES_STORY,
+        subject={"draftTurn": story["draftTurn"]},
+        context={"story": story["draft"], "aiReview": story["aiReview"],
+                 "previousComment": previous_comment(checkpoint, SERIES_STORY)},
+        round=next_round(checkpoint, SERIES_STORY),
+    )
+
+
+def series_story_step(request, inputs, checkpoint):
+    """Story planning with the optional person's final approval after the script reviewer passes it."""
+    results = checkpoint.get("results", {})
+    if not human_review.enabled(inputs, "seriesStory"):
+        return story_step(results)
+    rest = {key: value for key, value in checkpoint.items() if key != "runId"}
+    if HOLD in checkpoint:
+        review, rest = consume(rest)
+        if review.decision == "approve":
+            return Completed(rest["story"]["draft"])
+        # The revision goes straight back to the person, not to the script reviewer.
+        return {**rest, "humanComment": review.comment}
+    if "story" not in checkpoint:
+        step = story_step(results)
+        if not isinstance(step, Completed):
+            return step
+        turn, ai_review = _reviewed_story(results)
+        return _story_hold(request, rest, {"draftTurn": turn, "draft": step.output, "aiReview": ai_review})
+    story = checkpoint["story"]
+    if HUMAN_REVISE not in results:
+        prompt = _prompt(HUMAN_REVISION, draftTurn=story["draftTurn"], humanComment=checkpoint["humanComment"])
+        return AgentStep(HUMAN_REVISE, "screenwriter", "series-plan-revision-v1", prompt, (story["draftTurn"],))
+    revision = results[HUMAN_REVISE]
+    if revision["data"]["action"] == "revise":
+        story = {**story, "draftTurn": revision["turnNo"], "draft": revision["data"]["draft"]}
+    rest = {key: value for key, value in rest.items() if key != "humanComment"}
+    rest["results"] = {key: value for key, value in results.items() if key != HUMAN_REVISE}
+    return _story_hold(request, rest, story)
 
 
 _HEX_COLOR = re.compile(r"#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![0-9A-Za-z])")

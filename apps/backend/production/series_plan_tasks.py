@@ -22,7 +22,8 @@ class PlanningPhase(ProductionTask):
     retry_policy = RetryPolicy(retryable_error_codes=v1.RETRYABLE_ERROR_CODES)
 
     def on_processing(self):
-        fixed_input = {key: value for key, value in self.input.items() if key != "positions"}
+        # Platform settings stay out of the fixed input the Agents read.
+        fixed_input = {key: value for key, value in self.input.items() if key not in ("positions", "humanReview")}
         return self.invoke_workflow(self.task_type, fixed_input, managed=True)
 
     def on_workflow_result(self, result):
@@ -57,6 +58,7 @@ class SeriesPlan(ProductionTask):
             return self.wait_for_stage("story", SeriesStory, self.input)
         story = self.child_output("story")
         if self.cur_step == 1:
-            return self.wait_for_stage("visual", SeriesVisualPlan, {**self.input, "plan": story})
+            inputs = {key: value for key, value in self.input.items() if key != "humanReview"}
+            return self.wait_for_stage("visual", SeriesVisualPlan, {**inputs, "plan": story})
         plan = {**story, **self.child_output("visual")}
         return self.finish(v1.validated(v1.SeriesPlanData, plan))
