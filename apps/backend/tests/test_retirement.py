@@ -46,7 +46,8 @@ def test_old_schema_drains_before_retirement():
         cursor.execute(f"SET search_path TO {schema}")
         try:
             executor = MigrationExecutor(connection)
-            before = [("production", "0003_video_submission"), ("scheduler", "0003_managed_workflow")]
+            # Scheduler 0004 and 0005 only add columns that the live models below need.
+            before = [("production", "0003_video_submission"), ("scheduler", "0005_execution_provider_reservations")]
             executor.migrate(before)
             apps = executor.loader.project_state(before).apps
             old = Schedule.objects.create(definition_version="1", enabled=True)

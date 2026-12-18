@@ -13,6 +13,7 @@ from scheduler.service import StateConflict
 from scheduler.worker import configured_scheduler
 from studio.positions import production_agents
 
+from . import human_review
 from .models import Project
 from .tasks import ShortDrama
 
@@ -20,7 +21,7 @@ from .tasks import ShortDrama
 def _production_settings():
     fixed = {
         "positions": production_agents(), "maxShotDurationMs": settings.EPISODE_MAX_SHOT_DURATION_MS,
-        "videoSelfCheck": settings.VIDEO_SELF_CHECK,
+        "videoSelfCheck": settings.VIDEO_SELF_CHECK, "humanReview": human_review.frozen_settings(),
     }
     if settings.IMAGE_FRAME_SIZE is not None:
         try:

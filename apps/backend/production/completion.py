@@ -3,11 +3,25 @@ from django.db.models import QuerySet
 from contracts import production_v1 as v1
 from scheduler.tasks import PlanError
 
-from .models import Episode, Project, Shot, VideoSubmission
+from .models import Episode, HumanReview, Project, Shot, VideoSubmission
+
+
+def _check_force_adoption(execution, data):
+    """A force-adopted candidate must name a decided force-adopt review of this task, not just claim one."""
+    candidates = (data.get("imageProduction") or {}).get("candidates") or ()
+    if not candidates or not v1.force_adopted(candidates[-1]):
+        return
+    ruling = candidates[-1]["humanReview"]
+    if not HumanReview.objects.filter(
+        pk=ruling.get("reviewId"), task_id=execution.task_id, state=HumanReview.State.DECIDED,
+        decision=v1.FORCE_ADOPT,
+    ).exists():
+        raise PlanError("A force-adopted image needs the decided human review of this task")
 
 
 def record_workflow_completion(execution, output, recorded):
     """Apply v1 domain writes and adopt the versions returned by the recorder."""
+    _check_force_adoption(execution, output["data"])
     descriptors = {item["slot"]: item for item in output["outputs"]}
     if descriptors:
         if recorded.keys() != descriptors.keys():

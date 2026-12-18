@@ -1136,6 +1136,13 @@ paths:
           format: uuid
         required: true
       - in: query
+        name: reviewPending
+        schema:
+          type:
+          - boolean
+          - 'null'
+        description: 'true: held for a human review decision.'
+      - in: query
         name: state
         schema:
           enum:
@@ -1371,6 +1378,181 @@ paths:
                 $ref: '#/components/schemas/Error'
           description: ''
         '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+  /api/v1/reviews:
+    get:
+      operationId: reviews_list
+      summary: Pending human reviews across projects, oldest first
+      parameters:
+      - in: query
+        name: cursor
+        schema:
+          type: string
+          maxLength: 1000
+          minLength: 1
+        description: nextCursor from the previous page.
+      - in: query
+        name: kind
+        schema:
+          enum:
+          - series_story
+          - character_front
+          - image_review_override
+          type: string
+          minLength: 1
+        description: |-
+          * `series_story` - series_story
+          * `character_front` - character_front
+          * `image_review_override` - image_review_override
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+      - in: query
+        name: projectId
+        schema:
+          type: string
+          format: uuid
+      tags:
+      - reviews
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewList'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+  /api/v1/reviews/{reviewId}:
+    get:
+      operationId: review_read
+      summary: One review with a signed image URL and the allowed decisions
+      parameters:
+      - in: path
+        name: reviewId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - reviews
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewDetail'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+  /api/v1/reviews/{reviewId}/decision:
+    post:
+      operationId: review_decide
+      summary: Decide a pending review and release its task
+      parameters:
+      - in: header
+        name: X-CSRFToken
+        schema:
+          type: string
+        description: csrfToken from GET /api/v1/session.
+        required: true
+      - in: path
+        name: reviewId
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - reviews
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewDecision'
+        required: true
+      security:
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FieldErrors'
+          description: ''
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
+  /api/v1/reviews/summary:
+    get:
+      operationId: review_summary
+      summary: Pending and overdue review counts for the top bar
+      tags:
+      - reviews
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewSummary'
+          description: ''
+        '403':
           content:
             application/json:
               schema:
@@ -1993,6 +2175,11 @@ components:
       - retry_unavailable
       - provider_check_pending
       - character_voice_choice_conflict
+      - review_pending
+      - review_decided
+      - review_stale
+      - review_decision_invalid
+      - review_comment_required
       type: string
       description: |-
         * `project_conflict` - project_conflict
@@ -2000,6 +2187,11 @@ components:
         * `retry_unavailable` - retry_unavailable
         * `provider_check_pending` - provider_check_pending
         * `character_voice_choice_conflict` - character_voice_choice_conflict
+        * `review_pending` - review_pending
+        * `review_decided` - review_decided
+        * `review_stale` - review_stale
+        * `review_decision_invalid` - review_decision_invalid
+        * `review_comment_required` - review_comment_required
     Delivery:
       type: object
       properties:
@@ -2207,6 +2399,11 @@ components:
             * `retry_unavailable` - retry_unavailable
             * `provider_check_pending` - provider_check_pending
             * `character_voice_choice_conflict` - character_voice_choice_conflict
+            * `review_pending` - review_pending
+            * `review_decided` - review_decided
+            * `review_stale` - review_stale
+            * `review_decision_invalid` - review_decision_invalid
+            * `review_comment_required` - review_comment_required
       required:
       - detail
     ExecutionProviderJob:
@@ -2320,6 +2517,19 @@ components:
       description: |-
         * `ok` - ok
         * `unavailable` - unavailable
+    HumanReviewSettings:
+      type: object
+      properties:
+        seriesStory:
+          type: boolean
+        characterFront:
+          type: boolean
+        aiReviewOverride:
+          type: boolean
+      required:
+      - aiReviewOverride
+      - characterFront
+      - seriesStory
     KindEnum:
       enum:
       - character
@@ -2353,12 +2563,14 @@ components:
       - failed
       - expired
       - wait_for_children
+      - awaiting_review
       type: string
       description: |-
         * `completed` - completed
         * `failed` - failed
         * `expired` - expired
         * `wait_for_children` - wait_for_children
+        * `awaiting_review` - awaiting_review
     PatchedAgentUpdate:
       type: object
       properties:
@@ -2426,6 +2638,9 @@ components:
         blockedCount:
           type: integer
           description: Waiting tasks blocked by a failure or a pending provider check.
+        reviewPendingCount:
+          type: integer
+          description: Tasks held for a human review decision.
         idea:
           type: string
         plan:
@@ -2434,16 +2649,22 @@ components:
           - type: 'null'
         episodeCount:
           type: integer
+        humanReview:
+          allOf:
+          - $ref: '#/components/schemas/HumanReviewSettings'
+          description: Review nodes fixed when the project was created.
       required:
       - blockedCount
       - createdAt
       - currentEpisode
       - episodeCount
+      - humanReview
       - id
       - idea
       - name
       - plan
       - progress
+      - reviewPendingCount
       - rootTaskId
       - runningCount
       - startedAt
@@ -2535,6 +2756,9 @@ components:
         blockedCount:
           type: integer
           description: Waiting tasks blocked by a failure or a pending provider check.
+        reviewPendingCount:
+          type: integer
+          description: Tasks held for a human review decision.
       required:
       - blockedCount
       - createdAt
@@ -2542,12 +2766,279 @@ components:
       - id
       - name
       - progress
+      - reviewPendingCount
       - rootTaskId
       - runningCount
       - startedAt
       - status
       - timedOutCount
       - title
+    ReviewDecision:
+      type: object
+      properties:
+        decision:
+          $ref: '#/components/schemas/ReviewDecisionEnum'
+        comment:
+          type: string
+          description: Required for revise and redo. Leading and trailing spaces are
+            removed.
+          maxLength: 2000
+      required:
+      - decision
+    ReviewDecisionEnum:
+      enum:
+      - approve
+      - revise
+      - force_adopt
+      - redo
+      - keep_blocked
+      type: string
+      description: |-
+        * `approve` - approve
+        * `revise` - revise
+        * `force_adopt` - force_adopt
+        * `redo` - redo
+        * `keep_blocked` - keep_blocked
+    ReviewDetail:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        projectId:
+          type: string
+          format: uuid
+        projectName:
+          type: string
+        taskId:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/ReviewKindEnum'
+        title:
+          type: string
+        episodeNumber:
+          type:
+          - integer
+          - 'null'
+        shotNumber:
+          type:
+          - integer
+          - 'null'
+        round:
+          type: integer
+          description: Human review round for this task, from 1.
+        createdAt:
+          type: string
+          format: date-time
+        overdue:
+          type: boolean
+        state:
+          allOf:
+          - $ref: '#/components/schemas/ReviewStateEnum'
+          description: |-
+            superseded also covers a review no longer holding its task.
+
+            * `pending` - pending
+            * `decided` - decided
+            * `superseded` - superseded
+        decision:
+          oneOf:
+          - $ref: '#/components/schemas/ReviewDecisionEnum'
+          - $ref: '#/components/schemas/NullEnum'
+        comment:
+          type:
+          - string
+          - 'null'
+        projectPaused:
+          type: boolean
+          description: A decision is saved now but takes effect after the project
+            resumes.
+        allowedDecisions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReviewDecisionEnum'
+        costlyDecisions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReviewDecisionEnum'
+          description: Decisions that start a new paid generation.
+        image:
+          oneOf:
+          - $ref: '#/components/schemas/ReviewImage'
+          - type: 'null'
+          description: character_front and image_review_override candidate.
+        story:
+          type:
+          - object
+          - 'null'
+          additionalProperties: {}
+          description: 'series_story: the adopted story draft.'
+        prompt:
+          type:
+          - string
+          - 'null'
+          description: 'character_front: the approved front prompt.'
+        checks:
+          type: array
+          items:
+            type: string
+          description: 'character_front: acceptance items.'
+        aiReview:
+          type:
+          - object
+          - 'null'
+          additionalProperties: {}
+          description: The AI reviewer's conclusion, when present.
+        history:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+          description: Earlier rounds of this task.
+        previousComment:
+          type:
+          - string
+          - 'null'
+          description: The comment that produced this round.
+      required:
+      - aiReview
+      - allowedDecisions
+      - checks
+      - comment
+      - costlyDecisions
+      - createdAt
+      - decision
+      - episodeNumber
+      - history
+      - id
+      - image
+      - kind
+      - overdue
+      - previousComment
+      - projectId
+      - projectName
+      - projectPaused
+      - prompt
+      - round
+      - shotNumber
+      - state
+      - story
+      - taskId
+      - title
+    ReviewImage:
+      type: object
+      properties:
+        uploadId:
+          type: string
+          format: uuid
+        url:
+          type: string
+          format: uri
+        expiresAt:
+          type: string
+          format: date-time
+        contentType:
+          type: string
+      required:
+      - contentType
+      - expiresAt
+      - uploadId
+      - url
+    ReviewItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        projectId:
+          type: string
+          format: uuid
+        projectName:
+          type: string
+        taskId:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/ReviewKindEnum'
+        title:
+          type: string
+        episodeNumber:
+          type:
+          - integer
+          - 'null'
+        shotNumber:
+          type:
+          - integer
+          - 'null'
+        round:
+          type: integer
+          description: Human review round for this task, from 1.
+        createdAt:
+          type: string
+          format: date-time
+        overdue:
+          type: boolean
+      required:
+      - createdAt
+      - episodeNumber
+      - id
+      - kind
+      - overdue
+      - projectId
+      - projectName
+      - round
+      - shotNumber
+      - taskId
+      - title
+    ReviewKindEnum:
+      enum:
+      - series_story
+      - character_front
+      - image_review_override
+      type: string
+      description: |-
+        * `series_story` - series_story
+        * `character_front` - character_front
+        * `image_review_override` - image_review_override
+    ReviewList:
+      type: object
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReviewItem'
+        nextCursor:
+          type:
+          - string
+          - 'null'
+      required:
+      - nextCursor
+      - results
+    ReviewStateEnum:
+      enum:
+      - pending
+      - decided
+      - superseded
+      type: string
+      description: |-
+        * `pending` - pending
+        * `decided` - decided
+        * `superseded` - superseded
+    ReviewSummary:
+      type: object
+      properties:
+        pendingCount:
+          type: integer
+        overdueCount:
+          type: integer
+          description: Pending reviews waiting at least remindAfterSeconds.
+        remindAfterSeconds:
+          type: integer
+      required:
+      - overdueCount
+      - pendingCount
+      - remindAfterSeconds
     RoleEnum:
       enum:
       - screenwriter
@@ -2716,6 +3207,9 @@ components:
           description: Failed-blocked or timed-out, and not awaiting a provider check.
         providerCheckPending:
           type: boolean
+        reviewPending:
+          type: boolean
+          description: Waiting for a human review decision; not claimable or retryable.
         progress:
           type: number
           format: double
@@ -2771,6 +3265,12 @@ components:
         outputCount:
           type: integer
           description: Media versions produced by this task.
+        reviewId:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: The pending review while reviewPending is true.
       required:
       - attemptCount
       - blockedReason
@@ -2791,6 +3291,8 @@ components:
       - progress
       - providerCheckPending
       - retryAt
+      - reviewId
+      - reviewPending
       - shotNumber
       - slotKey
       - state
@@ -2854,6 +3356,9 @@ components:
           description: Failed-blocked or timed-out, and not awaiting a provider check.
         providerCheckPending:
           type: boolean
+        reviewPending:
+          type: boolean
+          description: Waiting for a human review decision; not claimable or retryable.
         progress:
           type: number
           format: double
@@ -2890,6 +3395,7 @@ components:
       - path
       - progress
       - providerCheckPending
+      - reviewPending
       - shotNumber
       - slotKey
       - state
@@ -2926,6 +3432,9 @@ components:
           description: Failed-blocked or timed-out, and not awaiting a provider check.
         providerCheckPending:
           type: boolean
+        reviewPending:
+          type: boolean
+          description: Waiting for a human review decision; not claimable or retryable.
         progress:
           type: number
           format: double
@@ -2955,6 +3464,7 @@ components:
       - parentId
       - progress
       - providerCheckPending
+      - reviewPending
       - shotNumber
       - slotKey
       - state

@@ -10,7 +10,7 @@ from django.utils.module_loading import import_string
 from .locks import decision_lock
 from .models import DispatchKind
 from .service import Scheduler
-from .tasks import Completed, Failed, PlanError, TaskRegistry
+from .tasks import AwaitReview, Completed, Failed, PlanError, TaskRegistry
 
 
 logger = logging.getLogger(__name__)
@@ -133,7 +133,9 @@ class Worker:
                 self.scheduler.continue_managed_workflow(dispatch, checkpoint, retry=True)
                 return
             outcome = Failed(exc.code)
-        if isinstance(outcome, (Completed, Failed)):
+        if isinstance(outcome, AwaitReview):
+            self.scheduler.submit_workflow_hold(dispatch.execution_id, outcome, managed_lease=dispatch.lease_id)
+        elif isinstance(outcome, (Completed, Failed)):
             self.scheduler.submit_workflow_result(
                 dispatch.execution_id, outcome, managed_lease=dispatch.lease_id, prepare_outputs=self.managed_prepare_outputs,
             )

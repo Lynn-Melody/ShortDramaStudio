@@ -23,6 +23,10 @@ from contracts.production_v1 import (
 from media.models import AssetVersion, ExecutionUpload
 from media.storage import StorageUnavailable, UploadConflict, storage_client
 from media.uploads import authorize_upload
+from production import human_review
+from production.human_review_workflow import (
+    BLOCKED, HOLD, blocked, consume, hold, keep_blocked, next_round, previous_comment,
+)
 from production.image_production import (
     ImageProduction, add_image_record, advance_production_check, configured_image_provider, format_frame, image_file,
     image_provider_ready, production_repair, production_result,
@@ -62,6 +66,11 @@ IDEA_PRECEDENCE_RECHECK = (
     "不要因为它与美术规划不同再次返回 upstream_conflict。"
 )
 GLOBAL_IMAGE_REVIEW_V2 = "global-image-review-v2"
+CHARACTER_FRONT = "character_front"
+IMAGE_REVIEW_OVERRIDE = "image_review_override"
+APPROVED_FRONT_FLAGGED = Failed(
+    "image_review_needs_confirmation", "正面已通过人工审核，成图审核仍指出正面问题，需要人工确认。",
+)
 IMAGE_REVIEW_DEFECTS = ("画风不符", "画错对象", "缺少视图", "文字或水印", "结构崩坏")
 ART_IMAGE_REVIEW_DEFECTS = (*IMAGE_REVIEW_DEFECTS, "三视图不一致", "视角错误")
 ASSET_PROMPT_SCOPE = (
@@ -374,6 +383,63 @@ def _store_image(execution, slot, raw, content_type):
     if stored != raw:
         raise DeliveryError("image_upload_conflict", retryable=False)
     return grant["uploadId"]
+
+
+def carry_upload(execution, upload_id, *, keep_slot=False):
+    """Copy an image a held execution produced into the resumed one. Later steps only read current uploads."""
+    upload = ExecutionUpload.objects.select_related("execution").get(pk=upload_id)
+    if upload.execution_id == execution.pk:
+        return str(upload.pk)
+    if upload.execution.task_id != execution.task_id:
+        raise DeliveryError("review_upload_unavailable", retryable=False)
+    raw, _ = read_upload_image(upload)
+    # Carried copies never share a slot with images generated in this execution.
+    slot = upload.slot if keep_slot else "h-" + upload.slot.removeprefix("h-")
+    return _store_image(execution, slot, raw, upload.content_type)
+
+
+def carried_candidate(execution, checkpoint):
+    """Bring the reviewed candidate into this execution so it can be adopted, and describe that copy."""
+    candidate = carry_upload(execution, checkpoint["candidateUploadId"], keep_slot=True)
+    upload, _, pixels = read_execution_image(execution, candidate)
+    record = image_file(upload, pixels)
+    if candidate != checkpoint["candidateUploadId"]:
+        record["carriedFrom"] = checkpoint["candidateUploadId"]
+    return {**checkpoint, "candidateUploadId": candidate,
+            "productionCandidateFile": {**checkpoint["productionCandidateFile"], **record}}
+
+
+def human_issue(view, comment):
+    return {"view": view, "source": "human_review", "comment": comment}
+
+
+def override_context(checkpoint, title):
+    """What a person sees when an image review blocks: its verdict and this task's earlier rework."""
+    review = checkpoint.get("rawImageReview", checkpoint["review"])
+    history = [
+        {"source": "image_review", "attempt": item.get("attempt"), "uploadId": item.get("uploadId"),
+         "decision": item.get("review", {}).get("decision"), "issues": item.get("review", {}).get("issues") or []}
+        for item in checkpoint.get("imageProductionCandidates", ())
+    ]
+    history += [{"source": "human", **entry} for entry in checkpoint.get("humanDecisions", ())]
+    return {
+        "title": title, "aiReview": {"decision": review.get("decision"), "issues": review.get("issues") or []},
+        "history": history, "previousComment": previous_comment(checkpoint, IMAGE_REVIEW_OVERRIDE),
+    }
+
+
+def override_hold(request, checkpoint, failure, *, subject, title):
+    """Suspend a blocked image review for a person's ruling, keeping the original failure."""
+    return hold(
+        request.execution_id, blocked(checkpoint, failure), IMAGE_REVIEW_OVERRIDE, subject=subject,
+        context=override_context(checkpoint, title), round=next_round(checkpoint, IMAGE_REVIEW_OVERRIDE),
+    )
+
+
+def blocked_review(request, inputs, checkpoint, failure, *, subject, title):
+    if not human_review.enabled(inputs, "aiReviewOverride"):
+        return failure
+    return override_hold(request, checkpoint, failure, subject=subject, title=title)
 
 
 def advance_image_agent(request, checkpoint, agent_request, *, result_key, step_key, version, role, agent_id,
@@ -713,10 +779,83 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
     return Failed(reason, detail + " ".join(changes))
 
 
+def _human_state(checkpoint):
+    """Review outcomes that outlive an automatic rework round."""
+    return {key: checkpoint[key] for key in ("frontApproved", "humanDecisions") if key in checkpoint}
+
+
+def _front_review_due(inputs, checkpoint, generated):
+    return (inputs["asset"]["kind"] == "character" and human_review.enabled(inputs, "characterFront")
+            and "front" in generated and "side" not in generated and not checkpoint.get("frontApproved"))
+
+
+def _front_hold(request, inputs, checkpoint):
+    front = checkpoint["approvedPrompts"]["front"]
+    return hold(
+        request.execution_id, checkpoint, CHARACTER_FRONT,
+        subject={"uploadId": checkpoint["views"]["front"], "assetKey": inputs["asset"]["assetKey"]},
+        context={"title": inputs["asset"]["title"], "prompt": front["prompt"], "checks": list(front["checks"]),
+                 "previousComment": previous_comment(checkpoint, CHARACTER_FRONT)},
+        round=next_round(checkpoint, CHARACTER_FRONT),
+    )
+
+
+def _resume_front(execution, review, checkpoint):
+    front = carry_upload(execution, checkpoint["views"]["front"])
+    rest = {key: value for key, value in checkpoint.items()
+            if key not in ("repairViews", "repairIssues", "promptViews")}
+    if review.decision == "approve":
+        # The approved upload is the fixed reference for the side and back views.
+        return {**rest, "views": {**checkpoint["views"], "front": front}, "frontApproved": True}
+    # The art director revises only the front prompt in its session; the new front is held again.
+    rest = {key: value for key, value in rest.items() if key not in ("approvedPrompts", "promptWork", "views")}
+    return {
+        **rest, "previousPrompts": checkpoint["approvedPrompts"], "promptViews": ["front"],
+        "repairIssues": [human_issue("front", review.comment)], "repairViews": {"front": front}, "views": {},
+    }
+
+
+def _resume_override(execution, views, review, checkpoint):
+    if review.decision == "keep_blocked":
+        return keep_blocked(checkpoint)
+    ruling = {"reviewId": str(review.pk), "round": review.round, "decision": review.decision, "comment": review.comment}
+    checkpoint = {key: value for key, value in checkpoint.items() if key != BLOCKED}
+    if review.decision == "force_adopt":
+        return {**carried_candidate(execution, checkpoint), "candidateDecision": ruling}
+    # A redo is one more directed rework; an approved front stays the fixed reference.
+    replacements = set(views) - ({"front"} if checkpoint.get("frontApproved") else set())
+    issues = ([human_issue("all", review.comment)] if replacements == set(views)
+              else [human_issue(view, review.comment) for view in views if view in replacements])
+    current = {view: carry_upload(execution, upload) for view, upload in checkpoint["views"].items()}
+    return {
+        "approvedDraftTurn": checkpoint["approvedDraftTurn"], "previousPrompts": checkpoint["approvedPrompts"],
+        **production_repair({**checkpoint, "candidateDecision": ruling}), **_human_state(checkpoint),
+        "round": 1, "repairIssues": issues,
+        "repairViews": {view: upload for view, upload in current.items() if view in replacements},
+        "views": {view: upload for view, upload in current.items() if view not in replacements},
+    }
+
+
+def _resume_review(execution, views, checkpoint):
+    review, checkpoint = consume(checkpoint)
+    if review.kind == CHARACTER_FRONT:
+        return _resume_front(execution, review, checkpoint)
+    return _resume_override(execution, views, review, checkpoint)
+
+
+def _adopt(execution, asset, checkpoint):
+    adopted = adopt_image(execution, checkpoint["candidateUploadId"], asset_key=asset["assetKey"],
+                          kind=asset["kind"], title=asset["title"])
+    adopted.output["data"]["imageProduction"] = production_result(checkpoint)
+    return adopted
+
+
 def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
     execution = Execution.objects.select_related("task").get(pk=request.execution_id)
     asset = inputs["asset"]
     views = _views(asset)
+    if HOLD in checkpoint:
+        return _resume_review(execution, views, checkpoint)
     if "approvedPrompts" not in checkpoint:
         provider = checkpoint.get("imageProvider", configured_image_provider())
         if not image_provider_ready(provider):
@@ -724,9 +863,13 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
         if not checkpoint:
             return {"imageProvider": provider}
         remaining = {view: description for view, description in views.items() if view not in checkpoint.get("views", {})}
+        if "promptViews" in checkpoint:
+            remaining = {view: remaining[view] for view in checkpoint["promptViews"]}
         return _advance_asset_prompt_review(request, inputs, checkpoint, remaining, agent_request)
     if "candidateUploadId" not in checkpoint:
         generated = checkpoint.get("views", {})
+        if _front_review_due(inputs, checkpoint, generated):
+            return _front_hold(request, inputs, checkpoint)
         for view in views:
             if view not in generated:
                 upload, report = _generate(request, execution, inputs, checkpoint, view)
@@ -766,12 +909,17 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
             prompt="请检查随请求提供的候选图片，按固定素材要求给出结论。" + criteria
                    + "允许返工的视图：" + ", ".join(views) + "，全部返工用 all。",
         )
+    if checkpoint.get("candidateDecision", {}).get("decision") == "force_adopt":
+        return _adopt(execution, asset, checkpoint)
+    subject = {"uploadId": checkpoint["candidateUploadId"], "assetKey": asset["assetKey"]}
     if checkpoint["review"].get("decision") == "revise":
         raw = checkpoint["review"]
         scoped = cited_image_review(raw, checkpoint["approvedPrompts"], defects)
         if scoped["decision"] == "pass":
             if "uncitedImageReview" in checkpoint:
-                return Failed("image_review_unverified", "成图复核未提供可核对的退回依据。")
+                return blocked_review(request, inputs, checkpoint, Failed(
+                    "image_review_unverified", "成图复核未提供可核对的退回依据。",
+                ), subject=subject, title=asset["title"])
             return {
                 **{key: value for key, value in checkpoint.items() if key not in ("review", "reviewRunId")},
                 "uncitedImageReview": raw,
@@ -779,13 +927,15 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
         checkpoint = {**checkpoint, "rawImageReview": raw}
         checkpoint = {**checkpoint, "review": scoped}
     issues = review_repair_issues(checkpoint, views.keys())
+    if not isinstance(issues, Failed) and checkpoint.get("frontApproved") and any(
+        issue["view"] in ("front", "all") for issue in issues
+    ):
+        # A person fixed the front, so the image reviewer cannot send it back on its own.
+        issues = APPROVED_FRONT_FLAGGED
     if isinstance(issues, Failed):
-        return issues
+        return blocked_review(request, inputs, checkpoint, issues, subject=subject, title=asset["title"])
     if not issues:
-        adopted = adopt_image(execution, checkpoint["candidateUploadId"], asset_key=asset["assetKey"],
-                              kind=asset["kind"], title=asset["title"])
-        adopted.output["data"]["imageProduction"] = production_result(checkpoint)
-        return adopted
+        return _adopt(execution, asset, checkpoint)
     replacements = {issue["view"] for issue in issues}
     if "all" in replacements:
         replacements = set(views)
@@ -795,7 +945,7 @@ def advance_global_visual_asset(request, inputs, checkpoint, agent_request):
         replacements.add("reverse")
     return {
         "approvedDraftTurn": checkpoint["approvedDraftTurn"], "previousPrompts": checkpoint["approvedPrompts"],
-        **production_repair(checkpoint),
+        **production_repair(checkpoint), **_human_state(checkpoint),
         "round": 1, "repairIssues": issues,
         "repairViews": {view: upload for view, upload in checkpoint["views"].items() if view in replacements},
         "views": {view: upload for view, upload in checkpoint["views"].items() if view not in replacements},

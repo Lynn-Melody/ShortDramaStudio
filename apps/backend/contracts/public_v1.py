@@ -9,7 +9,7 @@ from .production_v1 import CharacterDesign, Object, Text, UUID
 
 TASK_STATES = ("waiting", "running", "timed_out", "completed")
 EXECUTION_STATES = ("queued", "accepted", "succeeded", "failed", "expired")
-EXECUTION_OUTCOMES = ("completed", "failed", "expired", "wait_for_children")
+EXECUTION_OUTCOMES = ("completed", "failed", "expired", "wait_for_children", "awaiting_review")
 PROJECT_STATUSES = ("running", "paused", "completed")
 ASSET_KINDS = ("character", "scene", "prop", "image", "audio", "video", "subtitles", "timeline")
 VISUAL_KINDS = ("character", "scene", "prop")
@@ -18,7 +18,12 @@ ASSET_SCOPES = ("current", "shared", "all", "episode")
 RESOLVED_SCOPES = ("shared", "all", "episode")
 DOCUMENT_KINDS = ("plan", "script", "breakdown")
 ERROR_CODES = ("project_conflict", "project_completed", "retry_unavailable", "provider_check_pending",
-               "character_voice_choice_conflict")
+               "character_voice_choice_conflict", "review_pending", "review_decided", "review_stale",
+               "review_decision_invalid", "review_comment_required")
+REVIEW_KINDS = ("series_story", "character_front", "image_review_override")
+REVIEW_DECISIONS = ("approve", "revise", "force_adopt", "redo", "keep_blocked")
+REVIEW_STATES = ("pending", "decided", "superseded")
+REVIEW_COMMENT_MAX_LENGTH = 2000
 IDEA_MAX_LENGTH = 10_000
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -62,6 +67,8 @@ class TaskListQuery(ListQuery):
     state = s.ChoiceField(choices=TASK_STATES, required=False)
     blocked = s.BooleanField(required=False, allow_null=True, default=None,
                              help_text="true: failed or awaiting provider check; false: not blocked.")
+    reviewPending = s.BooleanField(required=False, allow_null=True, default=None,
+                                   help_text="true: held for a human review decision.")
     taskType = s.RegexField(r"\A[a-z_]{1,100}\Z", required=False)
 
 
@@ -77,6 +84,17 @@ class AssetQuery(ListQuery):
         if (attrs["scope"] == "episode") != ("episodeId" in attrs):
             raise ValidationError({"episodeId": "Use episodeId exactly when scope=episode."})
         return attrs
+
+
+class ReviewQuery(ListQuery):
+    projectId = s.UUIDField(required=False)
+    kind = s.ChoiceField(choices=REVIEW_KINDS, required=False)
+
+
+class ReviewDecision(Object):
+    decision = s.ChoiceField(choices=REVIEW_DECISIONS)
+    comment = s.CharField(required=False, allow_blank=True, max_length=REVIEW_COMMENT_MAX_LENGTH,
+                          help_text="Required for revise and redo. Leading and trailing spaces are removed.")
 
 
 class DeliveryQuery(s.Serializer):
@@ -136,6 +154,7 @@ class ProjectSummary(s.Serializer):
     runningCount = s.IntegerField()
     timedOutCount = s.IntegerField()
     blockedCount = s.IntegerField(help_text="Waiting tasks blocked by a failure or a pending provider check.")
+    reviewPendingCount = s.IntegerField(help_text="Tasks held for a human review decision.")
 
 
 class ProjectList(s.Serializer):
@@ -155,10 +174,17 @@ class ProjectPlan(s.Serializer):
     characterDesigns = CharacterDesign(many=True, required=False)
 
 
+class HumanReviewSettings(s.Serializer):
+    seriesStory = s.BooleanField()
+    characterFront = s.BooleanField()
+    aiReviewOverride = s.BooleanField()
+
+
 class ProjectDetail(ProjectSummary):
     idea = s.CharField()
     plan = ProjectPlan(allow_null=True)
     episodeCount = s.IntegerField()
+    humanReview = HumanReviewSettings(help_text="Review nodes fixed when the project was created.")
 
 
 class EpisodeSummary(EpisodeRef):
@@ -218,6 +244,7 @@ class TaskNode(TaskRef):
     blockedReason = s.CharField(allow_null=True, help_text="Failure code, or provider_jobs_unverified.")
     canRetry = s.BooleanField(help_text="Failed-blocked or timed-out, and not awaiting a provider check.")
     providerCheckPending = s.BooleanField()
+    reviewPending = s.BooleanField(help_text="Waiting for a human review decision; not claimable or retryable.")
     progress = s.FloatField(min_value=0, max_value=1)
     childTotal = s.IntegerField()
     childCount = s.IntegerField(help_text="Reserved positions already bound to a child task.")
@@ -289,6 +316,7 @@ class TaskDetail(TaskNode):
     executions = ExecutionSummary(many=True, help_text="Newest first, at most 20.")
     executionCount = s.IntegerField()
     outputCount = s.IntegerField(help_text="Media versions produced by this task.")
+    reviewId = s.UUIDField(allow_null=True, help_text="The pending review while reviewPending is true.")
 
 
 class AssetVersion(s.Serializer):
@@ -375,3 +403,52 @@ class AssetPreview(s.Serializer):
     expiresAt = s.DateTimeField()
     contentType = s.CharField()
     sizeBytes = s.IntegerField()
+
+
+class ReviewSummary(s.Serializer):
+    pendingCount = s.IntegerField()
+    overdueCount = s.IntegerField(help_text="Pending reviews waiting at least remindAfterSeconds.")
+    remindAfterSeconds = s.IntegerField()
+
+
+class ReviewItem(s.Serializer):
+    id = s.UUIDField()
+    projectId = s.UUIDField()
+    projectName = s.CharField()
+    taskId = s.UUIDField()
+    kind = s.ChoiceField(choices=REVIEW_KINDS)
+    title = s.CharField()
+    episodeNumber = s.IntegerField(allow_null=True)
+    shotNumber = s.IntegerField(allow_null=True)
+    round = s.IntegerField(help_text="Human review round for this task, from 1.")
+    createdAt = s.DateTimeField()
+    overdue = s.BooleanField()
+
+
+class ReviewList(s.Serializer):
+    results = ReviewItem(many=True)
+    nextCursor = s.CharField(allow_null=True)
+
+
+class ReviewImage(s.Serializer):
+    uploadId = s.UUIDField()
+    url = s.URLField()
+    expiresAt = s.DateTimeField()
+    contentType = s.CharField()
+
+
+class ReviewDetail(ReviewItem):
+    state = s.ChoiceField(choices=REVIEW_STATES, help_text="superseded also covers a review no longer holding its task.")
+    decision = s.ChoiceField(choices=REVIEW_DECISIONS, allow_null=True)
+    comment = s.CharField(allow_null=True)
+    projectPaused = s.BooleanField(help_text="A decision is saved now but takes effect after the project resumes.")
+    allowedDecisions = s.ListField(child=s.ChoiceField(choices=REVIEW_DECISIONS))
+    costlyDecisions = s.ListField(child=s.ChoiceField(choices=REVIEW_DECISIONS),
+                                  help_text="Decisions that start a new paid generation.")
+    image = ReviewImage(allow_null=True, help_text="character_front and image_review_override candidate.")
+    story = s.DictField(allow_null=True, help_text="series_story: the adopted story draft.")
+    prompt = s.CharField(allow_null=True, help_text="character_front: the approved front prompt.")
+    checks = s.ListField(child=s.CharField(), help_text="character_front: acceptance items.")
+    aiReview = s.DictField(allow_null=True, help_text="The AI reviewer's conclusion, when present.")
+    history = s.ListField(child=s.DictField(), help_text="Earlier rounds of this task.")
+    previousComment = s.CharField(allow_null=True, help_text="The comment that produced this round.")

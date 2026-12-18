@@ -310,11 +310,20 @@ class AssetPromptAgents(Object):
         return attrs
 
 
+class HumanReviewNodes(Object):
+    """Review nodes a project froze at creation. A missing node is off."""
+
+    seriesStory = s.BooleanField(required=False)
+    characterFront = s.BooleanField(required=False)
+    aiReviewOverride = s.BooleanField(required=False)
+
+
 class GlobalVisualAssetInput(VisualAssetInput):
     imageProduction = ImageProductionConfig()
     assetPromptAgents = AssetPromptAgents()
     characterDesign = CharacterDesign(required=False)
     designReferences = AssetRef(many=True, max_length=1, required=False)
+    humanReview = HumanReviewNodes(required=False)
 
 
 ASSET_IMAGE_VIEWS = ("front", "side", "back", "overview", "reverse", "prop")
@@ -358,9 +367,36 @@ class SelectedSlot(Object):
     selectedSlot = Identifier()
 
 
+# One automatic rework allows two candidates of up to three views each. Every human decision on the task may
+# pay for one more round (a regenerated front, or a candidate with its views), up to a cap checked at decision time.
+AUTOMATIC_IMAGES, AUTOMATIC_CANDIDATES = 6, 2
+IMAGES_PER_ROUND = 4
+MAX_HUMAN_ROUNDS = 10
+# A character may use its rounds on both the front and a blocked image review.
+MAX_HUMAN_DECISIONS = 2 * MAX_HUMAN_ROUNDS
+MAX_PRODUCTION_IMAGES = AUTOMATIC_IMAGES + IMAGES_PER_ROUND * MAX_HUMAN_DECISIONS
+MAX_PRODUCTION_CANDIDATES = AUTOMATIC_CANDIDATES + MAX_HUMAN_DECISIONS
+FORCE_ADOPT = "force_adopt"
+
+
 class ImageProductionResult(Object):
-    images = s.ListField(child=s.DictField(), min_length=1, max_length=6)
-    candidates = s.ListField(child=s.DictField(), min_length=1, max_length=2)
+    images = s.ListField(child=s.DictField(), min_length=1, max_length=MAX_PRODUCTION_IMAGES)
+    candidates = s.ListField(child=s.DictField(), min_length=1, max_length=MAX_PRODUCTION_CANDIDATES)
+    humanRounds = s.IntegerField(required=False, min_value=1, max_value=MAX_HUMAN_DECISIONS)
+
+    def validate(self, attrs):
+        # Records beyond one automatic rework are only valid when people sent the image back.
+        human = attrs.get("humanRounds", 0)
+        if (len(attrs["candidates"]) > AUTOMATIC_CANDIDATES + human
+                or len(attrs["images"]) > AUTOMATIC_IMAGES + IMAGES_PER_ROUND * human):
+            raise ValidationError("Image production records exceed one automatic rework.")
+        return attrs
+
+
+def force_adopted(candidate):
+    """Whether a person adopted this candidate over a blocked image review."""
+    decision = candidate.get("humanReview")
+    return isinstance(decision, dict) and decision.get("decision") == FORCE_ADOPT
 
 
 class ImageProductionSelectedSlot(SelectedSlot):
@@ -673,7 +709,7 @@ def validate_leaf_success(task_type, inputs, value):
         _validate_asset_keys(slots, dict.fromkeys(slots, key))
         if task_type != "shot_video":
             candidate = data["imageProduction"]["candidates"][-1]
-            if (candidate.get("uploadId") != slots[data["selectedSlot"]]["uploadId"]
-                    or candidate.get("review") != {"decision": "pass", "issues": []}):
+            approved = candidate.get("review") == {"decision": "pass", "issues": []} or force_adopted(candidate)
+            if candidate.get("uploadId") != slots[data["selectedSlot"]]["uploadId"] or not approved:
                 raise ValidationError("Adoption requires the independently approved image upload.")
     return {**output, "data": data}

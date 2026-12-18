@@ -34,4 +34,8 @@ urlpatterns = [
     path(f"{project}/assets/<uuid:assetId>/versions", views.AssetVersionsView.as_view(), name="asset-versions"),
     path(f"{project}/asset-versions/<uuid:versionId>/preview", views.AssetPreviewView.as_view(), name="asset-preview"),
     path(f"{project}/deliveries", views.DeliveriesView.as_view(), name="deliveries"),
+    path("api/v1/reviews", views.ReviewsView.as_view(), name="reviews"),
+    path("api/v1/reviews/summary", views.ReviewSummaryView.as_view(), name="review-summary"),
+    path("api/v1/reviews/<uuid:reviewId>", views.ReviewView.as_view(), name="review"),
+    path("api/v1/reviews/<uuid:reviewId>/decision", views.ReviewDecisionView.as_view(), name="review-decision"),
 ]

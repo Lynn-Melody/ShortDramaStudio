@@ -1,17 +1,18 @@
 {
   "projectDetail": {
-    "id": "4023c799-44a0-459b-b7e0-62a993d56706",
+    "id": "9a4c07d1-475f-4df5-a083-8bd9206c31c7",
     "name": "Night Service",
     "title": "Night Service",
     "status": "running",
-    "startedAt": "2026-12-12T19:59:40.558884Z",
-    "createdAt": "2026-12-12T19:59:40.489858Z",
+    "startedAt": "2026-12-18T15:50:59.583044Z",
+    "createdAt": "2026-12-18T15:50:59.506819Z",
     "progress": 0.3333333333333333,
-    "rootTaskId": "d7df3a5a-942e-48b4-a80c-e84a9ee67684",
+    "rootTaskId": "7e81a820-518f-4b8e-b7c6-aead3a1300e4",
     "currentEpisode": null,
     "runningCount": 4,
     "timedOutCount": 0,
     "blockedCount": 0,
+    "reviewPendingCount": 0,
     "idea": "A conductor follows the last train home.",
     "plan": {
       "world": "A night train takes a secret route.",
@@ -42,15 +43,20 @@
         }
       ]
     },
-    "episodeCount": 2
+    "episodeCount": 2,
+    "humanReview": {
+      "seriesStory": false,
+      "characterFront": false,
+      "aiReviewOverride": false
+    }
   },
   "taskTree": {
     "view": "running",
-    "rootTaskId": "d7df3a5a-942e-48b4-a80c-e84a9ee67684",
+    "rootTaskId": "7e81a820-518f-4b8e-b7c6-aead3a1300e4",
     "path": [],
     "nodes": [
       {
-        "id": "d7df3a5a-942e-48b4-a80c-e84a9ee67684",
+        "id": "7e81a820-518f-4b8e-b7c6-aead3a1300e4",
         "name": "短剧制作",
         "taskType": "short_drama",
         "state": "waiting",
@@ -59,6 +65,7 @@
         "blockedReason": null,
         "canRetry": false,
         "providerCheckPending": false,
+        "reviewPending": false,
         "progress": 0.3333333333333333,
         "childTotal": 3,
         "childCount": 2,
@@ -66,15 +73,16 @@
         "shotNumber": null
       },
       {
-        "id": "66e8191d-70a0-4413-97e7-60f7bdb3001a",
+        "id": "ce6b207f-e82b-42f0-abfb-eebbd65679f1",
         "name": "全局关键素材",
         "taskType": "global_assets",
         "state": "waiting",
-        "parentId": "d7df3a5a-942e-48b4-a80c-e84a9ee67684",
+        "parentId": "7e81a820-518f-4b8e-b7c6-aead3a1300e4",
         "slotKey": "global_assets",
         "blockedReason": null,
         "canRetry": false,
         "providerCheckPending": false,
+        "reviewPending": false,
         "progress": 0.0,
         "childTotal": 4,
         "childCount": 4,
@@ -82,15 +90,16 @@
         "shotNumber": null
       },
       {
-        "id": "d6867075-1c51-40cb-bcb9-966136fc11d3",
+        "id": "b8fe92a0-bf2a-418c-a1aa-5e47831ff47c",
         "name": "场景素材 · Station",
         "taskType": "scene_asset",
         "state": "running",
-        "parentId": "66e8191d-70a0-4413-97e7-60f7bdb3001a",
+        "parentId": "ce6b207f-e82b-42f0-abfb-eebbd65679f1",
         "slotKey": "station",
         "blockedReason": null,
         "canRetry": false,
         "providerCheckPending": false,
+        "reviewPending": false,
         "progress": 0.0,
         "childTotal": 0,
         "childCount": 0,
@@ -98,15 +107,16 @@
         "shotNumber": null
       },
       {
-        "id": "519f1ec5-c173-4587-b1f4-6eac097c0604",
+        "id": "2869ebca-a53d-477e-baed-732ab4dedc39",
         "name": "场景素材 · Street",
         "taskType": "scene_asset",
         "state": "running",
-        "parentId": "66e8191d-70a0-4413-97e7-60f7bdb3001a",
+        "parentId": "ce6b207f-e82b-42f0-abfb-eebbd65679f1",
         "slotKey": "street",
         "blockedReason": null,
         "canRetry": false,
         "providerCheckPending": false,
+        "reviewPending": false,
         "progress": 0.0,
         "childTotal": 0,
         "childCount": 0,
@@ -114,15 +124,16 @@
         "shotNumber": null
       },
       {
-        "id": "6f680a0f-6b92-48f4-a6f2-da5820830201",
+        "id": "415dafab-17ed-4d31-9a76-d7069e97fdf0",
         "name": "人物素材 · Mei",
         "taskType": "character_asset",
         "state": "running",
-        "parentId": "66e8191d-70a0-4413-97e7-60f7bdb3001a",
+        "parentId": "ce6b207f-e82b-42f0-abfb-eebbd65679f1",
         "slotKey": "mei",
         "blockedReason": null,
         "canRetry": false,
         "providerCheckPending": false,
+        "reviewPending": false,
         "progress": 0.0,
         "childTotal": 0,
         "childCount": 0,
@@ -130,15 +141,16 @@
         "shotNumber": null
       },
       {
-        "id": "8dc26e49-7cd5-4f0a-80f1-7ee4a40e6401",
+        "id": "cfebd95f-8618-4e88-b976-4548d5b831bf",
         "name": "制作人物声线 · Mei",
         "taskType": "character_voice",
         "state": "running",
-        "parentId": "66e8191d-70a0-4413-97e7-60f7bdb3001a",
+        "parentId": "ce6b207f-e82b-42f0-abfb-eebbd65679f1",
         "slotKey": "production:voice:0",
         "blockedReason": null,
         "canRetry": false,
         "providerCheckPending": false,
+        "reviewPending": false,
         "progress": 0.0,
         "childTotal": 0,
         "childCount": 0,
@@ -148,7 +160,7 @@
     ]
   },
   "taskDetail": {
-    "id": "d7df3a5a-942e-48b4-a80c-e84a9ee67684",
+    "id": "7e81a820-518f-4b8e-b7c6-aead3a1300e4",
     "name": "短剧制作",
     "taskType": "short_drama",
     "state": "waiting",
@@ -157,6 +169,7 @@
     "blockedReason": null,
     "canRetry": false,
     "providerCheckPending": false,
+    "reviewPending": false,
     "progress": 0.0,
     "childTotal": 3,
     "childCount": 1,
@@ -171,7 +184,7 @@
       {
         "slotKey": "plan",
         "task": {
-          "id": "8984db55-b1e2-4464-9285-3f171fc7cd6c",
+          "id": "111c9246-431d-4d6b-a0f8-497bc7c36fa0",
           "name": "全剧规划",
           "taskType": "series_plan",
           "state": "waiting"
@@ -180,12 +193,12 @@
       }
     ],
     "currentExecution": {
-      "id": "5324aa96-a5b2-48e2-a956-48a55047801a",
+      "id": "ab787568-adf5-4a3a-9be7-74e274ddc93e",
       "state": "succeeded",
       "current": true,
-      "startedAt": "2026-12-12T19:59:40.590870Z",
-      "deadlineAt": "2026-12-12T20:04:40.590870Z",
-      "endedAt": "2026-12-12T19:59:40.608633Z",
+      "startedAt": "2026-12-18T15:50:59.619870Z",
+      "deadlineAt": "2026-12-18T15:55:59.619870Z",
+      "endedAt": "2026-12-18T15:50:59.638776Z",
       "workflowAcceptedAt": null,
       "outcome": "wait_for_children",
       "errorCode": null,
@@ -196,12 +209,12 @@
     },
     "executions": [
       {
-        "id": "5324aa96-a5b2-48e2-a956-48a55047801a",
+        "id": "ab787568-adf5-4a3a-9be7-74e274ddc93e",
         "state": "succeeded",
         "current": true,
-        "startedAt": "2026-12-12T19:59:40.590870Z",
-        "deadlineAt": "2026-12-12T20:04:40.590870Z",
-        "endedAt": "2026-12-12T19:59:40.608633Z",
+        "startedAt": "2026-12-18T15:50:59.619870Z",
+        "deadlineAt": "2026-12-18T15:55:59.619870Z",
+        "endedAt": "2026-12-18T15:50:59.638776Z",
         "workflowAcceptedAt": null,
         "outcome": "wait_for_children",
         "errorCode": null,
@@ -212,23 +225,25 @@
       }
     ],
     "executionCount": 1,
-    "outputCount": 0
+    "outputCount": 0,
+    "reviewId": null
   },
   "projectList": {
     "results": [
       {
-        "id": "4023c799-44a0-459b-b7e0-62a993d56706",
+        "id": "9a4c07d1-475f-4df5-a083-8bd9206c31c7",
         "name": "Night Service",
         "title": "Night Service",
         "status": "completed",
-        "startedAt": "2026-12-12T19:59:40.558884Z",
-        "createdAt": "2026-12-12T19:59:40.489858Z",
+        "startedAt": "2026-12-18T15:50:59.583044Z",
+        "createdAt": "2026-12-18T15:50:59.506819Z",
         "progress": 1.0,
-        "rootTaskId": "d7df3a5a-942e-48b4-a80c-e84a9ee67684",
+        "rootTaskId": "7e81a820-518f-4b8e-b7c6-aead3a1300e4",
         "currentEpisode": null,
         "runningCount": 0,
         "timedOutCount": 0,
-        "blockedCount": 0
+        "blockedCount": 0,
+        "reviewPendingCount": 0
       }
     ],
     "nextCursor": null
@@ -240,7 +255,7 @@
         "number": 1,
         "title": "Episode 1",
         "outline": "Mei boards the train",
-        "taskId": "acb0547a-c268-4812-91ad-cbcddad5dd0c",
+        "taskId": "a17d3906-e480-42f0-8c8e-78ee85764e19",
         "state": "completed",
         "progress": 1.0,
         "shotCount": 2,
@@ -252,7 +267,7 @@
         "number": 2,
         "title": "Episode 2",
         "outline": "Mei boards the train",
-        "taskId": "4a7ac347-4ed9-4011-8b80-151137de5e66",
+        "taskId": "f515ec94-4510-483f-9980-2fe9577e45b6",
         "state": "completed",
         "progress": 1.0,
         "shotCount": 2,
@@ -312,7 +327,7 @@
     },
     "results": [
       {
-        "id": "b4b32e01-6f0a-438e-8711-46eb4920e999",
+        "id": "4e790229-8249-4346-be7a-e015c103bf24",
         "assetKey": "pass",
         "kind": "prop",
         "title": "pass",
@@ -325,22 +340,22 @@
         "delivery": false,
         "versionCount": 2,
         "latestVersion": {
-          "id": "7e269bc5-8ded-4370-9135-b2768054e889",
-          "assetId": "b4b32e01-6f0a-438e-8711-46eb4920e999",
+          "id": "49b33618-7c05-41da-b3aa-4df6adbcb323",
+          "assetId": "4e790229-8249-4346-be7a-e015c103bf24",
           "title": "pass",
-          "createdAt": "2026-12-12T19:59:42.173381Z",
+          "createdAt": "2026-12-18T15:51:01.233410Z",
           "contentType": "image/png",
           "sizeBytes": 1024,
           "adopted": true,
           "slot": "chosen",
-          "taskId": "c948833f-ad5a-4ed2-a174-751a52e90c77",
+          "taskId": "d1f8fd05-66ed-4d11-b11d-522e67e3c5ff",
           "taskType": "prop_asset",
-          "executionId": "783390e2-4774-49b0-80e4-6aa1468ff3c3"
+          "executionId": "60a15d1e-3690-4d69-8b34-b47f2fb85150"
         },
-        "adoptedVersionId": "7e269bc5-8ded-4370-9135-b2768054e889"
+        "adoptedVersionId": "49b33618-7c05-41da-b3aa-4df6adbcb323"
       },
       {
-        "id": "ee0d771b-ab92-4a18-b37e-f5d1a043499a",
+        "id": "13ff0cb9-5b93-4a52-bdca-40668517a34c",
         "assetKey": "production:e1:s1:image",
         "kind": "image",
         "title": "production:e1:s1:image",
@@ -356,22 +371,22 @@
         "delivery": false,
         "versionCount": 2,
         "latestVersion": {
-          "id": "57d0bb1c-9600-4c5c-902c-905d0df3c374",
-          "assetId": "ee0d771b-ab92-4a18-b37e-f5d1a043499a",
+          "id": "4cb41fb9-fa63-452d-a258-819d2bc541af",
+          "assetId": "13ff0cb9-5b93-4a52-bdca-40668517a34c",
           "title": "production:e1:s1:image",
-          "createdAt": "2026-12-12T19:59:42.512152Z",
+          "createdAt": "2026-12-18T15:51:01.531794Z",
           "contentType": "image/png",
           "sizeBytes": 1024,
           "adopted": true,
           "slot": "chosen",
-          "taskId": "96eb5934-0870-43a2-94d0-39b40f26cc83",
+          "taskId": "fdcf1a79-fb4b-4be5-9151-cf8b01f420ec",
           "taskType": "shot_image",
-          "executionId": "60f14a3a-01c3-462c-ae26-697ebf94aaba"
+          "executionId": "477fd2f0-90a6-466a-82b3-170c74d0298b"
         },
-        "adoptedVersionId": "57d0bb1c-9600-4c5c-902c-905d0df3c374"
+        "adoptedVersionId": "4cb41fb9-fa63-452d-a258-819d2bc541af"
       },
       {
-        "id": "69ecb0c0-f6b6-4da2-a595-6ac49efd0641",
+        "id": "841ece34-e33b-44bf-aa5a-747fb4baf850",
         "assetKey": "production:e1:s1:video",
         "kind": "video",
         "title": "production:e1:s1:video",
@@ -387,22 +402,22 @@
         "delivery": false,
         "versionCount": 1,
         "latestVersion": {
-          "id": "ac6167c8-d851-49c6-b80a-677f0306f627",
-          "assetId": "69ecb0c0-f6b6-4da2-a595-6ac49efd0641",
+          "id": "c80c777a-57e6-4170-bb04-174c76c7bfe9",
+          "assetId": "841ece34-e33b-44bf-aa5a-747fb4baf850",
           "title": "production:e1:s1:video",
-          "createdAt": "2026-12-12T19:59:42.942752Z",
+          "createdAt": "2026-12-18T15:51:01.964472Z",
           "contentType": "video/mp4",
           "sizeBytes": 1024,
           "adopted": true,
           "slot": "main",
-          "taskId": "30c13af3-981c-4ed8-b30c-51ebae0d4d7c",
+          "taskId": "259591af-8a3c-4d24-9d39-e9bac41f98ba",
           "taskType": "shot_video",
-          "executionId": "f1468463-c8e2-46a2-8aa0-ae1567628e20"
+          "executionId": "be6fe223-70e6-4ec6-af67-406fbf05597c"
         },
-        "adoptedVersionId": "ac6167c8-d851-49c6-b80a-677f0306f627"
+        "adoptedVersionId": "c80c777a-57e6-4170-bb04-174c76c7bfe9"
       },
       {
-        "id": "027f689a-66c2-47e8-9d8e-52fbb0564e99",
+        "id": "62362467-9f4d-4b23-9c95-1d73a4759a80",
         "assetKey": "production:e1:s2:image",
         "kind": "image",
         "title": "production:e1:s2:image",
@@ -418,22 +433,22 @@
         "delivery": false,
         "versionCount": 2,
         "latestVersion": {
-          "id": "aa6ad3cc-de35-4c91-be72-17864a458b4e",
-          "assetId": "027f689a-66c2-47e8-9d8e-52fbb0564e99",
+          "id": "54087ccc-b0a5-4f50-a32c-1453fc4eef4c",
+          "assetId": "62362467-9f4d-4b23-9c95-1d73a4759a80",
           "title": "production:e1:s2:image",
-          "createdAt": "2026-12-12T19:59:42.533367Z",
+          "createdAt": "2026-12-18T15:51:01.552666Z",
           "contentType": "image/png",
           "sizeBytes": 1024,
           "adopted": true,
           "slot": "chosen",
-          "taskId": "ae45470b-c60a-4e31-967f-610e8f72cc11",
+          "taskId": "9b8c9b18-7bb3-4b7c-80ca-dca0fccc623b",
           "taskType": "shot_image",
-          "executionId": "e36c06e6-bb5f-406c-8980-74ec23a56e04"
+          "executionId": "2c294c33-fc7d-4531-960a-fe1750f9fc75"
         },
-        "adoptedVersionId": "aa6ad3cc-de35-4c91-be72-17864a458b4e"
+        "adoptedVersionId": "54087ccc-b0a5-4f50-a32c-1453fc4eef4c"
       },
       {
-        "id": "f91bff32-bc9a-4709-813c-77c30d4de4d2",
+        "id": "2d661a1a-5b9a-43c8-9a50-80072a20ffe9",
         "assetKey": "production:e1:s2:video",
         "kind": "video",
         "title": "production:e1:s2:video",
@@ -449,26 +464,26 @@
         "delivery": false,
         "versionCount": 1,
         "latestVersion": {
-          "id": "b11ac632-e3c8-4170-9f01-a33b4826c903",
-          "assetId": "f91bff32-bc9a-4709-813c-77c30d4de4d2",
+          "id": "d90ad78d-b591-43f2-ae89-62877721123d",
+          "assetId": "2d661a1a-5b9a-43c8-9a50-80072a20ffe9",
           "title": "production:e1:s2:video",
-          "createdAt": "2026-12-12T19:59:42.965018Z",
+          "createdAt": "2026-12-18T15:51:01.988612Z",
           "contentType": "video/mp4",
           "sizeBytes": 1024,
           "adopted": true,
           "slot": "main",
-          "taskId": "79d0cf36-6771-4da6-b22b-5890e04c0f05",
+          "taskId": "ad784e25-11a0-4aea-a8c7-d7295d2bded1",
           "taskType": "shot_video",
-          "executionId": "3e706863-4a07-4dab-87c3-3af906ec455a"
+          "executionId": "44b952ae-d759-4c04-a4d8-e4e1814bff5b"
         },
-        "adoptedVersionId": "b11ac632-e3c8-4170-9f01-a33b4826c903"
+        "adoptedVersionId": "d90ad78d-b591-43f2-ae89-62877721123d"
       }
     ],
     "nextCursor": null
   },
   "assetVersions": {
     "asset": {
-      "id": "ee0d771b-ab92-4a18-b37e-f5d1a043499a",
+      "id": "13ff0cb9-5b93-4a52-bdca-40668517a34c",
       "assetKey": "production:e1:s1:image",
       "kind": "image",
       "title": "production:e1:s1:image",
@@ -484,71 +499,71 @@
       "delivery": false,
       "versionCount": 2,
       "latestVersion": {
-        "id": "57d0bb1c-9600-4c5c-902c-905d0df3c374",
-        "assetId": "ee0d771b-ab92-4a18-b37e-f5d1a043499a",
+        "id": "4cb41fb9-fa63-452d-a258-819d2bc541af",
+        "assetId": "13ff0cb9-5b93-4a52-bdca-40668517a34c",
         "title": "production:e1:s1:image",
-        "createdAt": "2026-12-12T19:59:42.512152Z",
+        "createdAt": "2026-12-18T15:51:01.531794Z",
         "contentType": "image/png",
         "sizeBytes": 1024,
         "adopted": true,
         "slot": "chosen",
-        "taskId": "96eb5934-0870-43a2-94d0-39b40f26cc83",
+        "taskId": "fdcf1a79-fb4b-4be5-9151-cf8b01f420ec",
         "taskType": "shot_image",
-        "executionId": "60f14a3a-01c3-462c-ae26-697ebf94aaba"
+        "executionId": "477fd2f0-90a6-466a-82b3-170c74d0298b"
       },
-      "adoptedVersionId": "57d0bb1c-9600-4c5c-902c-905d0df3c374"
+      "adoptedVersionId": "4cb41fb9-fa63-452d-a258-819d2bc541af"
     },
     "versions": [
       {
-        "id": "57d0bb1c-9600-4c5c-902c-905d0df3c374",
-        "assetId": "ee0d771b-ab92-4a18-b37e-f5d1a043499a",
+        "id": "4cb41fb9-fa63-452d-a258-819d2bc541af",
+        "assetId": "13ff0cb9-5b93-4a52-bdca-40668517a34c",
         "title": "production:e1:s1:image",
-        "createdAt": "2026-12-12T19:59:42.512152Z",
+        "createdAt": "2026-12-18T15:51:01.531794Z",
         "contentType": "image/png",
         "sizeBytes": 1024,
         "adopted": true,
         "slot": "chosen",
-        "taskId": "96eb5934-0870-43a2-94d0-39b40f26cc83",
+        "taskId": "fdcf1a79-fb4b-4be5-9151-cf8b01f420ec",
         "taskType": "shot_image",
-        "executionId": "60f14a3a-01c3-462c-ae26-697ebf94aaba"
+        "executionId": "477fd2f0-90a6-466a-82b3-170c74d0298b"
       },
       {
-        "id": "e9ea43e9-39eb-4e0f-8f7b-1ef20b0ade10",
-        "assetId": "ee0d771b-ab92-4a18-b37e-f5d1a043499a",
+        "id": "ab647e76-0fee-4362-9fcd-b17847fec569",
+        "assetId": "13ff0cb9-5b93-4a52-bdca-40668517a34c",
         "title": "production:e1:s1:image",
-        "createdAt": "2026-12-12T19:59:42.511451Z",
+        "createdAt": "2026-12-18T15:51:01.530721Z",
         "contentType": "image/png",
         "sizeBytes": 1024,
         "adopted": false,
         "slot": "candidate",
-        "taskId": "96eb5934-0870-43a2-94d0-39b40f26cc83",
+        "taskId": "fdcf1a79-fb4b-4be5-9151-cf8b01f420ec",
         "taskType": "shot_image",
-        "executionId": "60f14a3a-01c3-462c-ae26-697ebf94aaba"
+        "executionId": "477fd2f0-90a6-466a-82b3-170c74d0298b"
       }
     ]
   },
   "taskOutputs": {
     "task": {
-      "id": "96eb5934-0870-43a2-94d0-39b40f26cc83",
+      "id": "fdcf1a79-fb4b-4be5-9151-cf8b01f420ec",
       "name": "镜头 1 分镜图",
       "taskType": "shot_image",
       "state": "completed"
     },
     "versions": [
       {
-        "id": "e9ea43e9-39eb-4e0f-8f7b-1ef20b0ade10",
-        "assetId": "ee0d771b-ab92-4a18-b37e-f5d1a043499a",
+        "id": "ab647e76-0fee-4362-9fcd-b17847fec569",
+        "assetId": "13ff0cb9-5b93-4a52-bdca-40668517a34c",
         "title": "production:e1:s1:image",
-        "createdAt": "2026-12-12T19:59:42.511451Z",
+        "createdAt": "2026-12-18T15:51:01.530721Z",
         "contentType": "image/png",
         "sizeBytes": 1024,
         "adopted": false,
         "slot": "candidate",
-        "taskId": "96eb5934-0870-43a2-94d0-39b40f26cc83",
+        "taskId": "fdcf1a79-fb4b-4be5-9151-cf8b01f420ec",
         "taskType": "shot_image",
-        "executionId": "60f14a3a-01c3-462c-ae26-697ebf94aaba",
+        "executionId": "477fd2f0-90a6-466a-82b3-170c74d0298b",
         "asset": {
-          "id": "ee0d771b-ab92-4a18-b37e-f5d1a043499a",
+          "id": "13ff0cb9-5b93-4a52-bdca-40668517a34c",
           "assetKey": "production:e1:s1:image",
           "kind": "image",
           "title": "production:e1:s1:image",
@@ -565,19 +580,19 @@
         }
       },
       {
-        "id": "57d0bb1c-9600-4c5c-902c-905d0df3c374",
-        "assetId": "ee0d771b-ab92-4a18-b37e-f5d1a043499a",
+        "id": "4cb41fb9-fa63-452d-a258-819d2bc541af",
+        "assetId": "13ff0cb9-5b93-4a52-bdca-40668517a34c",
         "title": "production:e1:s1:image",
-        "createdAt": "2026-12-12T19:59:42.512152Z",
+        "createdAt": "2026-12-18T15:51:01.531794Z",
         "contentType": "image/png",
         "sizeBytes": 1024,
         "adopted": true,
         "slot": "chosen",
-        "taskId": "96eb5934-0870-43a2-94d0-39b40f26cc83",
+        "taskId": "fdcf1a79-fb4b-4be5-9151-cf8b01f420ec",
         "taskType": "shot_image",
-        "executionId": "60f14a3a-01c3-462c-ae26-697ebf94aaba",
+        "executionId": "477fd2f0-90a6-466a-82b3-170c74d0298b",
         "asset": {
-          "id": "ee0d771b-ab92-4a18-b37e-f5d1a043499a",
+          "id": "13ff0cb9-5b93-4a52-bdca-40668517a34c",
           "assetKey": "production:e1:s1:image",
           "kind": "image",
           "title": "production:e1:s1:image",
@@ -606,49 +621,49 @@
         },
         "deliveries": [
           {
-            "id": "abb137c1-bf2f-4375-be96-634ad39c7946",
-            "createdAt": "2026-12-12T19:59:43.377698Z",
+            "id": "7fc67502-7b0f-45ae-ab8d-4f102e459e79",
+            "createdAt": "2026-12-18T15:51:02.415294Z",
             "current": true,
-            "taskId": "715e7598-01e6-4f30-b904-8a7f89baba9a",
-            "executionId": "e30a2d45-d8f4-4d94-a1bb-77f8258c7cd0",
+            "taskId": "9847b1c7-d75b-48f0-bce7-3e83f7d74648",
+            "executionId": "facc8add-82f3-4380-a95f-9fdfd9c58ea4",
             "video": {
-              "id": "7ec60f04-d22c-4f3d-8aa0-d932c0bb004b",
-              "assetId": "21766dfa-c4e1-4f08-ba9a-967a68e1595b",
+              "id": "21994a1b-d8a9-4027-9aab-4adfd2fd9328",
+              "assetId": "458e3878-393c-4560-aef1-cf7bf1de0fc7",
               "title": "production:e1:video",
-              "createdAt": "2026-12-12T19:59:43.374913Z",
+              "createdAt": "2026-12-18T15:51:02.412539Z",
               "contentType": "video/mp4",
               "sizeBytes": 1024,
               "adopted": true,
               "slot": "video",
-              "taskId": "715e7598-01e6-4f30-b904-8a7f89baba9a",
+              "taskId": "9847b1c7-d75b-48f0-bce7-3e83f7d74648",
               "taskType": "episode_edit",
-              "executionId": "e30a2d45-d8f4-4d94-a1bb-77f8258c7cd0"
+              "executionId": "facc8add-82f3-4380-a95f-9fdfd9c58ea4"
             },
             "subtitles": {
-              "id": "b3e4b327-5e99-4187-a42b-c0bb00310694",
-              "assetId": "8e9859a2-f7b5-471a-bcdc-83ed76552131",
+              "id": "1a86c2a7-3533-4b3b-a449-7652bf2e9d37",
+              "assetId": "22ce1e77-f65d-435f-8fa8-a8c1dd54806e",
               "title": "production:e1:subtitles",
-              "createdAt": "2026-12-12T19:59:43.376172Z",
+              "createdAt": "2026-12-18T15:51:02.413840Z",
               "contentType": "text/vtt",
               "sizeBytes": 1024,
               "adopted": true,
               "slot": "subtitles",
-              "taskId": "715e7598-01e6-4f30-b904-8a7f89baba9a",
+              "taskId": "9847b1c7-d75b-48f0-bce7-3e83f7d74648",
               "taskType": "episode_edit",
-              "executionId": "e30a2d45-d8f4-4d94-a1bb-77f8258c7cd0"
+              "executionId": "facc8add-82f3-4380-a95f-9fdfd9c58ea4"
             },
             "timeline": {
-              "id": "614afa82-ef88-4141-b5ec-393c8b34da29",
-              "assetId": "bfe5e28c-b3b8-4ec7-9a43-eefc26d3f8a1",
+              "id": "781ab2c3-2af6-47b3-b47d-c000e39e45e4",
+              "assetId": "f8de4f77-1bda-4313-b084-7a41ab3ab00f",
               "title": "production:e1:timeline",
-              "createdAt": "2026-12-12T19:59:43.377289Z",
+              "createdAt": "2026-12-18T15:51:02.414903Z",
               "contentType": "application/json",
               "sizeBytes": 1024,
               "adopted": true,
               "slot": "timeline",
-              "taskId": "715e7598-01e6-4f30-b904-8a7f89baba9a",
+              "taskId": "9847b1c7-d75b-48f0-bce7-3e83f7d74648",
               "taskType": "episode_edit",
-              "executionId": "e30a2d45-d8f4-4d94-a1bb-77f8258c7cd0"
+              "executionId": "facc8add-82f3-4380-a95f-9fdfd9c58ea4"
             }
           }
         ]

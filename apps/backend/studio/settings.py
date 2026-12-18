@@ -86,6 +86,10 @@ SPECTACULAR_SETTINGS = {
         "AgentRunStatusEnum": "contracts.agent_management_v1.RUN_STATES",
         "AgentSessionStatusEnum": "contracts.agent_management_v1.SESSION_STATES",
         "DocumentKindEnum": "contracts.public_v1.DOCUMENT_KINDS",
+        "KindEnum": "contracts.public_v1.ASSET_KINDS",
+        "ReviewKindEnum": "contracts.public_v1.REVIEW_KINDS",
+        "ReviewDecisionEnum": "contracts.public_v1.REVIEW_DECISIONS",
+        "ReviewStateEnum": "contracts.public_v1.REVIEW_STATES",
     },
 }
 
@@ -141,6 +145,15 @@ IMAGE_MEDIA_TOKEN = os.getenv("STUDIO_IMAGE_MEDIA_TOKEN", "")
 MINIMAX_API_KEY = os.getenv("STUDIO_MINIMAX_API_KEY", "")
 SEEDANCE_API_KEY = os.getenv("STUDIO_SEEDANCE_API_KEY", "")
 VIDEO_SELF_CHECK = os.getenv("STUDIO_VIDEO_SELF_CHECK") != "0"
+HUMAN_REVIEW = frozenset(node.strip() for node in os.getenv("STUDIO_HUMAN_REVIEW", "").split(",") if node.strip())
+if not HUMAN_REVIEW <= {"seriesStory", "characterFront", "aiReviewOverride"}:
+    raise ImproperlyConfigured("STUDIO_HUMAN_REVIEW only accepts seriesStory, characterFront and aiReviewOverride")
+try:
+    REVIEW_REMIND_AFTER_SECONDS = int(os.getenv("STUDIO_REVIEW_REMIND_AFTER") or 7200)
+except ValueError as exc:
+    raise ImproperlyConfigured("STUDIO_REVIEW_REMIND_AFTER must be a positive number of seconds") from exc
+if REVIEW_REMIND_AFTER_SECONDS < 1:
+    raise ImproperlyConfigured("STUDIO_REVIEW_REMIND_AFTER must be a positive number of seconds")
 SEEDREAM_IMAGES = os.getenv("STUDIO_SEEDREAM_IMAGES") == "1"
 SEEDREAM_API_KEY = os.getenv("STUDIO_SEEDREAM_API_KEY", "").strip() or SEEDANCE_API_KEY
 SEEDANCE_RESULT_HOSTS = tuple(

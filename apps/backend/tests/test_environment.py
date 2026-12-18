@@ -63,6 +63,10 @@ def test_readiness_and_worker_use_postgresql_18(client):
         "/api/v1/projects/{projectId}/assets/{assetId}/versions",
         "/api/v1/projects/{projectId}/asset-versions/{versionId}/preview",
         "/api/v1/projects/{projectId}/deliveries",
+        "/api/v1/reviews",
+        "/api/v1/reviews/summary",
+        "/api/v1/reviews/{reviewId}",
+        "/api/v1/reviews/{reviewId}/decision",
     }),
     ("internal", {
         "/internal/v1/health",

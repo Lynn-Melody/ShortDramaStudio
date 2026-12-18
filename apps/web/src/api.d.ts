@@ -416,6 +416,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Pending human reviews across projects, oldest first */
+        get: operations["reviews_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reviews/{reviewId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One review with a signed image URL and the allowed decisions */
+        get: operations["review_read"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reviews/{reviewId}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Decide a pending review and release its task */
+        post: operations["review_decide"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reviews/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Pending and overdue review counts for the top bar */
+        get: operations["review_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/session": {
         parameters: {
             query?: never;
@@ -651,9 +719,14 @@ export interface components {
          *     * `retry_unavailable` - retry_unavailable
          *     * `provider_check_pending` - provider_check_pending
          *     * `character_voice_choice_conflict` - character_voice_choice_conflict
+         *     * `review_pending` - review_pending
+         *     * `review_decided` - review_decided
+         *     * `review_stale` - review_stale
+         *     * `review_decision_invalid` - review_decision_invalid
+         *     * `review_comment_required` - review_comment_required
          * @enum {string}
          */
-        CodeEnum: "project_conflict" | "project_completed" | "retry_unavailable" | "provider_check_pending" | "character_voice_choice_conflict";
+        CodeEnum: "project_conflict" | "project_completed" | "retry_unavailable" | "provider_check_pending" | "character_voice_choice_conflict" | "review_pending" | "review_decided" | "review_stale" | "review_decision_invalid" | "review_comment_required";
         Delivery: {
             /** Format: uuid */
             id: string;
@@ -742,6 +815,11 @@ export interface components {
              *     * `retry_unavailable` - retry_unavailable
              *     * `provider_check_pending` - provider_check_pending
              *     * `character_voice_choice_conflict` - character_voice_choice_conflict
+             *     * `review_pending` - review_pending
+             *     * `review_decided` - review_decided
+             *     * `review_stale` - review_stale
+             *     * `review_decision_invalid` - review_decision_invalid
+             *     * `review_comment_required` - review_comment_required
              */
             code?: components["schemas"]["CodeEnum"];
         };
@@ -792,6 +870,11 @@ export interface components {
          * @enum {string}
          */
         HealthStatusEnum: "ok" | "unavailable";
+        HumanReviewSettings: {
+            seriesStory: boolean;
+            characterFront: boolean;
+            aiReviewOverride: boolean;
+        };
         /**
          * @description * `character` - character
          *     * `scene` - scene
@@ -815,9 +898,10 @@ export interface components {
          *     * `failed` - failed
          *     * `expired` - expired
          *     * `wait_for_children` - wait_for_children
+         *     * `awaiting_review` - awaiting_review
          * @enum {string}
          */
-        OutcomeEnum: "completed" | "failed" | "expired" | "wait_for_children";
+        OutcomeEnum: "completed" | "failed" | "expired" | "wait_for_children" | "awaiting_review";
         PatchedAgentUpdate: {
             configVersion: number;
             modelId: string;
@@ -857,9 +941,13 @@ export interface components {
             timedOutCount: number;
             /** @description Waiting tasks blocked by a failure or a pending provider check. */
             blockedCount: number;
+            /** @description Tasks held for a human review decision. */
+            reviewPendingCount: number;
             idea: string;
             plan: components["schemas"]["ProjectPlan"] | null;
             episodeCount: number;
+            /** @description Review nodes fixed when the project was created. */
+            humanReview: components["schemas"]["HumanReviewSettings"];
         };
         ProjectList: {
             results: components["schemas"]["ProjectSummary"][];
@@ -904,6 +992,126 @@ export interface components {
             timedOutCount: number;
             /** @description Waiting tasks blocked by a failure or a pending provider check. */
             blockedCount: number;
+            /** @description Tasks held for a human review decision. */
+            reviewPendingCount: number;
+        };
+        ReviewDecision: {
+            decision: components["schemas"]["ReviewDecisionEnum"];
+            /** @description Required for revise and redo. Leading and trailing spaces are removed. */
+            comment?: string;
+        };
+        /**
+         * @description * `approve` - approve
+         *     * `revise` - revise
+         *     * `force_adopt` - force_adopt
+         *     * `redo` - redo
+         *     * `keep_blocked` - keep_blocked
+         * @enum {string}
+         */
+        ReviewDecisionEnum: "approve" | "revise" | "force_adopt" | "redo" | "keep_blocked";
+        ReviewDetail: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            projectId: string;
+            projectName: string;
+            /** Format: uuid */
+            taskId: string;
+            kind: components["schemas"]["ReviewKindEnum"];
+            title: string;
+            episodeNumber: number | null;
+            shotNumber: number | null;
+            /** @description Human review round for this task, from 1. */
+            round: number;
+            /** Format: date-time */
+            createdAt: string;
+            overdue: boolean;
+            /**
+             * @description superseded also covers a review no longer holding its task.
+             *
+             *     * `pending` - pending
+             *     * `decided` - decided
+             *     * `superseded` - superseded
+             */
+            state: components["schemas"]["ReviewStateEnum"];
+            decision: components["schemas"]["ReviewDecisionEnum"] | components["schemas"]["NullEnum"];
+            comment: string | null;
+            /** @description A decision is saved now but takes effect after the project resumes. */
+            projectPaused: boolean;
+            allowedDecisions: components["schemas"]["ReviewDecisionEnum"][];
+            /** @description Decisions that start a new paid generation. */
+            costlyDecisions: components["schemas"]["ReviewDecisionEnum"][];
+            /** @description character_front and image_review_override candidate. */
+            image: components["schemas"]["ReviewImage"] | null;
+            /** @description series_story: the adopted story draft. */
+            story: {
+                [key: string]: unknown;
+            } | null;
+            /** @description character_front: the approved front prompt. */
+            prompt: string | null;
+            /** @description character_front: acceptance items. */
+            checks: string[];
+            /** @description The AI reviewer's conclusion, when present. */
+            aiReview: {
+                [key: string]: unknown;
+            } | null;
+            /** @description Earlier rounds of this task. */
+            history: {
+                [key: string]: unknown;
+            }[];
+            /** @description The comment that produced this round. */
+            previousComment: string | null;
+        };
+        ReviewImage: {
+            /** Format: uuid */
+            uploadId: string;
+            /** Format: uri */
+            url: string;
+            /** Format: date-time */
+            expiresAt: string;
+            contentType: string;
+        };
+        ReviewItem: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            projectId: string;
+            projectName: string;
+            /** Format: uuid */
+            taskId: string;
+            kind: components["schemas"]["ReviewKindEnum"];
+            title: string;
+            episodeNumber: number | null;
+            shotNumber: number | null;
+            /** @description Human review round for this task, from 1. */
+            round: number;
+            /** Format: date-time */
+            createdAt: string;
+            overdue: boolean;
+        };
+        /**
+         * @description * `series_story` - series_story
+         *     * `character_front` - character_front
+         *     * `image_review_override` - image_review_override
+         * @enum {string}
+         */
+        ReviewKindEnum: "series_story" | "character_front" | "image_review_override";
+        ReviewList: {
+            results: components["schemas"]["ReviewItem"][];
+            nextCursor: string | null;
+        };
+        /**
+         * @description * `pending` - pending
+         *     * `decided` - decided
+         *     * `superseded` - superseded
+         * @enum {string}
+         */
+        ReviewStateEnum: "pending" | "decided" | "superseded";
+        ReviewSummary: {
+            pendingCount: number;
+            /** @description Pending reviews waiting at least remindAfterSeconds. */
+            overdueCount: number;
+            remindAfterSeconds: number;
         };
         /**
          * @description * `screenwriter` - screenwriter
@@ -976,6 +1184,8 @@ export interface components {
             /** @description Failed-blocked or timed-out, and not awaiting a provider check. */
             canRetry: boolean;
             providerCheckPending: boolean;
+            /** @description Waiting for a human review decision; not claimable or retryable. */
+            reviewPending: boolean;
             /** Format: double */
             progress: number;
             childTotal: number;
@@ -1000,6 +1210,11 @@ export interface components {
             executionCount: number;
             /** @description Media versions produced by this task. */
             outputCount: number;
+            /**
+             * Format: uuid
+             * @description The pending review while reviewPending is true.
+             */
+            reviewId: string | null;
         };
         TaskDocument: {
             document: components["schemas"]["DocumentKindEnum"];
@@ -1024,6 +1239,8 @@ export interface components {
             /** @description Failed-blocked or timed-out, and not awaiting a provider check. */
             canRetry: boolean;
             providerCheckPending: boolean;
+            /** @description Waiting for a human review decision; not claimable or retryable. */
+            reviewPending: boolean;
             /** Format: double */
             progress: number;
             childTotal: number;
@@ -1049,6 +1266,8 @@ export interface components {
             /** @description Failed-blocked or timed-out, and not awaiting a provider check. */
             canRetry: boolean;
             providerCheckPending: boolean;
+            /** @description Waiting for a human review decision; not claimable or retryable. */
+            reviewPending: boolean;
             /** Format: double */
             progress: number;
             childTotal: number;
@@ -2241,6 +2460,8 @@ export interface operations {
                 /** @description nextCursor from the previous page. */
                 cursor?: string;
                 limit?: number;
+                /** @description true: held for a human review decision. */
+                reviewPending?: boolean | null;
                 /**
                  * @description * `waiting` - waiting
                  *     * `running` - running
@@ -2468,6 +2689,183 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    reviews_list: {
+        parameters: {
+            query?: {
+                /** @description nextCursor from the previous page. */
+                cursor?: string;
+                /**
+                 * @description * `series_story` - series_story
+                 *     * `character_front` - character_front
+                 *     * `image_review_override` - image_review_override
+                 */
+                kind?: "series_story" | "character_front" | "image_review_override";
+                limit?: number;
+                projectId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldErrors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    review_read: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reviewId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewDetail"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    review_decide: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description csrfToken from GET /api/v1/session. */
+                "X-CSRFToken": string;
+            };
+            path: {
+                reviewId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewDecision"];
+            };
+        };
+        responses: {
+            /** @description No response body */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldErrors"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    review_summary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewSummary"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

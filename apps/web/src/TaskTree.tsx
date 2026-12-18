@@ -8,19 +8,21 @@ import { afterRetry } from './actions'
 import { api, ApiError, type ProjectSummary, type TaskNode } from './api'
 import { usePollInterval } from './hooks'
 import {
-  blockedMessage, centreOn, detailMaxHeight, detailSide, dotVisible, fitViewport, formatTime, layoutTree, type PositionedNode, STATE_LABELS,
+  blockedMessage, centreOn, locateParent, taskStateClass, taskStateLabel, detailMaxHeight, detailSide, dotVisible, fitViewport, formatTime, layoutTree, type PositionedNode,
   type Viewport, viewKey,
 } from './model'
 
 type DotData = { task: PositionedNode }
 type Level = { rootTaskId: string; name: string }
 
-const stateClass = (state: string) => state.replace('_', '-')
+
+/** Ask the task tree to open the subtree holding a task and select it, e.g. from the review workspace. */
+export type LocateRequest = { projectId: string; taskId: string; nonce: number }
 
 function Dot({ data, selected }: NodeProps<Node<DotData>>) {
   const { task } = data
   return (
-    <div className={`dot ${stateClass(task.state)}${selected ? ' selected' : ''}`}>
+    <div className={`dot ${taskStateClass(task)}${selected ? ' selected' : ''}`}>
       <Handle type="target" position={Position.Top} isConnectable={false} />
       <span className="dot-tip" role="tooltip">{task.name}</span>
       <Handle type="source" position={Position.Bottom} isConnectable={false} />
@@ -37,9 +39,12 @@ const MAX_ZOOM = 2
 const savedViews = new Map<string, Viewport>()
 
 
-export function TaskTree({ project, onShowOutputs }: {
+export function TaskTree({ project, onShowOutputs, locate: request, onLocated, onOpenReview }: {
   project: ProjectSummary
   onShowOutputs: (task: { id: string; name: string }) => void
+  locate?: LocateRequest | null
+  onLocated?: (nonce: number) => void
+  onOpenReview: (reviewId: string) => void
 }) {
   const interval = usePollInterval()
   const [levels, setLevels] = useState<Level[]>([])
@@ -77,10 +82,12 @@ export function TaskTree({ project, onShowOutputs }: {
   // Restore the level's saved viewport, or fit when it is first shown. Polling keeps the user's view.
   // Only data for the level being shown may fit or restore, so a previous level's tree cannot leak in.
   const levelData = tree.data && (current === null ? tree.data.view === 'running' : tree.data.rootTaskId === current)
+  // `view` is a dependency so re-entering the level already shown (e.g. locating a task in it) restores a viewport.
+  const viewMissing = view === null
   useEffect(() => {
-    if (!levelData || !size.width) return
+    if (!levelData || !size.width || !viewMissing) return
     setView(existing => existing ?? savedViews.get(key) ?? fitViewport(layout, size.width, size.height))
-  }, [levelData, key, layout, size])
+  }, [levelData, key, layout, size, viewMissing])
 
   useEffect(() => {
     if (!focusTarget || !view) return
@@ -139,7 +146,7 @@ export function TaskTree({ project, onShowOutputs }: {
     selected: task.id === selected,
     draggable: false,
     connectable: false,
-    ariaLabel: `${task.name}，${STATE_LABELS[task.state]}`,
+    ariaLabel: `${task.name}，${taskStateLabel(task)}`,
     domAttributes: { 'data-state': task.state } as Node['domAttributes'],
   })), [layout, selected])
   const edges = useMemo<Edge[]>(() => layout.nodes
@@ -147,8 +154,8 @@ export function TaskTree({ project, onShowOutputs }: {
     .map(task => ({ id: `${task.parentId}-${task.id}`, source: task.parentId!, target: task.id, type: 'smoothstep',
       focusable: false, selectable: false })), [layout, positions])
 
-  const locate = async (state: 'running' | 'timed_out') => {
-    const visible = layout.nodes.filter(task => task.state === state)
+  const locate = async (state: 'running' | 'timed_out' | 'review') => {
+    const visible = layout.nodes.filter(task => (state === 'review' ? task.reviewPending : task.state === state))
     if (visible.length) {
       const index = ((cycle[state] ?? -1) + 1) % visible.length
       setCycle({ ...cycle, [state]: index })
@@ -157,16 +164,30 @@ export function TaskTree({ project, onShowOutputs }: {
       setFocusTarget({ id: visible[index].id, centre: true })
       return
     }
-    const found = await api.tasks(project.id, { state, limit: 1 })
+    const found = await api.tasks(project.id, state === 'review' ? { reviewPending: true, limit: 1 } : { state, limit: 1 })
     const target = found.results[0]
     if (!target) return
     // Open the subtree rooted at the task's parent so the task itself is visible.
-    const parent = target.path.at(-1)
+    const parent = locateParent(target.path)
     if (!parent) return
     const parentNode = await api.task(project.id, parent)
     changeLevel([...levels, { rootTaskId: parent, name: parentNode.name }], target.id, true)
     setSelected(target.id)
   }
+
+  // Jump to one specific task (from the review workspace): show its parent's subtree and select it.
+  const showTask = async (taskId: string) => {
+    const task = await api.task(project.id, taskId)
+    const parent = task.path.at(-1)
+    changeLevel(parent ? [{ rootTaskId: parent.id, name: parent.name }] : [], task.id, true)
+    setSelected(task.id)
+  }
+  useEffect(() => {
+    if (!request || request.projectId !== project.id) return
+    onLocated?.(request.nonce)
+    showTask(request.taskId).catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request, project.id])
 
   const root = levels.length ? positions.get(current!) : undefined
   const selectedNode = selected ? positions.get(selected) : undefined
@@ -183,6 +204,7 @@ export function TaskTree({ project, onShowOutputs }: {
         <div className="quick-actions">
           <button type="button" disabled={!hasRunning} onClick={() => locate('running')}>定位运行</button>
           <button type="button" disabled={!project.timedOutCount} onClick={() => locate('timed_out')}>定位超时</button>
+          <button type="button" disabled={!project.reviewPendingCount} onClick={() => locate('review')}>定位待审</button>
         </div>
       </div>
       <div ref={box} className="viewport" aria-label="任务画布">
@@ -244,6 +266,7 @@ export function TaskTree({ project, onShowOutputs }: {
             }}
             onOpenSubtree={() => enter(selectedNode)}
             onShowOutputs={onShowOutputs}
+            onOpenReview={onOpenReview}
           />
         )}
         <div className="view-tools">
@@ -258,12 +281,13 @@ export function TaskTree({ project, onShowOutputs }: {
         <span className="running">运行</span>
         <span className="timed-out">超时</span>
         <span className="waiting">等待</span>
+        <span className="review-pending">待审核</span>
       </div>
     </section>
   )
 }
 
-function TaskDetailCard({ projectId, taskId, side, maxHeight, onClose, onOpenSubtree, onShowOutputs }: {
+function TaskDetailCard({ projectId, taskId, side, maxHeight, onClose, onOpenSubtree, onShowOutputs, onOpenReview }: {
   projectId: string
   taskId: string
   side: 'top' | 'bottom'
@@ -271,6 +295,7 @@ function TaskDetailCard({ projectId, taskId, side, maxHeight, onClose, onOpenSub
   onClose: () => void
   onOpenSubtree: () => void
   onShowOutputs: (task: { id: string; name: string }) => void
+  onOpenReview: (reviewId: string) => void
 }) {
   const client = useQueryClient()
   const interval = usePollInterval()
@@ -292,7 +317,9 @@ function TaskDetailCard({ projectId, taskId, side, maxHeight, onClose, onOpenSub
     } catch (exc) {
       setError(exc instanceof ApiError && exc.code === 'provider_check_pending'
         ? '待核查供应商任务，暂不能重试。'
-        : `重试失败：${(exc as Error).message}`)
+        : exc instanceof ApiError && exc.code === 'review_pending'
+          ? '任务正在等待人工审核，请先在审核工作区给出结论。'
+          : `重试失败：${(exc as Error).message}`)
       await client.invalidateQueries({ queryKey: ['task', projectId, taskId] })
     } finally {
       setBusy(false)
@@ -315,8 +342,8 @@ function TaskDetailCard({ projectId, taskId, side, maxHeight, onClose, onOpenSub
       {detail.isError && <p role="alert">读取失败：{(detail.error as Error).message}</p>}
       {task && (
         <>
-          <span className={`state ${stateClass(task.state)}`}>
-            {task.blockedReason === 'image_review_needs_confirmation' ? '图片审核未通过' : STATE_LABELS[task.state]}
+          <span className={`state ${taskStateClass(task)}`}>
+            {task.blockedReason === 'image_review_needs_confirmation' && !task.reviewPending ? '图片审核未通过' : taskStateLabel(task)}
           </span>
           <TaskMessage task={task} />
           {task.childTotal > 0 && (
@@ -328,6 +355,9 @@ function TaskDetailCard({ projectId, taskId, side, maxHeight, onClose, onOpenSub
             </p>
           )}
           <div className="detail-actions">
+            {task.reviewPending && task.reviewId && (
+              <button type="button" className="primary" onClick={() => onOpenReview(task.reviewId!)}>去审核</button>
+            )}
             {task.canRetry && <button type="button" disabled={busy} onClick={retry}>重试</button>}
             {task.providerCheckPending && <span className="badge timed-out">待核查供应商任务</span>}
             {task.childTotal > 0 && <button type="button" onClick={onOpenSubtree}>查看子任务</button>}
@@ -345,6 +375,7 @@ function TaskDetailCard({ projectId, taskId, side, maxHeight, onClose, onOpenSub
 }
 
 function TaskMessage({ task }: { task: import('./api').TaskDetail }) {
+  if (task.reviewPending) return <p>等待人工审核结论，不占用并发。</p>
   const blocked = blockedMessage(task.blockedReason, task.currentExecution?.message)
   if (task.state === 'timed_out') {
     return <p>{task.providerCheckPending ? blockedMessage(task.blockedReason) : '执行超过时限，自动重试已用尽。'}</p>

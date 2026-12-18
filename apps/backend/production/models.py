@@ -60,3 +60,38 @@ class VideoSubmission(models.Model):
 class CharacterVoiceDecision(models.Model):
     execution = models.OneToOneField("scheduler.Execution", on_delete=models.CASCADE, primary_key=True)
     version = models.ForeignKey("media.AssetVersion", on_delete=models.CASCADE, null=True)
+
+
+class HumanReview(models.Model):
+    """A person's decision on the output a held task is waiting for. Reviewer identity is not kept."""
+
+    class Kind(models.TextChoices):
+        SERIES_STORY = "series_story"
+        CHARACTER_FRONT = "character_front"
+        IMAGE_REVIEW_OVERRIDE = "image_review_override"
+
+    class State(models.TextChoices):
+        PENDING = "pending"
+        DECIDED = "decided"
+        SUPERSEDED = "superseded"
+
+    id = models.UUIDField(primary_key=True, editable=False)
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="reviews")
+    task = models.ForeignKey("scheduler.Task", on_delete=models.CASCADE, related_name="+")
+    execution = models.OneToOneField("scheduler.Execution", on_delete=models.CASCADE, related_name="+")
+    kind = models.CharField(max_length=30, choices=Kind)
+    round = models.PositiveIntegerField()
+    subject = models.JSONField()
+    context = models.JSONField(default=dict)
+    state = models.CharField(max_length=10, choices=State, default=State.PENDING)
+    decision = models.CharField(max_length=20, blank=True)
+    comment = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    decided_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("task",), condition=Q(state="pending"), name="production_one_pending_review"),
+            models.CheckConstraint(condition=Q(round__gt=0), name="production_positive_review_round"),
+        ]
+        indexes = [models.Index(fields=("state", "created_at"))]

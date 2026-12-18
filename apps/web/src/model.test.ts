@@ -11,7 +11,8 @@ afterEach(() => vi.unstubAllGlobals())
 function node(id: string, parentId: string | null, state: TaskNode['state'] = 'waiting'): TaskNode {
   return {
     id, parentId, name: id, taskType: 'short_drama', state, slotKey: null, blockedReason: null, canRetry: false,
-    providerCheckPending: false, progress: 0, childTotal: 0, childCount: 0, episodeNumber: null, shotNumber: null,
+    providerCheckPending: false, reviewPending: false, progress: 0, childTotal: 0, childCount: 0, episodeNumber: null,
+    shotNumber: null,
   }
 }
 
@@ -77,6 +78,7 @@ test('locate leaves fully visible dots where they are', () => {
 test('blocked reasons explain provider checks and failures', () => {
   expect(blockedMessage(null)).toBeNull()
   expect(blockedMessage('provider_jobs_unverified')).toContain('待核查供应商任务')
+  expect(blockedMessage('review_hold_unsettled')).toContain('供应商请求未完成')
   expect(blockedMessage('script_rejected')).toContain('script_rejected')
   expect(blockedMessage('image_review_needs_confirmation')).toBe('候选图未获采用，已停止自动返工。')
   expect(blockedMessage('image_review_needs_confirmation', 'The reviewer did not identify a view to revise.'))

@@ -21,6 +21,12 @@ export type AssetVersion = Schemas['AssetVersion']
 export type AssetVersionList = Schemas['AssetVersionList']
 export type AssetPreview = Schemas['AssetPreview']
 export type DeliveryList = Schemas['DeliveryList']
+export type ReviewItem = Schemas['ReviewItem']
+export type ReviewDetail = Schemas['ReviewDetail']
+export type ReviewList = Schemas['ReviewList']
+export type ReviewSummary = Schemas['ReviewSummary']
+export type ReviewKind = Schemas['ReviewKindEnum']
+export type ReviewDecision = Schemas['ReviewDecisionEnum']
 export type AssetKindFilter = NonNullable<
   NonNullable<import('./api.d').operations['assets_list']['parameters']['query']>['kind']
 >
@@ -113,7 +119,7 @@ export const api = {
     request<TaskTree>('GET', withQuery(`${project(id)}/task-tree`, rootTaskId
       ? { view: 'subtree', rootTaskId }
       : { view: 'running' })),
-  tasks: (id: string, query: { state?: TaskState; blocked?: boolean; cursor?: string; limit?: number }) =>
+  tasks: (id: string, query: { state?: TaskState; blocked?: boolean; reviewPending?: boolean; cursor?: string; limit?: number }) =>
     request<TaskList>('GET', withQuery(`${project(id)}/tasks`, query)),
   task: (id: string, taskId: string) => request<TaskDetail>('GET', `${project(id)}/tasks/${taskId}`),
   retry: (id: string, taskId: string) => request<TaskDetail>('POST', `${project(id)}/tasks/${taskId}/retry`),
@@ -125,6 +131,13 @@ export const api = {
     request<AssetVersionList>('GET', `${project(id)}/assets/${assetId}/versions`),
   deliveries: (id: string, episodeId?: number) =>
     request<DeliveryList>('GET', withQuery(`${project(id)}/deliveries`, { episodeId })),
+  reviewSummary: () => request<ReviewSummary>('GET', '/api/v1/reviews/summary'),
+  reviews: (query: { projectId?: string; kind?: ReviewKind; cursor?: string; limit?: number }) =>
+    request<ReviewList>('GET', withQuery('/api/v1/reviews', query)),
+  review: (id: string) => request<ReviewDetail>('GET', `/api/v1/reviews/${encodeURIComponent(id)}`),
+  decide: (id: string, decision: ReviewDecision, comment?: string) =>
+    request<void>('POST', `/api/v1/reviews/${encodeURIComponent(id)}/decision`,
+      comment ? { decision, comment } : { decision }),
   preview: (id: string, versionId: string) =>
     request<AssetPreview>('GET', `${project(id)}/asset-versions/${versionId}/preview`),
 }

@@ -140,3 +140,12 @@ dialog::backdrop{background:var(--veil)}
 .assets>.asset-list,.library-body>.asset-list{flex:1;min-height:0}
 .library-body{display:flex;flex-direction:column;flex:1;min-height:0}
 .library-body[hidden]{display:none!important}
+/* Human review: a purple state alongside the four scheduler states, and the topbar badge. */
+:root{--review:#c99bff}
+:root:not([data-theme="dark"]){--review:#8a3fc2}
+.review-pending{color:var(--review)}
+.dot.review-pending{color:var(--review)}
+.state.review-pending::before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;background:currentColor;border-radius:50%;vertical-align:1px}
+.project-meta .review-count-chip{color:var(--review);font-size:11px;border:1px solid currentColor;border-radius:4px;padding:0 5px}
+.studio-nav .nav-badge{display:inline-block;min-width:18px;margin-left:6px;padding:0 5px;border-radius:9px;font-size:11px;line-height:18px;text-align:center;background:var(--selected);color:var(--accent);border:1px solid var(--chosen-border)}
+.studio-nav .nav-badge.overdue,.studio-nav button[aria-pressed="true"] .nav-badge.overdue{background:var(--timeout);color:#1b1208;border-color:var(--timeout);font-weight:700}

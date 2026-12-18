@@ -13,7 +13,7 @@ from scheduler.examples import BatchTask, ValueTask
 from scheduler.locks import decision_lock
 from scheduler.models import Dependency, Dispatch, DispatchKind, Execution, ExecutionState, Schedule, Task, TaskState
 from scheduler.service import INVALID_WORKFLOW_RESULT, PROVIDER_CHECK, Scheduler, StateConflict
-from scheduler.tasks import BaseTask, Completed, Failed, PlanError, RetryPolicy, TaskRegistry
+from scheduler.tasks import AwaitReview, BaseTask, Completed, Failed, InvokeWorkflow, PlanError, RetryPolicy, TaskRegistry
 from scheduler.worker import DeliveryError, Worker
 
 
@@ -677,3 +677,297 @@ def test_worker_command_uses_registered_task_version(scheduler, settings):
     assert Worker(scheduler).tick()
     new_root.refresh_from_db()
     assert new_root.output == {"value": 50}
+
+
+class HeldWorkflow(BaseTask):
+    task_type = "test.held_workflow"
+    timeout = timedelta(minutes=1)
+    holds = []
+
+    @staticmethod
+    def hold_handler(execution, review):
+        if review.get("invalid"):
+            raise PlanError("Rejected review")
+        HeldWorkflow.holds.append((execution.id, review))
+
+    def on_processing(self):
+        return self.invoke_workflow("held_fixture", self.input, managed=True)
+
+
+def held_advance(request, inputs, checkpoint):
+    if checkpoint.get("decision"):
+        return Completed({"approved": checkpoint["decision"]})
+    if checkpoint.get("drafted"):
+        return AwaitReview({**checkpoint, "awaiting": True}, {"kind": inputs.get("kind", "story")})
+    return {"drafted": True}
+
+
+@pytest.fixture
+def held_scheduler():
+    HeldWorkflow.holds = []
+    return Scheduler(TaskRegistry(HeldWorkflow, WorkflowTask))
+
+
+def run_until_idle(worker):
+    for _ in range(20):
+        if not worker.tick():
+            pending = Dispatch.objects.filter(delivered_at__isnull=True, available_at__gt=Now())
+            if not pending.update(available_at=Now()):
+                return
+    pytest.fail("Worker did not reach idle")
+
+
+def test_review_hold_parks_the_task_and_release_resumes_its_workflow_checkpoint(held_scheduler):
+    schedule, task = schedule_task(held_scheduler, HeldWorkflow, {"kind": "story"})
+    worker = Worker(held_scheduler, advance_workflow=held_advance)
+    run_until_idle(worker)
+
+    task.refresh_from_db()
+    held = task.current_execution
+    assert (task.state, task.hold_reason, task.blocked_reason) == (TaskState.WAITING, "human_review", "")
+    assert held.state == ExecutionState.SUCCEEDED and held.result["outcome"] == "awaiting_review"
+    assert task.checkpoint["workflowResume"] == {"drafted": True, "awaiting": True}
+    assert HeldWorkflow.holds == [(held.id, {"kind": "story"})]
+    assert held_scheduler.claim_next(schedule_id=schedule.id) is None
+    assert held_scheduler.reap_one() is None
+    with pytest.raises(StateConflict, match="review_pending"):
+        held_scheduler.retry(schedule.id, task.id)
+    with pytest.raises(StateConflict):
+        held_scheduler.release_hold(schedule.id, task.id, execution_id=uuid4())
+
+    # The domain records its decision in the resume checkpoint before releasing.
+    Task.objects.filter(pk=task.id).update(
+        checkpoint={**task.checkpoint, "workflowResume": {**task.checkpoint["workflowResume"], "decision": "yes"}},
+    )
+    held_scheduler.release_hold(schedule.id, task.id, execution_id=held.id)
+    task.refresh_from_db()
+    assert task.hold_reason == "" and task.attempt_count == 0
+    with pytest.raises(StateConflict):
+        held_scheduler.release_hold(schedule.id, task.id, execution_id=held.id)
+    run_until_idle(worker)
+
+    task.refresh_from_db()
+    assert task.state == TaskState.COMPLETED and task.output == {"approved": "yes"}
+    assert task.executions.count() == 2 and task.current_execution_id != held.id
+
+
+def test_paused_project_keeps_a_released_task_waiting_until_resume(held_scheduler):
+    schedule, task = schedule_task(held_scheduler, HeldWorkflow)
+    worker = Worker(held_scheduler, advance_workflow=held_advance)
+    run_until_idle(worker)
+    task.refresh_from_db()
+    held_scheduler.set_enabled(schedule.id, False)
+    held_scheduler.release_hold(schedule.id, task.id, execution_id=task.current_execution_id)
+    assert held_scheduler.claim_next(schedule_id=schedule.id) is None
+    held_scheduler.set_enabled(schedule.id, True)
+    assert held_scheduler.claim_next(schedule_id=schedule.id) is not None
+
+
+@pytest.mark.parametrize("problem", ["handler", "provider", "no_handler"])
+def test_invalid_review_hold_blocks_without_parking(held_scheduler, problem):
+    task_class = WorkflowTask if problem == "no_handler" else HeldWorkflow
+    schedule, task = schedule_task(held_scheduler, task_class, {"name": "x", "invalid": problem == "handler"})
+    execution = held_scheduler.claim_next(schedule_id=schedule.id)
+    local = held_scheduler.lease_dispatch([DispatchKind.LOCAL], duration=timedelta(seconds=30))
+    held_scheduler.submit_local(execution.id, local.lease_id, InvokeWorkflow("held_fixture", {}, True))
+    managed = held_scheduler.lease_dispatch([DispatchKind.MANAGED], duration=timedelta(seconds=30))
+    assert held_scheduler.begin_managed_workflow(managed)
+    if problem == "provider":
+        assert held_scheduler.reserve_provider_request(execution.id)
+    outcome = AwaitReview({"step": 1}, {"invalid": problem == "handler"})
+    assert held_scheduler.submit_workflow_hold(execution.id, outcome, managed_lease=uuid4()) == "not_accepted"
+    assert held_scheduler.submit_workflow_hold(execution.id, outcome, managed_lease=managed.lease_id) == "applied"
+
+    task.refresh_from_db()
+    assert task.hold_reason == "" and "workflowResume" not in task.checkpoint
+    expected = PROVIDER_CHECK if problem == "provider" else INVALID_WORKFLOW_RESULT
+    assert (task.state, task.blocked_reason) == (TaskState.WAITING, expected)
+    assert HeldWorkflow.holds == []
+    assert held_scheduler.submit_workflow_hold(execution.id, outcome, managed_lease=managed.lease_id) == "already_processed"
+
+
+def test_a_reservation_after_settlement_blocks_the_hold(held_scheduler):
+    schedule, task = schedule_task(held_scheduler, HeldWorkflow)
+    execution = held_scheduler.claim_next(schedule_id=schedule.id)
+    local = held_scheduler.lease_dispatch([DispatchKind.LOCAL], duration=timedelta(seconds=30))
+    held_scheduler.submit_local(execution.id, local.lease_id, InvokeWorkflow("held_fixture", {}, True))
+    managed = held_scheduler.lease_dispatch([DispatchKind.MANAGED], duration=timedelta(seconds=30))
+    assert held_scheduler.begin_managed_workflow(managed)
+    assert held_scheduler.reserve_provider_request(execution.id)
+    held_scheduler.settle_provider_requests(execution.id, jobs={})
+    # A second request is authorized after settling, so the earlier settlement no longer covers it.
+    assert held_scheduler.reserve_provider_request(execution.id)
+    outcome = AwaitReview({"step": 1}, {"kind": "story"})
+    assert held_scheduler.submit_workflow_hold(execution.id, outcome, managed_lease=managed.lease_id) == "applied"
+    task.refresh_from_db()
+    assert (task.hold_reason, task.blocked_reason) == ("", PROVIDER_CHECK)
+    assert HeldWorkflow.holds == []
+
+
+def managed_hold_setup(held_scheduler):
+    schedule, task = schedule_task(held_scheduler, HeldWorkflow)
+    execution = held_scheduler.claim_next(schedule_id=schedule.id)
+    local = held_scheduler.lease_dispatch([DispatchKind.LOCAL], duration=timedelta(seconds=30))
+    held_scheduler.submit_local(execution.id, local.lease_id, InvokeWorkflow("held_fixture", {}, True))
+    managed = held_scheduler.lease_dispatch([DispatchKind.MANAGED], duration=timedelta(seconds=30))
+    assert held_scheduler.begin_managed_workflow(managed)
+    return schedule, task, execution, managed
+
+
+def test_a_hold_after_the_deadline_expires_instead(held_scheduler):
+    _, task, execution, managed = managed_hold_setup(held_scheduler)
+    Execution.objects.filter(pk=execution.id).update(deadline_at=Now())
+    outcome = AwaitReview({"step": 1}, {"kind": "story"})
+    assert held_scheduler.submit_workflow_hold(execution.id, outcome, managed_lease=managed.lease_id) == "expired"
+    task.refresh_from_db()
+    assert task.state == TaskState.TIMED_OUT and task.hold_reason == "" and HeldWorkflow.holds == []
+
+
+def test_a_hold_with_an_expired_lease_is_not_accepted(held_scheduler):
+    _, task, execution, managed = managed_hold_setup(held_scheduler)
+    Dispatch.objects.filter(pk=managed.pk).update(lease_until=Now())
+    outcome = AwaitReview({"step": 1}, {"kind": "story"})
+    assert held_scheduler.submit_workflow_hold(execution.id, outcome, managed_lease=managed.lease_id) == "not_accepted"
+    task.refresh_from_db()
+    assert task.state == TaskState.RUNNING and task.hold_reason == ""
+
+
+def test_a_late_result_after_a_hold_is_already_processed(held_scheduler):
+    _, task, execution, managed = managed_hold_setup(held_scheduler)
+    outcome = AwaitReview({"step": 1}, {"kind": "story"})
+    assert held_scheduler.submit_workflow_hold(execution.id, outcome, managed_lease=managed.lease_id) == "applied"
+    late = held_scheduler.submit_workflow_result(execution.id, Completed({"late": True}), managed_lease=managed.lease_id)
+    assert late == "already_processed"
+    task.refresh_from_db()
+    assert task.state == TaskState.WAITING and task.hold_reason == "human_review" and task.output is None
+
+
+def test_a_manual_retry_after_a_resumed_failure_continues_from_the_hold(held_scheduler):
+    schedule, task = schedule_task(held_scheduler, HeldWorkflow)
+    resumed = []
+
+    def advance(request, inputs, checkpoint):
+        if checkpoint.get("awaiting"):
+            resumed.append(dict(checkpoint))
+            return Failed("provider_down")
+        return held_advance(request, inputs, checkpoint)
+
+    worker = Worker(held_scheduler, advance_workflow=advance)
+    run_until_idle(worker)
+    task.refresh_from_db()
+    held_scheduler.release_hold(schedule.id, task.id, execution_id=task.current_execution_id)
+    run_until_idle(worker)
+    task.refresh_from_db()
+    assert task.blocked_reason == "provider_down" and len(resumed) == 1
+
+    held_scheduler.retry(schedule.id, task.id)
+    run_until_idle(worker)
+    task.refresh_from_db()
+    # Both executions after the hold start from the saved checkpoint instead of drafting again.
+    assert resumed == [{"drafted": True, "awaiting": True}] * 2
+    assert task.checkpoint["workflowResume"] == {"drafted": True, "awaiting": True}
+
+
+def persist_checkpoint(held_scheduler, managed, checkpoint):
+    """A workflow step finishes: its checkpoint, and the provider requests known then, are persisted."""
+    held_scheduler.continue_managed_workflow(managed, checkpoint)
+    Dispatch.objects.filter(pk=managed.pk).update(available_at=Now())
+    again = held_scheduler.lease_dispatch([DispatchKind.MANAGED], duration=timedelta(seconds=30))
+    assert again.pk == managed.pk and held_scheduler.begin_managed_workflow(again)
+    return again
+
+
+HOLD = AwaitReview({"step": 1}, {"kind": "story"})
+
+
+def test_a_hold_settles_exactly_the_requests_known_at_its_last_checkpoint(held_scheduler):
+    _, task, execution, managed = managed_hold_setup(held_scheduler)
+    assert held_scheduler.reserve_provider_request(execution.id)
+    managed = persist_checkpoint(held_scheduler, managed, {"generated": True})
+    assert held_scheduler.submit_workflow_hold(execution.id, HOLD, managed_lease=managed.lease_id) == "applied"
+    task.refresh_from_db()
+    execution.refresh_from_db()
+    assert task.hold_reason == "human_review" and execution.provider_jobs_checked_at is not None
+
+
+@pytest.mark.parametrize("settled_elsewhere", [False, True])
+def test_a_request_reserved_after_the_last_checkpoint_fails_the_hold_for_a_provider_check(
+    held_scheduler, settled_elsewhere,
+):
+    _, task, execution, managed = managed_hold_setup(held_scheduler)
+    assert held_scheduler.reserve_provider_request(execution.id)
+    managed = persist_checkpoint(held_scheduler, managed, {"generated": True})
+    assert held_scheduler.reserve_provider_request(execution.id)
+    if settled_elsewhere:
+        # Even a settlement recorded by another path cannot vouch for a request the workflow never saw.
+        held_scheduler.settle_provider_requests(execution.id, jobs={})
+    assert held_scheduler.submit_workflow_hold(execution.id, HOLD, managed_lease=managed.lease_id) == "applied"
+    task.refresh_from_db()
+    execution.refresh_from_db()
+    assert (task.hold_reason, task.blocked_reason) == ("", PROVIDER_CHECK)
+    assert execution.state == ExecutionState.FAILED and execution.result["error_code"] == "review_hold_unsettled"
+    assert execution.provider_jobs_checked_at is None
+    assert Dispatch.objects.get(pk=managed.pk).delivered_at is not None
+    assert HeldWorkflow.holds == []
+
+
+def test_a_retried_step_keeps_the_snapshot_of_its_last_checkpoint(held_scheduler):
+    _, task, execution, managed = managed_hold_setup(held_scheduler)
+    managed = persist_checkpoint(held_scheduler, managed, {"generated": True})
+    assert held_scheduler.reserve_provider_request(execution.id)
+    # A retryable delivery failure re-saves the same checkpoint; it must not adopt the new reservation.
+    held_scheduler.continue_managed_workflow(managed, {"generated": True}, retry=True)
+    Dispatch.objects.filter(pk=managed.pk).update(available_at=Now())
+    again = held_scheduler.lease_dispatch([DispatchKind.MANAGED], duration=timedelta(seconds=30))
+    assert held_scheduler.begin_managed_workflow(again)
+    assert held_scheduler.submit_workflow_hold(execution.id, HOLD, managed_lease=again.lease_id) == "applied"
+    task.refresh_from_db()
+    assert (task.hold_reason, task.blocked_reason) == ("", PROVIDER_CHECK)
+
+
+def test_a_stale_worker_cannot_end_the_execution_of_the_new_lease_holder(held_scheduler):
+    _, task, execution, stale = managed_hold_setup(held_scheduler)
+    assert held_scheduler.reserve_provider_request(execution.id)
+    # The first worker stalls past its lease; another worker takes the same dispatch over.
+    Dispatch.objects.filter(pk=stale.pk).update(lease_until=Now())
+    current = held_scheduler.lease_dispatch([DispatchKind.MANAGED], duration=timedelta(seconds=30))
+    assert current.pk == stale.pk and current.lease_id != stale.lease_id
+    assert held_scheduler.begin_managed_workflow(current)
+
+    assert held_scheduler.submit_workflow_hold(execution.id, HOLD, managed_lease=stale.lease_id) == "not_accepted"
+    task.refresh_from_db()
+    execution.refresh_from_db()
+    current.refresh_from_db()
+    # Nothing changed for the worker that holds the lease now.
+    assert execution.state == ExecutionState.ACCEPTED and execution.provider_jobs_checked_at is None
+    assert current.delivered_at is None and current.lease_until is not None
+    assert task.blocked_reason == "" and HeldWorkflow.holds == []
+
+
+def test_a_reservation_after_the_hold_decision_survives_a_lease_expiry_and_redelivery(held_scheduler, monkeypatch):
+    from production import human_review_workflow
+    from production.models import HumanReview
+
+    schedule, task = schedule_task(held_scheduler, HeldWorkflow)
+    raced = []
+
+    def advance(request, inputs, checkpoint):
+        if not checkpoint.get("drafted"):
+            return {"drafted": True}
+        outcome = human_review_workflow.hold(request.execution_id, checkpoint, "series_story",
+                                             subject={}, context={}, round=1)
+        if not raced:
+            # A request is reserved after the workflow decided to hold, and the lease runs out before it reports.
+            raced.append(held_scheduler.reserve_provider_request(request.execution_id))
+            Dispatch.objects.filter(execution_id=request.execution_id, kind=DispatchKind.MANAGED).update(
+                lease_until=Now())
+        return outcome
+
+    run_until_idle(Worker(held_scheduler, advance_workflow=advance))
+    task.refresh_from_db()
+    execution = task.current_execution
+    assert raced == [True]
+    # The redelivered step compared against the persisted snapshot, not a fresh read: no person is asked.
+    assert task.hold_reason == "" and not HumanReview.objects.exists() and HeldWorkflow.holds == []
+    assert (task.blocked_reason, execution.result["error_code"]) == (PROVIDER_CHECK, "review_hold_unsettled")
+    assert execution.provider_jobs_checked_at is None

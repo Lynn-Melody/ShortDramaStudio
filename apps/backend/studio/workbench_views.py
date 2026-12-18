@@ -19,9 +19,9 @@ from contracts import public_v1 as v1
 from contracts.production_v1 import validated
 from media import library
 from media.models import AssetItem, AssetVersion
-from production import workbench
+from production import human_review, review_queue, workbench
 from production.character_voice import VoiceDecisionConflict, decide_character_voice
-from production.models import Episode, Project
+from production.models import Episode, HumanReview, Project
 from scheduler.models import Task
 
 
@@ -37,7 +37,7 @@ class Conflict(APIException):
 
 
 SCOPED_ROWS = (Project.DoesNotExist, Episode.DoesNotExist, Task.DoesNotExist, AssetItem.DoesNotExist,
-               AssetVersion.DoesNotExist)
+               AssetVersion.DoesNotExist, HumanReview.DoesNotExist)
 ERRORS = {403: v1.Error, 404: v1.Error}
 NO_STORE = {"Cache-Control": "no-store"}
 CSRF = [OpenApiParameter(
@@ -54,7 +54,7 @@ def scoped(method):
             return method(*args, **kwargs)
         except SCOPED_ROWS as exc:
             raise Http404() from exc
-        except workbench.ActionConflict as exc:
+        except (workbench.ActionConflict, human_review.ReviewConflict) as exc:
             raise Conflict(exc.code, str(exc)) from exc
     return wrapper
 
@@ -214,7 +214,7 @@ class TasksView(WorkbenchView):
         query = _query(v1.TaskListQuery, request)
         return Response(v1.output(v1.TaskList, workbench.task_list(
             self.project(projectId), state=query.get("state"), blocked=query.get("blocked"),
-            task_type=query.get("taskType"), cursor=query.get("cursor"), limit=query["limit"],
+            review=query.get("reviewPending"), task_type=query.get("taskType"), cursor=query.get("cursor"), limit=query["limit"],
         )))
 
 
@@ -302,3 +302,44 @@ class AssetPreviewView(WorkbenchView):
     def get(self, request, projectId, versionId):
         preview = library.preview(self.project(projectId), versionId)
         return Response(v1.output(v1.AssetPreview, preview), headers=NO_STORE)
+
+
+class ReviewSummaryView(WorkbenchView):
+    @extend_schema(operation_id="review_summary", responses={200: v1.ReviewSummary, 403: v1.Error},
+                   summary="Pending and overdue review counts for the top bar")
+    @read
+    def get(self, request):
+        return Response(v1.output(v1.ReviewSummary, review_queue.summary()))
+
+
+class ReviewsView(WorkbenchView):
+    @extend_schema(operation_id="reviews_list", parameters=[v1.ReviewQuery],
+                   responses={200: v1.ReviewList, 400: v1.FieldErrors, 403: v1.Error},
+                   summary="Pending human reviews across projects, oldest first")
+    @read
+    def get(self, request):
+        query = _query(v1.ReviewQuery, request)
+        return Response(v1.output(v1.ReviewList, review_queue.review_list(
+            project_id=query.get("projectId"), kind=query.get("kind"), cursor=query.get("cursor"), limit=query["limit"],
+        )))
+
+
+class ReviewView(WorkbenchView):
+    @extend_schema(operation_id="review_read", responses={200: v1.ReviewDetail, 503: v1.Error, **ERRORS},
+                   summary="One review with a signed image URL and the allowed decisions")
+    @read
+    def get(self, request, reviewId):
+        detail = review_queue.review_detail(review_queue.get_review(reviewId))
+        return Response(v1.output(v1.ReviewDetail, detail), headers=NO_STORE)
+
+
+class ReviewDecisionView(WorkbenchView):
+    @extend_schema(operation_id="review_decide", parameters=CSRF, request=v1.ReviewDecision,
+                   responses={204: None, 400: v1.FieldErrors, 409: v1.Error, **ERRORS},
+                   summary="Decide a pending review and release its task")
+    @scoped
+    def post(self, request, reviewId):
+        data = validated(v1.ReviewDecision, request.data)
+        review = review_queue.get_review(reviewId)
+        human_review.decide(review.project, review.pk, data["decision"], data.get("comment", ""))
+        return Response(status=204)

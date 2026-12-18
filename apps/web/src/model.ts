@@ -7,6 +7,23 @@ export const STATE_LABELS: Record<TaskState, string> = {
   completed: '完成',
 }
 
+/** A task held for human review keeps its scheduler state (waiting) but is shown with its own purple state. */
+export const REVIEW_PENDING_LABEL = '待审核'
+
+export function taskStateClass(task: { state: TaskState; reviewPending: boolean }) {
+  return task.reviewPending ? 'review-pending' : task.state.replace('_', '-')
+}
+
+export function taskStateLabel(task: { state: TaskState; reviewPending: boolean }) {
+  return task.reviewPending ? REVIEW_PENDING_LABEL : STATE_LABELS[task.state]
+}
+
+/** The ancestor whose subtree shows the task: its direct parent, or null for a root task. */
+export function locateParent(path: readonly (string | { id: string })[]) {
+  const last = path.at(-1)
+  return last === undefined ? null : typeof last === 'string' ? last : last.id
+}
+
 export const PROJECT_STATUS: Record<ProjectSummary['status'], { label: string; tone: TaskState }> = {
   running: { label: '运行中', tone: 'running' },
   paused: { label: '已暂停', tone: 'waiting' },
@@ -119,6 +136,7 @@ export function blockedMessage(reason: string | null | undefined, executionMessa
   if (!reason) return null
   if (reason === 'provider_jobs_unverified') return '待核查供应商任务：确认工作流和供应商作业已停止后才能重试。'
   if (reason === 'invalid_workflow_result') return '工作流结果未通过校验，需要人工处理后重试。'
+  if (reason === 'review_hold_unsettled') return '准备人工审核时仍有供应商请求未完成，已转入核查。确认后可重试。'
   if (reason === 'image_review_needs_confirmation') {
     return executionMessage === 'The reviewer did not identify a view to revise.'
       ? '审核意见没有指向可返工的视图，候选图尚未采用。'
