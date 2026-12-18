@@ -125,6 +125,7 @@ class Attempt(models.Model):
     job_id = models.CharField(max_length=200, blank=True)
     registered = models.BooleanField(default=False)
     conflicting_job_ids = models.JSONField(default=list)
+    raw_response = models.JSONField(null=True)
     response = models.JSONField(null=True)
     usage = models.JSONField(default=dict)
     registration_error = models.CharField(max_length=80, blank=True)

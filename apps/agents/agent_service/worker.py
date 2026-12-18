@@ -2,13 +2,13 @@
 
 import json
 import logging
-from dataclasses import replace
 from time import monotonic
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import context, image_producer, queue, script_reviewer, video_producer
+from . import context, image_producer, output_validation, queue, video_producer
 from .adapters import AdapterUnavailable, Evidence, adapter_for, validated_result
 from .errors import AgentError
 from .models import Attempt, RequestReceipt, Run, unresolved_attempts
@@ -85,7 +85,7 @@ class Worker:
         # Recover persisted answer evidence before assembling any new model input.
         answer = run.attempts.filter(phase="answer").first()
         if answer is not None and answer.state not in queue.UNSETTLED:
-            self._finish_answer(run, generation, answer)
+            self._settle_answer(run, generation, answer)
             return
         adapter = self.adapters(run.snapshot["model"])
         if answer is not None:
@@ -119,9 +119,45 @@ class Worker:
                 payload = {**payload, "inputImages": self.platform.reference_images(run)}
             answer = self._call(run, generation, adapter, "answer", payload=payload)
         if answer is not None:
-            self._finish_answer(run, generation, answer)
+            self._settle_answer(run, generation, answer)
 
-    def _call(self, run, generation, adapter, phase, *, payload=None, summary=None, existing=None):
+    def _settle_answer(self, run, generation, answer):
+        if answer.state != "completed" or answer.response is not None or answer.raw_response is None:
+            self._finish_answer(run, generation, answer)
+            return
+        phases = ("format_repair", "format_repair_2", "format_repair_3")
+        repairs = {row.phase: row for row in run.attempts.filter(phase__in=phases)}
+        if not repairs and not settings.AGENT_FORMAT_REPAIR:
+            self._finish_answer(run, generation, answer)
+            return
+        schema_args = (run.snapshot["schema"], run.snapshot["role"], run.snapshot["stepVersion"])
+        plan = output_validation.repair_plan(answer.raw_response, *schema_args)
+        last = answer
+        for number, phase in enumerate(phases, start=1):
+            repair = repairs.get(phase)
+            if repair is not None and repair.state not in queue.UNSETTLED:
+                last = repair
+                if last.state != "completed" or last.response is not None:
+                    break
+                continue
+            payload = None
+            if repair is None:
+                if (number > settings.AGENT_FORMAT_REPAIR or plan is None
+                        or run.attempts.filter(unresolved_attempts()).exists()):
+                    break
+                if last != answer and not output_validation.preserves_checks(plan, last.raw_response, *schema_args):
+                    break
+                _, detail = output_validation.assess(last.raw_response, *schema_args)
+                payload = context.format_repair_payload(run, plan[0], detail)
+                if payload is None:
+                    break
+            last = self._call(run, generation, self.adapters(run.snapshot["model"]), phase,
+                              payload=payload, existing=repair, repair_plan=plan)
+            if last.state != "completed" or last.response is not None:
+                break
+        self._finish_answer(run, generation, last)
+
+    def _call(self, run, generation, adapter, phase, *, payload=None, summary=None, existing=None, repair_plan=None):
         remaining = (run.deadline - timezone.now()).total_seconds()
         if remaining <= 0 or run.receipt.execution.frozen:
             raise Inactive
@@ -155,18 +191,22 @@ class Worker:
                 queue.cancel_unsent(attempt.pk, generation)
             raise Inactive
         deadline = started + min(run.snapshot["model"]["timeoutSeconds"], remaining)
-        evidence = (adapter.lookup(attempt.key, phase, deadline) if existing is not None
-                    else adapter.submit(attempt.key, phase, payload, deadline))
+        wire_phase = "answer" if phase.startswith("format_repair") else phase
+        evidence = (adapter.lookup(attempt.key, wire_phase, deadline) if existing is not None
+                    else adapter.submit(attempt.key, wire_phase, payload, deadline))
         if evidence.state == "completed" and evidence.job_id:
             queue.store_evidence(attempt.pk, Evidence("submitted", evidence.job_id, usage=evidence.usage), None)
-        schema = context.SUMMARY_SCHEMA if phase == "summary" else run.snapshot["schema"]
         value = None
         if evidence.state == "completed":
-            answer = evidence
-            if (phase == "answer" and run.snapshot["role"] == "script_reviewer"
-                    and run.snapshot["stepVersion"] in script_reviewer.STEPS):
-                answer = replace(evidence, result=script_reviewer.complete_severities(evidence.result))
-            value = validated_result(answer, schema)
+            if phase == "summary":
+                value = validated_result(evidence, context.SUMMARY_SCHEMA)
+            else:
+                args = run.snapshot["schema"], run.snapshot["role"], run.snapshot["stepVersion"]
+                value, _ = output_validation.assess(evidence.result, *args)
+                if phase.startswith("format_repair") and not output_validation.preserves_checks(
+                    repair_plan, evidence.result, *args,
+                ):
+                    value = None
         return queue.store_evidence(attempt.pk, evidence, value)
 
     @transaction.atomic
@@ -186,7 +226,9 @@ class Worker:
                 reply = json.dumps(attempt.response, ensure_ascii=False, indent=2)
             queue.finish(current, "succeeded", result=result, reply=reply)
         elif attempt.state == "completed":
-            error = queue.problem("invalid_model_output", "Model output did not match the role output contract.")
+            _, detail = output_validation.assess(attempt.raw_response, run.snapshot["schema"], run.snapshot["role"],
+                                                 run.snapshot["stepVersion"])
+            error = queue.problem("invalid_model_output", detail or "格式修正改变了原回答的内容。")
             queue.finish(current, "failed", error=error)
         else:
             error = queue.problem("provider_rejected", "The model provider did not produce a result.")

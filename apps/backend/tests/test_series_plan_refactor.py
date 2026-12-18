@@ -84,6 +84,8 @@ class AgentRuntime:
             "status": "failed" if failed else "succeeded", "deadlineAt": json["deadlineAt"], "error": None,
             "result": None if failed else {"schemaVersion": json["stepVersion"], "data": result},
         }
+        if failed:
+            run["error"] = {"code": "invalid_model_output", "detail": "$.characterDesigns expected array"}
         self.runs[run["id"]] = run
         self.receipts[key] = deepcopy(json), run
         if step == "draft" and self.drop_response:
@@ -122,6 +124,7 @@ def test_story_is_fixed_and_art_retries_without_replaying_it(settings, monkeypat
     story = Task.objects.get(task_type="series_story")
     art = Task.objects.get(task_type="series_visual_plan")
     execution = art.current_execution
+    assert "$.characterDesigns expected array" in execution.result["message"]
     assert story.state == TaskState.COMPLETED and art.input["plan"] == story.output
     assert not project.episodes.exists()
     art_dispatch = Dispatch.objects.get(execution=execution, kind=DispatchKind.MANAGED)

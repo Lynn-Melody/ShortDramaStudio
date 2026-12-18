@@ -48,4 +48,25 @@ Compose 先以 `agents-db-init` 为新旧本地卷按需创建独立的 `studio_
 
 全新安装由合并迁移初始化九个岗位。旧库升级时先排空请求并核查未决尝试。迁移按当前名称或岗位标识映射，短剧编剧对应编剧，声音导演对应配音音效，后期剪辑对应质量审核。无法辨认、重复或有未决请求时中止。保留匹配岗位 ID、模型键和历史会话，后两个岗位默认停用，质量审核需重新核对视觉模型后启动。旧配置表随升级移入独立 `agent_position_archive` 归档，运行服务不查询归档。升级前备份数据库，回滚需恢复配套代码和备份。
 
+### 输出校验与核查
+
+先执行 Agent 迁移。非摘要尝试的原始结构化结果经凭据脱敏后保存在 Agent 库的 `raw_response`，可能仍含项目内容，按会话数据限制访问和备份。失败诊断只显示契约路径和约束。可确定的容器、整数格式及可选参考版本空值在本地处理，再做完整校验。
+
+`STUDIO_AGENT_FORMAT_REPAIR` 仅对 agents-worker 生效，默认 0。设置为 1、2、3 可允许每个运行增加至多相应次数的文字调用，单独记录作业和用量，可能计费。首版只对美术素材提示词中单条过长的 checks 请求按标点拆分。修正沿用原运行和模型，仅发送原答案、契约和错误说明，不重复发送历史、图片和素材。拆分后必须逐字拼回原文，其余字段不得变更。接单状态不明时只查询。缺失事实、错误 ID 和业务审核意见不由格式修正处理。
+
+配置独立的 `STUDIO_AGENT_VERIFIER_TOKEN` 后可用以下命令预览。核查服务不需要模型凭据。
+
+```sh
+docker compose run --rm --no-deps agent-verifier python apps/backend/manage.py verify_agent_jobs --project PROJECT_UUID
+docker compose --profile agent-verification up -d agent-verifier
+```
+
+第二条启用每分钟扫描并确认，可改用首条加 `--execution EXECUTION_UUID --apply` 单次执行。范围限于全剧故事、视觉规划、分集剧本、导演拆解的指定失败，以及尚未出图的全局素材首次提示词写作失败。服务核对检查点、冻结前后运行和供应商作业登记，确认后只解除核查。缺失证据、迟到冲突、在途请求、已涉及媒体生成的步骤保持人工核查。重试复用的轮次没有新的供应商作业，若该次执行的后续步骤再次失败，也需人工核查。业务审核明确拒绝时，不自动复用被拒的稿件。
+
+对升级前未保存回包的格式失败，先核查并冻结执行，再按项目指定一个或多个 `--execution`。下面命令默认只预览，加 `--apply` 才会在全部通过后写入缺失的脱敏回包。网关必须支持按原键查询且已完成的作业 ID 相符。命令不会发起生成、覆盖旧结论或自动重试。
+
+```sh
+docker compose exec agents-worker python apps/agents/manage.py revalidate_agent_outputs --project PROJECT_UUID --execution EXECUTION_UUID
+```
+
 开发验证命令见 [本地安装与验证](../README.md#本地安装与验证)。

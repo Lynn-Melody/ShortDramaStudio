@@ -21,6 +21,7 @@ from .output_schemas import ROLE_VERSIONS
 from .models import Agent, ExecutionFence, Pool, RequestReceipt, Run, Session
 from .platform import PlatformClient, PlatformUnavailable
 from .redact import redact
+from .recovery import reusable
 
 
 REPLAY_RETENTION = timedelta(days=7)
@@ -147,15 +148,26 @@ def accept(data, caller, platform=None):
             execution=fence, step_key=step_key, digest=digest, expires_at=permitted["deadlineAt"] + REPLAY_RETENTION,
         )
         now = timezone.now()
+        snapshot = {
+            "scope": scope, "prompt": prompt, "inputRefs": data["inputRefs"],
+            "fixedInput": redact(fixed_input), "preserveTurns": data["preserveTurns"],
+            "role": data["role"], "stepVersion": data["stepVersion"], "schema": role_schema,
+            "configVersion": config.version, "systemPrompt": redact(system_prompt),
+            "productionPromptVersion": prompt_definition.PROMPT_VERSION, "model": model, "tools": [],
+        }
+        recovered = reusable(session, fence, step_key, snapshot)
+        completed = {}
+        if recovered is not None:
+            source, value = recovered
+            snapshot["recoveredFrom"] = source
+            completed = {
+                "status": "succeeded", "finished_at": now,
+                "result": {"schemaVersion": version, "data": value},
+                "reply": json.dumps(value, ensure_ascii=False, indent=2),
+            }
         run = Run.objects.create(
             receipt=receipt, session=session, pool=pool, turn_no=session.next_turn, deadline=permitted["deadlineAt"],
-            snapshot={
-                "scope": scope, "prompt": prompt, "inputRefs": data["inputRefs"],
-                "fixedInput": redact(fixed_input), "preserveTurns": data["preserveTurns"],
-                "role": data["role"], "stepVersion": data["stepVersion"], "schema": role_schema,
-                "configVersion": config.version, "systemPrompt": redact(system_prompt),
-                "productionPromptVersion": prompt_definition.PROMPT_VERSION, "model": model, "tools": [],
-            },
+            snapshot=snapshot, **completed,
         )
         session.next_turn += 1
         session.last_activity = now

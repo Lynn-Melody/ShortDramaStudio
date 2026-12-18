@@ -541,6 +541,8 @@ def test_declined_asset_prompt_does_not_submit_an_image(results, code, settings,
     runtime.prompt_results[:] = results
     task = runtime.drive(ExecutionState.FAILED, task_type="scene_asset")
     assert task.current_execution.result["error_code"] == code
+    if code == "asset_prompt_reviewer_failed":
+        assert "Invalid output." in task.current_execution.result["message"]
     assert all(event[0] != "seedream" for event in runtime.events)
     assert not task.current_execution.uploads.exists()
 
