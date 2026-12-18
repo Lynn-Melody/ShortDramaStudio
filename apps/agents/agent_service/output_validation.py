@@ -151,13 +151,28 @@ def _resolve(schema, root):
     return schema if isinstance(schema, dict) else {}
 
 
-def _branches(schema, root):
-    """The schema and every allOf, oneOf and anyOf branch that applies to the same instance."""
+def _fits(branch, value, root):
+    """Whether no discriminating const or enum in the branch contradicts the instance."""
+    if not isinstance(value, dict):
+        return True
+    for name, rule in (_resolve(branch, root).get("properties") or {}).items():
+        rule = _resolve(rule, root)
+        if name in value and ("const" in rule and value[name] != rule["const"]
+                              or "enum" in rule and value[name] not in rule["enum"]):
+            return False
+    return True
+
+
+def _branches(schema, root, value=None):
+    """The schema plus every allOf branch and each oneOf/anyOf branch the instance can still select."""
     schema = _resolve(schema, root)
     found = [schema]
-    for key in ("allOf", "oneOf", "anyOf"):
+    for branch in schema.get("allOf", ()):
+        found.extend(_branches(branch, root, value))
+    for key in ("oneOf", "anyOf"):
         for branch in schema.get(key, ()):
-            found.extend(_branches(branch, root))
+            if _fits(branch, value, root):
+                found.extend(_branches(branch, root, value))
     return found
 
 
@@ -173,13 +188,17 @@ def _edit_distance(left, right):
 
 def _misspelling(key, name):
     # Same leading letters and at most two edits; unrelated words such as allocation/location differ early.
-    return (min(len(key), len(name)) >= 6 and key[:3].casefold() == name[:3].casefold()
-            and abs(len(key) - len(name)) <= 2 and _edit_distance(key.casefold(), name.casefold()) <= 2)
+    key, name = key.casefold(), name.casefold()
+    longer, shorter = (key, name) if len(key) >= len(name) else (name, key)
+    if longer.startswith(shorter) and longer[len(shorter):] in ("id", "ids"):
+        return False  # locationId names an identifier, not the location text.
+    return (len(shorter) >= 6 and key[:3] == name[:3] and len(longer) - len(shorter) <= 2
+            and _edit_distance(key, name) <= 2)
 
 
 def _known_keys(value, schema, root):
     """Rename a misspelled field only to the one unused field its own object contract declares."""
-    branches = _branches(schema, root)
+    branches = _branches(schema, root, value)
     if isinstance(value, list):
         items = [branch["items"] for branch in branches if isinstance(branch.get("items"), dict)]
         return [_known_keys(item, {"anyOf": items}, root) for item in value] if items else value

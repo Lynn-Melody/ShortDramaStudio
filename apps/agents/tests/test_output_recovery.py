@@ -78,6 +78,7 @@ def test_a_misspelled_field_with_one_close_contract_match_is_renamed():
 @pytest.mark.parametrize(("wrong", "right"), [
     ("allocation", "location"),  # a different word that merely contains the field name
     ("nonacceptance", "acceptance"),  # the opposite meaning
+    ("locationId", "location"),  # an identifier, not the location text
 ])
 def test_words_that_only_resemble_a_field_are_not_renamed(wrong, right):
     schema = ROLE_VERSIONS["image_reviewer"]["global-image-review-v2"]
@@ -97,6 +98,20 @@ def test_field_names_are_matched_within_their_own_object():
     assert assess(competing, schema, "director", "test-v1")[0] is None
     close_to_two = record(caption=TEXT, captain=TEXT, other=TEXT)
     assert assess({"captan": "x", "other": "y"}, close_to_two, "director", "test-v1")[0] is None
+
+
+def test_a_discriminated_branch_supplies_the_only_candidates():
+    schema = {"type": "object", "oneOf": [
+        record(action={"const": "create"}, assetKey=TEXT),
+        record(action={"const": "update"}, assetKeys=items(TEXT, 1)),
+    ]}
+    # action selects the create branch, so the update branch's assetKeys does not hide the misspelling.
+    assert assess({"action": "create", "assetKeys": "door"}, schema, "director", "test-v1")[0] == {
+        "action": "create", "assetKey": "door",
+    }
+    assert assess({"action": "update", "assetKeys": ["door"]}, schema, "director", "test-v1")[0] == {
+        "action": "update", "assetKeys": ["door"],
+    }
 
 
 def test_referenced_definitions_guide_the_rename():

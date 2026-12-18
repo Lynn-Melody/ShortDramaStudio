@@ -3,6 +3,7 @@
 import json
 import re
 from base64 import b64encode
+from decimal import Decimal
 from difflib import SequenceMatcher
 from contextlib import closing
 from io import BytesIO
@@ -608,45 +609,65 @@ _UNIT = r"mm|cm|m(?![a-z])|毫米|厘米|公分|米|°|度|%|％|k(?![a-z])|px|k
 _PRECISION_TOKEN = re.compile(
     rf"(?<![\d.])(\d+(?:\.\d+)?)\s*({_UNIT})"
     r"|(?<![\d.])(\d+(?:\.\d+)?)\s*[:：比]\s*(\d+(?:\.\d+)?)(?![\d.])"
+    r"|(色号|色值|颜色编号)\s*[:：为是]?\s*([0-9a-z][0-9a-z-]*)"
     r"|pantone\s*[0-9a-z-]*|ral\s*\d+|#[0-9a-f]{6}(?![0-9a-f])|l\s*\*\s*a\s*\*\s*b|(?<![a-z])cie(?![a-z])",
     re.IGNORECASE,
 )
 _UNIT_ALIASES = {"毫米": "mm", "厘米": "cm", "公分": "cm", "米": "m", "度": "°", "％": "%", "公斤": "kg"}
 # 此刻、立刻 and similar time words are not engravings.
-_ENGRAVING = re.compile(r"(?<![此立时片顷即深一])刻(?:字|有|着|印|上|成)|内圈刻|(?<![此立时片顷即深一])刻\s*[‘'“\"「『]")
-_QUOTED = re.compile(r"[‘'“\"「『]([^’'”\"」』]+)[’'”\"」』]")
-_CODE = re.compile(r"[a-z0-9][a-z0-9·.\-]*", re.IGNORECASE)
+_ENGRAVING = re.compile(r'(?<![此立时片顷即深一])刻(?:字|有|着|印|上|成|")|内圈刻')
+_QUOTES = str.maketrans({mark: '"' for mark in "‘’'“”「」『』"})
+_CLAUSE_END = re.compile(r"[，。；、,;!?！？\n]")
 
 
 def _compact(text):
-    return re.sub(r"\s+", "", text).casefold()
+    return re.sub(r"\s+", "", text).casefold().translate(_QUOTES)
+
+
+def _number(text):
+    # Exact decimal text, so 1.234561 and 1.234562 stay distinct while 1.20 equals 1.2.
+    return format(Decimal(text).normalize(), "f")
 
 
 def _precision_tokens(text):
     tokens = set()
     for match in _PRECISION_TOKEN.finditer(text):
         if match.group(1):
-            tokens.add(f"{float(match.group(1)):g}{_UNIT_ALIASES.get(match.group(2), match.group(2).casefold())}")
+            tokens.add(_number(match.group(1)) + _UNIT_ALIASES.get(match.group(2), match.group(2).casefold()))
         elif match.group(3):
-            tokens.add(f"{float(match.group(3)):g}:{float(match.group(4)):g}")
+            tokens.add(f"{_number(match.group(3))}:{_number(match.group(4))}")
+        elif match.group(5):
+            tokens.add("色号:" + match.group(6).casefold())
         else:
             tokens.add(_compact(match.group()))
     return tokens
+
+
+def _engraving_clauses(text):
+    compact = _compact(text)
+    return [compact[match.start():(_CLAUSE_END.search(compact, match.end()) or re.search("$", compact)).start()]
+            for match in _ENGRAVING.finditer(compact)]
+
+
+def _states_engraving(clause, idea_clauses):
+    # The whole engraving clause must appear in one Idea clause, ending where that clause ends
+    # or before a non-alphanumeric character, so 刻着AB never borrows from 刻着ABCD.
+    for source in idea_clauses:
+        start = source.find(clause)
+        while start >= 0:
+            end = start + len(clause)
+            if end == len(source) or not source[end].isascii() or not source[end].isalnum():
+                return True
+            start = source.find(clause, start + 1)
+    return False
 
 
 def unverifiable_check(check, idea):
     """Whether a check demands a precise value or engraving that the Idea never specified."""
     if not _precision_tokens(check) <= _precision_tokens(idea):
         return True
-    engraving = _ENGRAVING.search(check)
-    if not engraving:
-        return False
-    clause = re.split(r"[，。；,;]", check[engraving.end():], maxsplit=1)[0]
-    content = _QUOTED.findall(check[engraving.start():]) or _CODE.findall(clause)
-    if content:
-        compact_idea = _compact(idea)
-        return any(_compact(text) not in compact_idea for text in content)
-    return not _ENGRAVING.search(idea)
+    idea_clauses = _engraving_clauses(idea)
+    return any(not _states_engraving(clause, idea_clauses) for clause in _engraving_clauses(check))
 
 
 def without_unverifiable_checks(draft, idea):
@@ -704,8 +725,7 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
         )
         return progress if isinstance(progress, Failed) else {**checkpoint, "promptWork": progress}
     try:
-        written = validated(ArtAssetPromptDraft, work["draft"])
-        draft = without_unverifiable_checks(written, idea)
+        draft = without_unverifiable_checks(validated(ArtAssetPromptDraft, work["draft"]), idea)
         _validate_art_prompt_views(draft, inputs, checkpoint)
     except ValidationError:
         return Failed("invalid_asset_prompt", "生图提示词格式无效。")
@@ -765,12 +785,6 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
     issues = review["issues"]
     if review["decision"] == "revise":
         source = {item["view"]: [item["prompt"], *item["checks"]] for item in draft["views"]}
-        removed = {item["view"]: [check for check in item["checks"] if check not in source.get(item["view"], ())]
-                   for item in written["views"]}
-        if issues and all(_matches_prompt_quote(item["quote"], removed.get(item["view"], ()))
-                          and not _matches_prompt_quote(item["quote"], source.get(item["view"], ())) for item in issues):
-            # A review requested before the filter existed may only object to checks it has since removed.
-            return approval
         issues = [item for item in issues if _matches_prompt_quote(item["quote"], source.get(item["view"], ()))]
         if not issues:
             return Failed("unverified_asset_prompt_review", "提示词审核没有指出本轮稿件中可核对的返工依据。")

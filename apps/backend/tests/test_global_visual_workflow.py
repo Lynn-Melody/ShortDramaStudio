@@ -607,7 +607,9 @@ def test_image_review_issues_must_cite_an_approved_check(criterion, repaired, se
     ("灯光色温约2700K", "", True),
     ("钥匙柄颜色为#A0B1C2", "", True),
     ("左无名指银戒内圈刻‘LW·2021’", "她戴着一枚银戒。", True),
-    ("银戒内圈刻字清晰", "戒指内圈刻着两人的名字。", False),
+    # An engraving stands only when the Idea states the same engraving clause.
+    ("银戒内圈刻字清晰", "戒指内圈刻着两人的名字。", True),
+    ("戒指内圈刻着平安", "她的戒指内圈刻着平安。", False),
     ("左颊有浅褐色小痣，靠近鼻翼", "", False),
     ("碎裂后保留5片主碴", "", False),
     ("此刻门缝透出暖光", "", False),
@@ -626,6 +628,18 @@ def test_image_review_issues_must_cite_an_approved_check(criterion, repaired, se
     ("银戒内圈刻字“2021”", "铜牌刻有姓名", True),
     ("戒指内圈刻着“LW·2021”", "她的戒指内圈刻着“LW·2021”。", False),
     ("银戒内圈刻字2021", "铜牌刻有姓名", True),
+    ("墙面色号为1234", "墙面为灰蓝色", True),
+    ("墙面色号为5678", "墙面色号为1234", True),
+    ("墙面色号：1234", "墙面色号为1234", False),
+    ("零件长度1.234562mm", "零件长度1.234561mm", True),
+    ("零件长度1.20mm", "零件长度1.2mm", False),
+    ("灯光亮度100%", "灯光亮度100%", False),
+    ("银戒内圈刻字“2021”", "故事发生在2021年，一枚银戒", True),
+    ("戒指内圈刻着“AB”", "戒指内圈刻着“ABCD”", True),
+    ("戒指内圈刻着AB", "戒指内圈刻着ABCD", True),
+    ("戒指内圈刻着幸福", "戒指内圈刻着平安", True),
+    ("量杯刻度清晰可见", "", False),
+    ("她刻意避开猫眼", "", False),
 ])
 def test_unverifiable_check_needs_the_idea_to_state_the_exact_value(check, idea, dropped):
     assert unverifiable_check(check, idea) is dropped
@@ -655,23 +669,20 @@ def test_precise_checks_absent_from_the_idea_never_gate_the_image(settings, monk
 
 
 @pytest.mark.django_db(transaction=True)
-def test_a_review_that_only_quotes_removed_checks_approves_the_filtered_draft(settings, monkeypatch, tmp_path):
+def test_a_review_quoting_only_a_removed_check_is_still_unverified(settings, monkeypatch, tmp_path):
     runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
     runtime.schedule("prop")
     precise = "钥匙齿长12mm"
     written = {"views": [{"view": "prop", "prompt": "Approved key.", "checks": ["Usable prop view.", precise],
                           "baseView": "none"}]}
-    # A review requested before the filter existed can still quote the check it has since removed.
+    # The reviewer never saw the removed check, so quoting it is no evidence and must not approve the draft.
     runtime.prompt_results[:] = [written, {"decision": "revise", "issues": [
         prompt_issue(precise, "说明齿长的测量方式。", view="prop"),
     ]}]
-    runtime.programmed_reviews[:] = [PASS]
-    task = runtime.drive(ExecutionState.SUCCEEDED, task_type="prop_asset")
+    task = runtime.drive(ExecutionState.FAILED, task_type="prop_asset")
 
-    assert [event[1] for event in runtime.events if event[0] == "seedream"] == ["Approved key."]
-    [(_, fixed)] = runtime.review_inputs
-    assert fixed["imageReviewChecks"] == {"prop": ["Usable prop view."]}
-    assert task.state == TaskState.COMPLETED
+    assert task.current_execution.result["error_code"] == "unverified_asset_prompt_review"
+    assert all(event[0] != "seedream" for event in runtime.events)
 
 
 def test_legacy_checkpoint_checks_match_the_filtered_repair_draft():
