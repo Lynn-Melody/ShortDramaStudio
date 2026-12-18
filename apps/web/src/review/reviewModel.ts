@@ -1,9 +1,9 @@
 import type { ReviewDecision, ReviewItem, ReviewKind, ReviewSummary } from '../api'
 
 export const KIND_LABELS: Record<ReviewKind, string> = {
-  series_story: '全剧故事',
-  character_front: '角色正面图',
-  image_review_override: '图片审核阻塞',
+  series_story: '全剧故事定稿',
+  character_front: '人物正面基准',
+  image_review_override: '成图审核裁决',
 }
 
 export const DECISION_LABELS: Record<ReviewDecision, string> = {
