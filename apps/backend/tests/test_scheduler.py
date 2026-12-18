@@ -874,14 +874,17 @@ def test_a_settlement_from_a_stale_read_cannot_cover_a_new_reservation(held_sche
     seen = Execution.objects.get(pk=execution.id)
     # The Agent service reserves another request between the workflow's read and its settlement.
     assert held_scheduler.reserve_provider_request(execution.id)
-    with pytest.raises(StateConflict):
-        held_scheduler.settle_provider_requests(
-            execution.id, jobs=seen.provider_jobs, reservations=seen.provider_reservations,
-        )
-    outcome = AwaitReview({"step": 1}, {"kind": "story"})
-    assert held_scheduler.submit_workflow_hold(execution.id, outcome, managed_lease=managed.lease_id) == "applied"
+    assert not held_scheduler.settle_before_hold(
+        execution.id, jobs=seen.provider_jobs, reservations=seen.provider_reservations,
+    )
+    # The conflict failed the execution and delivered its dispatch in one transaction.
     task.refresh_from_db()
+    execution.refresh_from_db()
     assert (task.hold_reason, task.blocked_reason) == ("", PROVIDER_CHECK)
+    assert execution.state == ExecutionState.FAILED and execution.result["error_code"] == "review_hold_unsettled"
+    assert Dispatch.objects.get(pk=managed.pk).delivered_at is not None
+    outcome = AwaitReview({"step": 1}, {"kind": "story"})
+    assert held_scheduler.submit_workflow_hold(execution.id, outcome, managed_lease=managed.lease_id) == "already_processed"
 
 
 def test_a_reservation_racing_the_hold_fails_to_a_provider_check_instead_of_settling_on_retry(held_scheduler, monkeypatch):
@@ -889,7 +892,7 @@ def test_a_reservation_racing_the_hold_fails_to_a_provider_check_instead_of_sett
 
     schedule, task = schedule_task(held_scheduler, HeldWorkflow)
     raced = []
-    real_settle = Scheduler.settle_provider_requests
+    real_settle = Scheduler.settle_before_hold
 
     def settle_after_a_race(self, execution_id, **kwargs):
         if not raced:
@@ -903,7 +906,7 @@ def test_a_reservation_racing_the_hold_fails_to_a_provider_check_instead_of_sett
                                               subject={}, context={}, round=1)
         return {"drafted": True}
 
-    monkeypatch.setattr(Scheduler, "settle_provider_requests", settle_after_a_race)
+    monkeypatch.setattr(Scheduler, "settle_before_hold", settle_after_a_race)
     monkeypatch.setattr(human_review_workflow, "configured_scheduler", lambda: held_scheduler)
     run_until_idle(Worker(held_scheduler, advance_workflow=advance))
 
@@ -913,4 +916,42 @@ def test_a_reservation_racing_the_hold_fails_to_a_provider_check_instead_of_sett
     assert (task.hold_reason, task.blocked_reason) == ("", PROVIDER_CHECK)
     assert task.current_execution.result["error_code"] == "review_hold_unsettled"
     from production.models import HumanReview
+    assert not HumanReview.objects.exists() and HeldWorkflow.holds == []
+
+
+def test_a_settlement_conflict_survives_a_lease_expiry_and_redelivery(held_scheduler, monkeypatch):
+    from production import human_review_workflow
+    from production.models import HumanReview
+
+    schedule, task = schedule_task(held_scheduler, HeldWorkflow)
+    raced = []
+    real_settle = Scheduler.settle_before_hold
+
+    def settle_after_a_race(self, execution_id, **kwargs):
+        if not raced:
+            # Another request is reserved after the workflow's read; it never registers a job.
+            raced.append(held_scheduler.reserve_provider_request(execution_id))
+            result = real_settle(self, execution_id, **kwargs)
+            # The first worker's lease runs out before it can report anything, so the dispatch is due again.
+            Dispatch.objects.filter(execution_id=execution_id, kind=DispatchKind.MANAGED).update(lease_until=Now())
+            return result
+        return real_settle(self, execution_id, **kwargs)
+
+    def advance(request, inputs, checkpoint):
+        if checkpoint.get("drafted"):
+            return human_review_workflow.hold(request.execution_id, checkpoint, "series_story",
+                                              subject={}, context={}, round=1)
+        return {"drafted": True}
+
+    monkeypatch.setattr(Scheduler, "settle_before_hold", settle_after_a_race)
+    monkeypatch.setattr(human_review_workflow, "configured_scheduler", lambda: held_scheduler)
+    run_until_idle(Worker(held_scheduler, advance_workflow=advance))
+    # A second worker finds nothing left to deliver for that execution.
+    assert held_scheduler.lease_dispatch([DispatchKind.MANAGED], duration=timedelta(seconds=30)) is None
+
+    task.refresh_from_db()
+    assert raced == [True]
+    assert (task.hold_reason, task.blocked_reason) == ("", PROVIDER_CHECK)
+    assert task.current_execution.result["error_code"] == "review_hold_unsettled"
+    assert task.current_execution.provider_jobs_checked_at is None
     assert not HumanReview.objects.exists() and HeldWorkflow.holds == []

@@ -105,7 +105,6 @@ test('a review decided elsewhere stays on screen with the conflict and the saved
   await expect(page.getByRole('heading', { level: 1, name: '全剧故事定稿' })).toBeVisible()
   // The refreshed queue no longer lists it, yet the view stays until the user picks another review.
   await expect(page.getByRole('complementary', { name: '待审列表' }).getByRole('button')).toHaveCount(2)
-  await page.waitForTimeout(500)
   await expect(page.getByRole('heading', { level: 1, name: '全剧故事定稿' })).toBeVisible()
 })
 
@@ -142,9 +141,12 @@ test('changing the filter while a decision is in flight keeps the new selection'
   await page.getByRole('complementary', { name: '待审列表' }).getByLabel('类型').selectOption('character_front')
   await expect(page.getByRole('heading', { level: 1, name: '人物正面基准 · 林夏' })).toBeVisible()
 
+  // Wait for the decision response itself and the queue refresh it triggers, not just the request.
+  const answered = page.waitForResponse(response => response.url().endsWith('/reviews/r1/decision'))
+  const refreshed = answered.then(() => page.waitForResponse(response => /\/api\/v1\/reviews\?/.test(response.url())))
   release()
-  await expect.poll(() => fake.posts).toEqual(['r1'])
-  await page.waitForTimeout(500)
+  expect((await answered).status()).toBe(204)
+  await refreshed
   // The decision for r1 succeeded, but the view stays on the filtered queue instead of jumping to r2.
   await expect(page.getByRole('heading', { level: 1, name: '人物正面基准 · 林夏' })).toBeVisible()
 })

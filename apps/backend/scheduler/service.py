@@ -20,6 +20,7 @@ LIVE = (ExecutionState.QUEUED, ExecutionState.ACCEPTED)
 PROVIDER_CHECK = "provider_jobs_unverified"
 INVALID_WORKFLOW_RESULT = "invalid_workflow_result"
 REVIEW_PENDING = "review_pending"
+HOLD_UNSETTLED = "review_hold_unsettled"
 WORKFLOW_RESUME = "workflowResume"
 
 
@@ -835,20 +836,41 @@ class Scheduler:
             )
 
     @transaction.atomic
-    def settle_provider_requests(self, execution_id, *, jobs, reservations=None):
-        """Record that a current workflow finished its registered provider requests.
-
-        ``reservations`` is the reservation count read with ``jobs``. When given, a request reserved after that
-        read makes the settlement stale, even before its job ID is registered.
-        """
+    def settle_provider_requests(self, execution_id, *, jobs):
+        """Record that a current workflow finished its registered provider requests."""
         execution = self._locked_execution(execution_id)
         if (not self._current(execution) or execution.state != ExecutionState.ACCEPTED
                 or execution.workflow_accepted_at is None or execution.deadline_at <= _clock()
-                or jobs != execution.provider_jobs
-                or (reservations is not None and reservations != execution.provider_reservations)):
+                or jobs != execution.provider_jobs):
             raise StateConflict("Provider jobs no longer match the current execution")
         execution.provider_jobs_checked_at = _clock()
         execution.save(update_fields=["provider_jobs_checked_at"])
+
+    @transaction.atomic
+    def settle_before_hold(self, execution_id, *, jobs, reservations):
+        """Settle a workflow's provider requests just before it holds for review, or fail it for a provider check.
+
+        ``jobs`` and ``reservations`` are what the workflow read before deciding to hold. A request reserved or
+        registered since then may still be running, so the execution fails in this same transaction: no later
+        delivery of the dispatch, by this worker or another after a lease expiry, can settle it instead.
+        Returns True when settled, False when the execution failed. Raises StateConflict when it is not current.
+        """
+        execution = self._locked_execution(execution_id)
+        now = _clock()
+        if (not self._current(execution) or execution.state != ExecutionState.ACCEPTED
+                or execution.workflow_accepted_at is None or execution.deadline_at <= now):
+            raise StateConflict("The execution is no longer current")
+        if jobs == execution.provider_jobs and reservations == execution.provider_reservations:
+            execution.provider_jobs_checked_at = now
+            execution.save(update_fields=["provider_jobs_checked_at"])
+            return True
+        self._fail(execution, Failed(
+            HOLD_UNSETTLED, "A provider request was reserved while the workflow prepared its review hold.",
+        ), now, retryable=False)
+        managed = execution.dispatches.filter(kind=DispatchKind.MANAGED).first()
+        if managed is not None:
+            self._deliver(managed, now)
+        return False
 
     @transaction.atomic
     def confirm_provider_jobs_inactive(self, execution_id, *, jobs):

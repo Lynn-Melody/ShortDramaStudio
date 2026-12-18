@@ -1,7 +1,7 @@
 """Managed-workflow steps shared by the human review nodes."""
 
 from scheduler.models import Execution
-from scheduler.service import StateConflict
+from scheduler.service import HOLD_UNSETTLED, StateConflict
 from scheduler.tasks import Failed
 from scheduler.worker import DeliveryError, configured_scheduler
 
@@ -21,13 +21,15 @@ def hold(execution_id, checkpoint, kind, *, subject, context, round):
     """
     execution = Execution.objects.get(pk=execution_id)
     try:
-        configured_scheduler().settle_provider_requests(
+        # A request reserved since this read fails the execution for a provider check in the same transaction,
+        # so neither this worker nor a later delivery of the dispatch can settle it and hold.
+        settled = configured_scheduler().settle_before_hold(
             execution.pk, jobs=execution.provider_jobs, reservations=execution.provider_reservations,
         )
     except StateConflict as exc:
-        # Another request was reserved after this workflow's own requests finished. A retry would read the new
-        # count and wrongly settle it, so fail instead: the reserved request sends the task to a provider check.
-        raise DeliveryError("review_hold_unsettled", retryable=False) from exc
+        raise DeliveryError("review_execution_inactive", retryable=False) from exc
+    if not settled:
+        raise DeliveryError(HOLD_UNSETTLED, retryable=False)
     return human_review.await_review(checkpoint, kind, subject=subject, context=context, round=round)
 
 
