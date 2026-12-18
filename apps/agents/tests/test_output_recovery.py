@@ -7,7 +7,7 @@ from django.utils import timezone
 from agent_service import context
 from agent_service.adapters import Evidence
 from agent_service.models import Run
-from agent_service.output_schemas import ART_ASSET_PROMPT
+from agent_service.output_schemas import ART_ASSET_PROMPT, SCRIPT_REVISION_WITH_HANDOFF
 from agent_service.output_validation import assess, repair_plan, safe_evidence
 from agent_service.worker import Worker
 from test_agent_runtime import activate, harness, post_run, request
@@ -83,6 +83,7 @@ GOOD = Evidence("completed", result={"views": [{**VIEW, "checks": CLAUSES}]})
     (1, [BAD, GOOD], "succeeded", 2),
     (3, [BAD, BAD, BAD, GOOD], "succeeded", 4),
     (3, [BAD] * 4, "failed", 4),
+    (3, [BAD, Evidence("completed", result={"data": GOOD.result})], "succeeded", 2),
     (3, [BAD, Evidence("completed", result={"views": [{**VIEW, "prompt": "改写", "checks": CLAUSES}]})], "failed", 2),
 ])
 def test_format_repair_limits_and_content_guard(harness, settings, limit, responses, status, count):
@@ -169,3 +170,22 @@ def test_encoded_credentials_and_ambiguous_text_arrays():
     literal = {"views": [{**VIEW, "checks": '["原文"]'}]}
     assert assess(literal, ART_ASSET_PROMPT, ROLE, VERSION)[0] is None
     assert repair_plan(literal, ART_ASSET_PROMPT, ROLE, VERSION) is None
+
+
+@pytest.mark.parametrize("text", ['{"password":"private-token"', '{"api_key":"private-token","api_key":"x"}'])
+def test_malformed_json_evidence_does_not_leak_credentials(text):
+    assert "private-token" not in str(safe_evidence({"nested": [text]}))
+
+
+def test_revision_reports_failed_branch_field():
+    raw = {"action": "revise", "rationale": "Fix", "draft": {"script": "Edited"}}
+    args = SCRIPT_REVISION_WITH_HANDOFF, "screenwriter", "episode-script-revision-v2"
+    assert "$.draft.nextEpisodeHandoff" in assess(raw, *args)[1]
+    assert "$.action" in assess({**raw, "action": "private"}, *args)[1]
+    assert "$.action" in assess({}, *args)[1]
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), "\ud800"])
+def test_unstorable_evidence_does_not_reach_jsonb(invalid):
+    assert safe_evidence({"invalid": invalid}) is None
+    assert assess({"views": [{**VIEW, "prompt": invalid}]}, ART_ASSET_PROMPT, ROLE, VERSION)[0] is None

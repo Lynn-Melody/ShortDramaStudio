@@ -19,22 +19,36 @@ _JSON_TYPES = {dict: "object", list: "array", str: "string", int: "integer",
                float: "number", bool: "boolean", type(None): "null"}
 
 
+_CREDENTIAL = re.compile(r'(?i)["\'](?:' + "|".join(map(re.escape, SECRET_KEYS)) + r')["\']\s*:')
+
+
 def safe_evidence(raw):
     """Mask credentials inside serialized JSON too, preserving unchanged text verbatim."""
+    try:
+        value = _clean(raw)
+        # PostgreSQL JSONB cannot store non-finite numbers or lone surrogates.
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        return value
+    except (ValueError, RecursionError):
+        return None
+
+
+def _clean(raw):
     if isinstance(raw, dict):
         return {
-            redact(key): "[redacted]" if key.lower() in SECRET_KEYS else safe_evidence(item)
+            redact(key): "[redacted]" if key.lower() in SECRET_KEYS else _clean(item)
             for key, item in raw.items()
         }
     if isinstance(raw, list):
-        return [safe_evidence(item) for item in raw]
+        return [_clean(item) for item in raw]
     value = redact(raw)
     if isinstance(raw, str) and raw.lstrip().startswith(("{", "[")):
         try:
             decoded = json.loads(raw, object_pairs_hook=_unique_object)
         except (ValueError, RecursionError):
-            return value
-        cleaned = safe_evidence(decoded)
+            # Truncated or duplicate-key JSON cannot be safely reserialized.
+            return "[redacted malformed JSON]" if _CREDENTIAL.search(raw) else value
+        cleaned = _clean(decoded)
         if decoded != cleaned:
             return json.dumps(cleaned, ensure_ascii=False)
     return value
@@ -60,6 +74,24 @@ def _validator(schema):
 
 
 def _detail(error):
+    if error.validator == "oneOf" and isinstance(error.instance, dict):
+        # Report a failure in the selected branch, not an unrelated sibling's constraints.
+        for field in ("action", "decision"):
+            rules = [branch.get("properties", {}).get(field) for branch in error.validator_value]
+            if not all(rule and ("const" in rule or "enum" in rule) for rule in rules):
+                continue
+            matches = [i for i, rule in enumerate(rules)
+                       if field in error.instance and _validator(rule).is_valid(error.instance[field])]
+            if len(matches) == 1:
+                selected = next((item for item in error.context if item.schema_path[0] == matches[0]), None)
+                if selected is not None:
+                    return _detail(selected)
+            elif not matches:
+                discriminator = next((item for item in error.context
+                                      if list(item.path) == [field] or item.validator == "required"
+                                      and field not in error.instance and field in item.validator_value), None)
+                if discriminator is not None:
+                    return _detail(discriminator)
     # Include only field names declared by the schema, never arbitrary model keys.
     tokens = list(error.absolute_schema_path)
     names = {tokens[i + 1] for i, token in enumerate(tokens[:-1]) if token == "properties"}
@@ -182,7 +214,11 @@ def repair_plan(raw, schema, role, version):
     return value, indexes
 
 
-def preserves_checks(plan, proposal):
+def preserves_checks(plan, proposal, schema, role, version):
+    try:
+        proposal = _local_value(proposal, schema, role, version)
+    except (Unresolvable, RecursionError):
+        return False
     if not plan or not isinstance(proposal, dict):
         return False
     source, indexes = plan

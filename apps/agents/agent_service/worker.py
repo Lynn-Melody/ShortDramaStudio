@@ -145,7 +145,7 @@ class Worker:
                 if (number > settings.AGENT_FORMAT_REPAIR or plan is None
                         or run.attempts.filter(unresolved_attempts()).exists()):
                     break
-                if last != answer and not output_validation.preserves_checks(plan, last.raw_response):
+                if last != answer and not output_validation.preserves_checks(plan, last.raw_response, *schema_args):
                     break
                 _, detail = output_validation.assess(last.raw_response, *schema_args)
                 payload = context.format_repair_payload(run, plan[0], detail)
@@ -201,9 +201,11 @@ class Worker:
             if phase == "summary":
                 value = validated_result(evidence, context.SUMMARY_SCHEMA)
             else:
-                value, _ = output_validation.assess(evidence.result, run.snapshot["schema"], run.snapshot["role"],
-                                                    run.snapshot["stepVersion"])
-                if phase.startswith("format_repair") and not output_validation.preserves_checks(repair_plan, evidence.result):
+                args = run.snapshot["schema"], run.snapshot["role"], run.snapshot["stepVersion"]
+                value, _ = output_validation.assess(evidence.result, *args)
+                if phase.startswith("format_repair") and not output_validation.preserves_checks(
+                    repair_plan, evidence.result, *args,
+                ):
                     value = None
         return queue.store_evidence(attempt.pk, evidence, value)
 

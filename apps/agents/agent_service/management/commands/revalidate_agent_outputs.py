@@ -40,7 +40,7 @@ def get_raw(run, attempt):
         evidence = adapter_for(model).lookup(attempt.key, "answer", monotonic() + 10)
     except AdapterUnavailable as exc:
         raise CommandError("Gateway unavailable") from exc
-    if evidence.state != "completed" or evidence.job_id != attempt.job_id or not isinstance(evidence.result, dict):
+    if evidence.state != "completed" or evidence.job_id != attempt.job_id or evidence.result is None:
         raise CommandError(f"{attempt.key}: no matching completed response")
     return safe_evidence(evidence.result)
 

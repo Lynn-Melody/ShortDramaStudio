@@ -903,7 +903,8 @@ def art_raw():
                        "referenceVersionId": None}]}
 
 
-def test_stage_and_reuse_old_art_evidence_without_new_call(harness, settings, monkeypatch):
+@pytest.mark.parametrize("raw", [art_raw(), json.dumps(art_raw()), [art_raw()]])
+def test_stage_and_reuse_old_art_evidence_without_new_call(harness, settings, monkeypatch, raw):
     from django.core.management import call_command
     from django.core.management.base import CommandError
 
@@ -923,7 +924,7 @@ def test_stage_and_reuse_old_art_evidence_without_new_call(harness, settings, mo
     args = ["revalidate_agent_outputs", "--project", body["projectId"], "--execution", body["executionId"]]
     with pytest.raises(CommandError, match="no matching"):
         call_command(*args, "--apply")
-    evidence = Evidence("completed", job_id="job", result=art_raw())
+    evidence = Evidence("completed", job_id="job", result=raw)
     call_command(*args)
     attempt.refresh_from_db()
     assert attempt.raw_response is None
@@ -939,7 +940,7 @@ def test_stage_and_reuse_old_art_evidence_without_new_call(harness, settings, mo
     assert runner.post(RUNS, retry, format="json").json()["id"] == str(saved.id)
     old.refresh_from_db()
     attempt.refresh_from_db()
-    assert attempt.raw_response == art_raw() and attempt.response is None
+    assert attempt.raw_response == raw and attempt.response is None
     assert old.status == "failed" and old.reply is None and old.result is None
 
 
@@ -994,3 +995,37 @@ def test_review_retry_reuses_valid_writer_turn_only(harness):
     assert replayed["status"] == "succeeded" and replayed["turnNo"] == original["turnNo"] + 1
     assert not Run.objects.get(pk=replayed["id"]).attempts.exists()
     assert post_run(runner, {**review, "executionId": retry})["status"] == "queued"
+
+
+@pytest.mark.parametrize("change", ["none", "feedback", "stale_turn"])
+def test_retry_maps_only_the_same_sessions_replayed_draft(harness, change):
+    platform, manage, runner = harness
+    draft = request(activate(manage), platform, stepKey="episode-script.draft")
+    first = post_run(runner, draft)
+    assert Worker(platform).tick()
+
+    def revision(turn, note):
+        return {**draft, "stepKey": "episode-script.revise", "stepVersion": "episode-script-revision-v2",
+                "prompt": "Revise\n" + json.dumps({"draftTurn": turn, "review": note}, separators=(",", ":")),
+                "preserveTurns": [turn]}
+
+    failed = Run.objects.get(pk=post_run(runner, revision(first["turnNo"], "keep 1"))["id"])
+    assert Worker(platform).tick()
+    failed.refresh_from_db()
+    assert failed.status == "failed"
+    raw = {"action": "revise", "rationale": "Fix", "draft": {"script": "Edited", "nextEpisodeHandoff": ""}}
+    failed.attempts.update(raw_response=raw, registered=True, job_id="job")
+    fence = failed.receipt.execution
+    fence.frozen = True
+    fence.save()
+    retry = str(uuid4())
+    replay = post_run(runner, {**draft, "executionId": retry})
+    assert replay["status"] == "succeeded" and replay["turnNo"] != first["turnNo"]
+    turn = first["turnNo"] if change == "stale_turn" else replay["turnNo"]
+    body = revision(turn, "keep 2" if change == "feedback" else "keep 1")
+    result = post_run(runner, {**body, "executionId": retry})
+    if change == "none":
+        assert result["status"] == "succeeded" and result["result"]["data"] == raw
+        assert not Run.objects.get(pk=result["id"]).attempts.exists()
+    else:
+        assert result["status"] == "queued"
