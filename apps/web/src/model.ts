@@ -136,7 +136,7 @@ export function blockedMessage(reason: string | null | undefined, executionMessa
   if (!reason) return null
   if (reason === 'provider_jobs_unverified') return '待核查供应商任务：确认工作流和供应商作业已停止后才能重试。'
   if (reason === 'invalid_workflow_result') return '工作流结果未通过校验，需要人工处理后重试。'
-  if (reason === 'review_hold_unsettled') return '准备人工审核时仍有供应商请求未完成，已转入核查。确认后可重试。'
+  if (reason === 'review_hold_unsettled') return '准备人工审核时供应商请求记录发生变化。核查已完成，可手动重试。'
   if (reason === 'image_review_needs_confirmation') {
     return executionMessage === 'The reviewer did not identify a view to revise.'
       ? '审核意见没有指向可返工的视图，候选图尚未采用。'
