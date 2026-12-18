@@ -9,6 +9,15 @@ from .completion import record_workflow_completion
 from .human_review import record_hold
 
 
+HUMAN_ADOPTION = "人工裁决采用"
+
+
+def adoption_reason(output):
+    """Name a person's override when the adopted image skipped a blocked image review."""
+    candidates = output["data"].get("imageProduction", {}).get("candidates") or ()
+    return HUMAN_ADOPTION if candidates and v1.force_adopted(candidates[-1]) else ""
+
+
 class WorkflowLeaf(BaseTask):
     definition_version = v1.VERSION
     timeout = timedelta(minutes=30)
@@ -30,7 +39,8 @@ class WorkflowLeaf(BaseTask):
     def on_workflow_result(self, result):
         if isinstance(result, Failed):
             return result
-        return self.finish(v1.validate_leaf_success(self.task_type, self.workflow_input(), result.output))
+        output = v1.validate_leaf_success(self.task_type, self.workflow_input(), result.output)
+        return self.finish(output, reason=adoption_reason(output))
 
 
 class EpisodeScript(WorkflowLeaf):
@@ -44,7 +54,7 @@ class EpisodeBreakdown(WorkflowLeaf):
 
 
 class VisualAsset(WorkflowLeaf):
-    metadata = ("assetPromptAgents", "characterDesign", "designReferences", "imageProduction")
+    metadata = ("assetPromptAgents", "characterDesign", "designReferences", "imageProduction", "humanReview")
     hold_handler = staticmethod(record_hold)
 
     def on_init(self):
@@ -79,7 +89,7 @@ class CharacterVoice(BaseTask):
 class ShotImage(WorkflowLeaf):
     task_type = "shot_image"
     hold_handler = staticmethod(record_hold)
-    metadata = ("shotImageAgents", "shotDesignContext", "imageProduction")
+    metadata = ("shotImageAgents", "shotDesignContext", "imageProduction", "humanReview")
 
     def on_workflow_result(self, result):
         if isinstance(result, Failed):
@@ -88,8 +98,9 @@ class ShotImage(WorkflowLeaf):
         identity = self.input["shotDesignContext"]["identity"]
         if any(output["data"]["design"][key] != value for key, value in identity.items()):
             raise ValidationError("Shot design must retain the fixed script and asset identity.")
-        reason = "续拍首帧取自上一镜实际视频" if self.input["shot"]["transition"] == "continue" else ""
-        return self.finish(output, reason=reason)
+        if self.input["shot"]["transition"] == "continue":
+            return self.finish(output, reason="续拍首帧取自上一镜实际视频")
+        return self.finish(output, reason=adoption_reason(output))
 
 
 class ShotVideo(WorkflowLeaf):

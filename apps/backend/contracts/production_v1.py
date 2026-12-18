@@ -310,11 +310,20 @@ class AssetPromptAgents(Object):
         return attrs
 
 
+class HumanReviewNodes(Object):
+    """Review nodes a project froze at creation. A missing node is off."""
+
+    seriesStory = s.BooleanField(required=False)
+    characterFront = s.BooleanField(required=False)
+    aiReviewOverride = s.BooleanField(required=False)
+
+
 class GlobalVisualAssetInput(VisualAssetInput):
     imageProduction = ImageProductionConfig()
     assetPromptAgents = AssetPromptAgents()
     characterDesign = CharacterDesign(required=False)
     designReferences = AssetRef(many=True, max_length=1, required=False)
+    humanReview = HumanReviewNodes(required=False)
 
 
 ASSET_IMAGE_VIEWS = ("front", "side", "back", "overview", "reverse", "prop")
@@ -358,9 +367,21 @@ class SelectedSlot(Object):
     selectedSlot = Identifier()
 
 
+# Human review rounds add images and candidates beyond the single automatic rework.
+MAX_PRODUCTION_IMAGES = 100
+MAX_PRODUCTION_CANDIDATES = 50
+FORCE_ADOPT = "force_adopt"
+
+
 class ImageProductionResult(Object):
-    images = s.ListField(child=s.DictField(), min_length=1, max_length=6)
-    candidates = s.ListField(child=s.DictField(), min_length=1, max_length=2)
+    images = s.ListField(child=s.DictField(), min_length=1, max_length=MAX_PRODUCTION_IMAGES)
+    candidates = s.ListField(child=s.DictField(), min_length=1, max_length=MAX_PRODUCTION_CANDIDATES)
+
+
+def force_adopted(candidate):
+    """Whether a person adopted this candidate over a blocked image review."""
+    decision = candidate.get("humanReview")
+    return isinstance(decision, dict) and decision.get("decision") == FORCE_ADOPT
 
 
 class ImageProductionSelectedSlot(SelectedSlot):
@@ -673,7 +694,7 @@ def validate_leaf_success(task_type, inputs, value):
         _validate_asset_keys(slots, dict.fromkeys(slots, key))
         if task_type != "shot_video":
             candidate = data["imageProduction"]["candidates"][-1]
-            if (candidate.get("uploadId") != slots[data["selectedSlot"]]["uploadId"]
-                    or candidate.get("review") != {"decision": "pass", "issues": []}):
+            approved = candidate.get("review") == {"decision": "pass", "issues": []} or force_adopted(candidate)
+            if candidate.get("uploadId") != slots[data["selectedSlot"]]["uploadId"] or not approved:
                 raise ValidationError("Adoption requires the independently approved image upload.")
     return {**output, "data": data}

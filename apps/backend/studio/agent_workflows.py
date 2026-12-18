@@ -13,7 +13,7 @@ from production.character_voice import advance_character_voice
 from production.episode_breakdown_workflow import episode_breakdown_step
 from production.episode_script_workflow import episode_script_step
 from production.global_visual_workflow import advance_global_visual_asset
-from production.series_plan_workflow import AgentStep, story_step, visual_step
+from production.series_plan_workflow import HUMAN_REVISE, AgentStep, series_story_step, story_step, visual_step
 from production.shot_image_workflow import advance_shot_image
 from production.rough_cut import advance_rough_cut
 from production.shot_video_workflow import advance_native_shot_video
@@ -69,16 +69,21 @@ def advance_workflow(request, inputs, checkpoint):
         return Failed("agent_workflow_unknown")
     prefix, decide = workflow
     results = checkpoint.get("results", {})
-    step = decide(results, inputs) if request.name == "series_visual_plan" else decide(results)
+    if request.name == "series_story":
+        step = series_story_step(request, inputs, checkpoint)
+    else:
+        step = decide(results, inputs) if request.name == "series_visual_plan" else decide(results)
     if not isinstance(step, AgentStep):
         return step
+    # Review state outside the Agent results travels with every step.
+    state = {key: value for key, value in checkpoint.items() if key not in ("results", "runId")}
 
     scope = {"projectId": str(request.schedule_id), "taskId": str(request.task_id),
              "schemaVersion": request.definition_version}
     if "runId" not in checkpoint:
         session_name = f"{request.task_id}/{step.role}"
         prompt, separator, context = step.prompt.partition("\n")
-        if request.name == "series_story" and step.key in ("draft", "revise"):
+        if request.name == "series_story" and step.key in ("draft", "revise", HUMAN_REVISE):
             prompt += (" 给有台词的角色填写 voiceDescription，用至少二十个字符描述常态声线、口音、音高和说话节奏。"
                        "无台词人物省略 voiceDescription，各人物 name 保持唯一。")
         if request.name == "series_visual_plan":
@@ -95,7 +100,7 @@ def advance_workflow(request, inputs, checkpoint):
             "prompt": prompt + separator + context, "preserveTurns": list(step.preserve),
         }
         run = _request("POST", AGENT_RUNS_PATH, request, data=data)
-        return {"results": results, "runId": str(run["id"])}
+        return {**state, "results": results, "runId": str(run["id"])}
 
     run = _request("GET", f"{AGENT_RUNS_PATH}/{checkpoint['runId']}", request, params=scope)
     if run["status"] in ("failed", "expired"):
@@ -108,4 +113,4 @@ def advance_workflow(request, inputs, checkpoint):
     if run["result"] is None or run["result"]["schemaVersion"] != step.version:
         return Failed("agent_step_failed", f"Agent step {step.key} returned an unexpected result contract.")
     result = {"turnNo": run["turnNo"], "data": run["result"]["data"]}
-    return {"results": {**results, step.key: result}}
+    return {**state, "results": {**results, step.key: result}}

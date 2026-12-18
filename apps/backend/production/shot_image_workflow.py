@@ -13,10 +13,10 @@ from scheduler.tasks import Completed, Failed
 from scheduler.worker import DeliveryError
 
 from .global_visual_workflow import (
-    adopt_image, advance_image_agent, png_bytes, produce_image, read_execution_image, read_upload_image,
-    review_image,
-    review_repair_issues,
+    adopt_image, advance_image_agent, blocked_review, carried_candidate, carry_upload, human_issue, png_bytes,
+    produce_image, read_execution_image, read_upload_image, review_image, review_repair_issues,
 )
+from .human_review_workflow import BLOCKED, HOLD, consume, keep_blocked
 from .image_production import (
     ImageProduction, add_image_record, advance_production_check, configured_image_provider, production_repair,
     production_result,
@@ -142,10 +142,41 @@ def _generate_frame(request, execution, inputs, checkpoint, direction, selected)
     return produce_image(request, execution, fixed, plan, production)
 
 
+def _resume_review(execution, checkpoint):
+    review, checkpoint = consume(checkpoint)
+    if review.decision == "keep_blocked":
+        return keep_blocked(execution.pk, review, checkpoint)
+    ruling = {"reviewId": str(review.pk), "round": review.round, "decision": review.decision, "comment": review.comment}
+    checkpoint = {key: value for key, value in checkpoint.items() if key != BLOCKED}
+    if review.decision == "force_adopt":
+        return {**carried_candidate(execution, checkpoint), "candidateDecision": ruling}
+    # A redo returns the comment to the storyboard director's session for one more directed rework.
+    return {
+        **production_repair({**checkpoint, "candidateDecision": ruling}),
+        **({"humanDecisions": checkpoint["humanDecisions"]} if "humanDecisions" in checkpoint else {}),
+        "round": 1, "repairIssues": [human_issue("frame", review.comment)],
+        "previousUploadId": carry_upload(execution, checkpoint["candidateUploadId"]),
+        "previousDirectionTurn": checkpoint["directionTurn"],
+    }
+
+
+def _adopt(execution, inputs, checkpoint, design):
+    episode, shot = inputs["episodeNumber"], inputs["shotNumber"]
+    adopted = adopt_image(
+        execution, checkpoint["candidateUploadId"], asset_key=production_asset_key(episode, "image", shot_number=shot),
+        kind="image", title=f"第 {episode} 集第 {shot} 镜首帧",
+    )
+    adopted.output["data"].update(design=design, imageProduction=production_result(checkpoint))
+    return adopted
+
+
 def advance_shot_image(request, inputs, checkpoint, agent_request):
     fixed = _fixed_versions(request.schedule_id, inputs["assets"])
     if fixed is None:
         return INVALID_REFERENCE
+    if HOLD in checkpoint:
+        execution = Execution.objects.select_related("task").get(pk=request.execution_id)
+        return _resume_review(execution, checkpoint)
     design_context = inputs["shotDesignContext"]
     if "direction" not in checkpoint:
         return _design(request, inputs, checkpoint, agent_request, fixed)
@@ -196,17 +227,17 @@ def advance_shot_image(request, inputs, checkpoint, agent_request):
                    "返工使用视图 frame 并写清画面位置、可观察证据和通过条件。\n"
                    + json.dumps({key: direction[key] for key in ("prompt", "references")}, ensure_ascii=False),
         )
+    if checkpoint.get("candidateDecision", {}).get("decision") == "force_adopt":
+        return _adopt(execution, inputs, checkpoint, design)
     issues = review_repair_issues(checkpoint, {"frame"})
     if isinstance(issues, Failed):
-        return issues
-    if not issues:
         episode, shot = inputs["episodeNumber"], inputs["shotNumber"]
-        adopted = adopt_image(
-            execution, checkpoint["candidateUploadId"], asset_key=production_asset_key(episode, "image", shot_number=shot),
-            kind="image", title=f"第 {episode} 集第 {shot} 镜首帧",
-        )
-        adopted.output["data"].update(design=design, imageProduction=production_result(checkpoint))
-        return adopted
+        subject = {"uploadId": checkpoint["candidateUploadId"], "shotId": design_context["identity"]["shotId"],
+                   "episodeNumber": episode, "shotNumber": shot}
+        title = f"第 {episode} 集第 {shot} 镜首帧"
+        return blocked_review(request, inputs, checkpoint, issues, subject=subject, title=title)
+    if not issues:
+        return _adopt(execution, inputs, checkpoint, design)
 
     return {
         **production_repair(checkpoint), "round": 1, "repairIssues": issues,
