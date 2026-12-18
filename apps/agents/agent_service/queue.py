@@ -9,6 +9,9 @@ from django.db.models.functions import Cast, Greatest, Least, Now
 from django.utils import timezone
 
 from .models import ACTIVE, UNSETTLED, Attempt, ExecutionFence, Pool, PoolProject, Run, Session
+from .output_validation import safe_evidence
+
+
 RETRY_DELAY = timedelta(seconds=3)
 LEASE_PADDING = timedelta(seconds=15)
 
@@ -184,8 +187,10 @@ def store_evidence(attempt_id, evidence, value):
     elif attempt.state in UNSETTLED and attempt.state != "disputed":
         # A transport error on a later poll does not erase a confirmed job ID or receipt.
         attempt.state = "submitted" if evidence.state == "unknown" and attempt.job_id else evidence.state
+        if evidence.state == "completed" and attempt.phase != "summary":
+            attempt.raw_response = safe_evidence(evidence.result)
         attempt.response = value
         if evidence.usage:
             attempt.usage = evidence.usage
-    attempt.save(update_fields=["state", "job_id", "registered", "response", "usage"])
+    attempt.save(update_fields=["state", "job_id", "registered", "response", "raw_response", "usage"])
     return attempt
