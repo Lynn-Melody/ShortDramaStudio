@@ -89,6 +89,7 @@ class NativePipeline:
         self.dialogue, self.auditions, self.response, self.cut = dialogue, auditions, response, cut
         self.audition_requests = Counter()
         self.posts, self.polls, self.downloads = [], [], []
+        self.video_plan = {"decision": "produce", "instructions": "Keep still."}
         self.generated = b""
         image = BytesIO()
         Image.new("RGB", (320, 320), (0, 0, 255)).save(image, format="PNG")
@@ -161,8 +162,7 @@ class NativePipeline:
                 if method == "POST":
                     return {"id": data["stepVersion"]}
                 version = path.rsplit("/", 1)[-1]
-                output = ({"decision": "produce", "instructions": "Keep still."} if version == "video-production-plan-v1"
-                          else {"decision": "pass"})
+                output = self.video_plan if version == "video-production-plan-v1" else {"decision": "pass"}
                 return {"status": "succeeded", "turnNo": 1, "result": {"schemaVersion": version, "data": output}}
 
             return agent_workflows.advance_native_shot_video(request, inputs, checkpoint, produce)
@@ -210,13 +210,13 @@ class NativePipeline:
         ))}")
 
 
-def generated_media(tmp_path, *, with_audio=True, color="red", size="320x320", rate=25):
+def generated_media(tmp_path, *, with_audio=True, color="red", size="320x320", rate=25, duration=4):
     tmp_path.mkdir(exist_ok=True)
     output = tmp_path / "seedance-result.mp4"
     sources = ["-f", "lavfi", "-i", f"color=c={color}:s={size}:r={rate}"]
     if with_audio:
         sources += ["-f", "lavfi", "-i", "sine=frequency=800:sample_rate=24000"]
-    subprocess.run(["ffmpeg", "-v", "error", *sources, "-t", "4", "-c:v", "libx264",
+    subprocess.run(["ffmpeg", "-v", "error", *sources, "-t", str(duration), "-c:v", "libx264",
                     "-pix_fmt", "yuv420p", "-c:a", "aac", str(output)], check=True, timeout=15)
     return output.read_bytes()
 
@@ -319,8 +319,9 @@ def test_fixed_voices_and_continuation_at_project_entry(cut, settings, monkeypat
 
 
 @requires_ffmpeg
+@pytest.mark.parametrize("self_check", [True, False])
 def test_professional_storyboard_delivers_two_episodes(
-    production_positions, settings, monkeypatch, tmp_path, django_user_model,
+    self_check, production_positions, settings, monkeypatch, tmp_path, django_user_model,
 ):
     pipeline = NativePipeline(settings, monkeypatch, auditions={"Mei": [audition_clip(200), audition_clip(450)]})
     pipeline.generated = generated_media(tmp_path)
@@ -392,6 +393,7 @@ def test_professional_storyboard_delivers_two_episodes(
             } for description, asset, transition, sources, dialogue in shots[episode]],
                 "assets": [raincoat] if episode == 2 else []}
         elif version.startswith("video-production-"):
+            assert fixed["videoSelfCheck"] is self_check
             assert fixed["videoProducer"] == production_positions["video_producer"] == data["agentId"]
             assert pipeline.scheduler.reserve_provider_request(request.execution_id)
             calls = video_sessions.setdefault((episode, shot), [])
@@ -405,6 +407,7 @@ def test_professional_storyboard_delivers_two_episodes(
                 assert turn == 1 and "videoReviewUploadId" not in fixed
                 output = {"decision": "produce", "instructions": "Natural breathing."}
             else:
+                assert self_check and version == "video-production-check-v1"
                 assert data["preserveTurns"] == [turn - 1]
                 preview = ExecutionUpload.objects.get(pk=fixed["videoReviewUploadId"], execution_id=request.execution_id)
                 assert b"ftyp" in pipeline.storage.objects[preview.object_key][0][:12]
@@ -491,7 +494,10 @@ def test_professional_storyboard_delivers_two_episodes(
 
     monkeypatch.setattr(agent_workflows, "_request", agent)
     monkeypatch.setattr(httpx, "stream", stream)
+    settings.VIDEO_SELF_CHECK = self_check
     project, root = create_project(IDEA)
+    assert root.input["videoSelfCheck"] is self_check
+    settings.VIDEO_SELF_CHECK = not self_check
     assert not pipeline.worker.tick() and not pipeline.posts
     pipeline.scheduler.set_enabled(project.pk, True)
     pipeline.tick_until(lambda: AssetVersion.objects.filter(asset__kind="audio").count() == 2)
@@ -518,23 +524,32 @@ def test_professional_storyboard_delivers_two_episodes(
     assert [shot.spec["description"] for shot in shots_in_db] == [row[0] for rows in shots.values() for row in rows]
     assert [shot.spec["dialogue"] for shot in shots_in_db] == [[LINE], [], [], []]
     assert [episode.script for episode in project.episodes.all()] == ["\n\n".join(text) for text in scripts.values()]
-    assert len(pipeline.posts) == 5
+    assert len(pipeline.posts) == VideoSubmission.objects.count() == (5 if self_check else 4)
     assert len(set(name for calls in video_sessions.values() for name in calls)) == len(video_sessions) == 4
-    assert sorted(map(len, video_sessions.values())) == [2, 2, 2, 3]
-    assert VideoSubmission.objects.count() == 5
+    assert sorted(map(len, video_sessions.values())) == ([2, 2, 2, 3] if self_check else [1, 1, 1, 1])
     assert all("base64" not in str(record.parameters) for record in VideoSubmission.objects.all())
     adopted = AssetVersion.objects.get(pk=shots_in_db[-1].video["video"]["versionId"])
-    assert adopted.upload.slot == "repair"
     report = adopted.upload.execution.task.output["videoProduction"]
-    original, revision = report["candidates"]
-    assert [original["selfCheck"]["decision"], revision["selfCheck"]["decision"]] == ["repair", "pass"]
-    assert original["cost"] is None and revision["uploadId"] == str(adopted.upload_id)
-    assert revision["cost"] == {"amountMinor": 120, "currency": "CNY"}
-    assert revision["usage"] == {"total_tokens": 200}
-    assert "Natural breathing." in revision["parameters"]["prompt"]
-    assert "Steady camera." in revision["parameters"]["prompt"]
     assert report["start"] == shots_in_db[-1].image
-    assert not AssetVersion.objects.filter(upload__execution=adopted.upload.execution, upload__slot="main").exists()
+    if self_check:
+        assert adopted.upload.slot == "repair"
+        original, revision = report["candidates"]
+        assert [original["selfCheck"]["decision"], revision["selfCheck"]["decision"]] == ["repair", "pass"]
+        assert original["cost"] is None and revision["uploadId"] == str(adopted.upload_id)
+        assert revision["cost"] == {"amountMinor": 120, "currency": "CNY"}
+        assert revision["usage"] == {"total_tokens": 200}
+        assert "Natural breathing." in revision["parameters"]["prompt"]
+        assert "Steady camera." in revision["parameters"]["prompt"]
+        assert not AssetVersion.objects.filter(upload__execution=adopted.upload.execution, upload__slot="main").exists()
+    else:
+        assert not ExecutionUpload.objects.filter(slot__endswith="-preview").exists()
+        for video in Task.objects.filter(task_type="shot_video"):
+            [candidate] = video.output["videoProduction"]["candidates"]
+            assert candidate["slot"] == "main" and "reviewUploadId" not in candidate
+            assert candidate["selfCheck"] == {"decision": "skipped"}
+            assert candidate["cost"] is None and "Natural breathing." in candidate["parameters"]["prompt"]
+            version = AssetVersion.objects.get(pk=video.output["video"]["versionId"])
+            assert str(version.upload_id) == candidate["uploadId"]
     [spoken] = [post for post in pipeline.posts if LINE["text"] in post["content"][0]["text"]]
     assert reference_frequency(spoken["content"][2]) == pytest.approx(450, abs=2)
     for shot in shots_in_db:
@@ -542,7 +557,7 @@ def test_professional_storyboard_delivers_two_episodes(
         design = designs_by_shot[key]
         matches = [post for post in pipeline.posts if design["videoPrompt"] in post["content"][0]["text"]]
         assert "Natural breathing." in matches[0]["content"][0]["text"]
-        if key == (2, 2):
+        if self_check and key == (2, 2):
             first_post = matches.pop(0)
             assert first_post["content"][1:] == matches[0]["content"][1:]
             assert "Steady camera." in matches[0]["content"][0]["text"]
@@ -726,9 +741,60 @@ def test_video_producer_routes_defects_and_limits_repair():
     assert failed.error_code == "video_repair_exhausted"
 
 
-@pytest.mark.parametrize("problem", ["unknown", "missing_voice", "silent", "failed"])
+@requires_ffmpeg
+@pytest.mark.parametrize("legacy", [False, True])
+def test_resume_stored_video_uses_frozen_or_legacy_check_policy(legacy, settings, monkeypatch, tmp_path):
+    settings.VIDEO_SELF_CHECK = False
+    pipeline = NativePipeline(settings, monkeypatch)
+    pipeline.generated = generated_media(tmp_path)
+    project, root = create_project(IDEA)
+    if legacy:
+        del root.input["videoSelfCheck"]
+        root.save(update_fields=["input"])
+        assert create_project(IDEA, project_id=project.pk)[1].input == root.input
+    pipeline.scheduler.set_enabled(project.pk, True)
+    pending = Dispatch.objects.filter(payload__name="native_shot_video", delivered_at__isnull=True)
+    pipeline.tick_until(pending.exists)
+    dispatch = pending.get()
+    execution = dispatch.execution
+    assert dispatch.payload["input"]["videoSelfCheck"] is legacy
+    if legacy:
+        # A pre-upgrade dispatch and its execution snapshot have neither field.
+        del dispatch.payload["input"]["videoSelfCheck"]
+        del execution.snapshot["input"]["videoSelfCheck"]
+        dispatch.save(update_fields=["payload"])
+        execution.save(update_fields=["snapshot"])
+    pipeline.tick_until(lambda: bool(pipeline.downloads))
+    dispatch.refresh_from_db()
+    scope = {"projectId": str(project.pk), "taskId": str(execution.task_id), "schemaVersion": "1"}
+    context = pipeline.agent.platform.get(f"/internal/v1/executions/{execution.pk}/agent-context", scope)
+    assert context.status_code == 200
+    assert ("videoReviewUploadId" in context.json()["fixedInput"]) is legacy
+    # Lose the checkpoint after upload. Resume by polling the same job and reusing its stored video.
+    candidate = dispatch.payload["checkpoint"].pop("candidate")
+    dispatch.save(update_fields=["payload"])
+    pipeline.tick_until(lambda: Task.objects.filter(pk=root.pk, state=TaskState.COMPLETED).exists())
+    assert len(pipeline.posts) == len(pipeline.downloads) == 1
+    [saved] = execution.task.output["videoProduction"]["candidates"]
+    assert saved["uploadId"] == candidate["uploadId"]
+    assert saved["selfCheck"]["decision"] == ("pass" if legacy else "skipped")
+
+
+def test_disabled_self_check_still_blocks_on_plan_defects(settings, monkeypatch):
+    settings.VIDEO_SELF_CHECK = False
+    monkeypatch.setattr("production.shot_video_workflow.which", lambda executable: executable)
+    pipeline = NativePipeline(settings, monkeypatch)
+    pipeline.video_plan = {"decision": "block", "owner": "image_producer", "evidence": "Duplicate clocks."}
+    project, _ = create_project(IDEA)
+    pipeline.scheduler.set_enabled(project.pk, True)
+    pipeline.tick_until(lambda: Task.objects.filter(blocked_reason="video_needs_image_producer").exists())
+    assert not pipeline.posts and not VideoSubmission.objects.exists()
+
+
+@pytest.mark.parametrize("problem", ["unknown", "missing_voice", "silent", "short", "failed"])
 def test_provider_safety_and_recovery(problem, settings, monkeypatch, tmp_path):
-    if problem == "silent" and (not shutil.which("ffmpeg") or not shutil.which("ffprobe")):
+    settings.VIDEO_SELF_CHECK = False
+    if problem in ("silent", "short") and (not shutil.which("ffmpeg") or not shutil.which("ffprobe")):
         pytest.skip("This media integration requires FFmpeg and FFprobe.")
     if problem in ("unknown", "failed"):
         monkeypatch.setattr("production.shot_video_workflow.which", lambda executable: executable)
@@ -736,6 +802,8 @@ def test_provider_safety_and_recovery(problem, settings, monkeypatch, tmp_path):
                               dialogue=[LINE] if problem == "missing_voice" else [])
     if problem == "silent":
         pipeline.generated = generated_media(tmp_path, with_audio=False)
+    if problem == "short":
+        pipeline.generated = generated_media(tmp_path, duration=3)
     project, root = create_project(IDEA)
     pipeline.scheduler.set_enabled(project.pk, True)
     pipeline.tick_until(lambda: Task.objects.exclude(blocked_reason="").exists())
@@ -747,13 +815,14 @@ def test_provider_safety_and_recovery(problem, settings, monkeypatch, tmp_path):
     execution = failed.current_execution
     assert execution.result["error_code"] == {
         "unknown": "seedance_submit_unknown", "silent": "seedance_video_missing_audio", "failed": "seedance_failed",
+        "short": "seedance_video_duration_mismatch",
     }[problem]
     assert execution.provider_requests_reserved
     assert not AssetVersion.objects.filter(asset__kind="video").exists()
     for _ in range(5):
         pipeline.worker.tick()
     assert len(pipeline.posts) == 1
-    if problem in ("silent", "failed"):
+    if problem in ("silent", "short", "failed"):
         assert execution.provider_jobs == {"seedance-video": {"provider": "seedance", "job_id": "seedance-1"}}
     if problem == "failed":
         assert pipeline.downloads == []

@@ -187,12 +187,15 @@ def test_project_creation_replay_and_rollback(monkeypatch):
 
 def test_replay_freezes_positions_and_rejects_old_definition(monkeypatch, settings, production_positions):
     settings.IMAGE_FRAME_SIZE = {"width": 720, "height": 1280}
+    settings.VIDEO_SELF_CHECK = False
     project, root = create_project(IDEA)
     settings.IMAGE_FRAME_SIZE = None
+    settings.VIDEO_SELF_CHECK = True
     monkeypatch.setattr("production.services.production_agents", lambda: pytest.fail("Must not rebind"))
     _, replayed = create_project(IDEA, project_id=project.pk)
     assert replayed.input["positions"] == production_positions
     assert replayed.input["frameSize"] == {"width": 720, "height": 1280}
+    assert replayed.input["videoSelfCheck"] is False
     Task.objects.filter(pk=root.pk).update(definition_version="2")
     with pytest.raises(StateConflict):
         create_project(IDEA, project_id=project.pk)

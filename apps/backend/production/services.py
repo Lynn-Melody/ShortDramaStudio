@@ -18,7 +18,10 @@ from .tasks import ShortDrama
 
 
 def _production_settings():
-    fixed = {"positions": production_agents(), "maxShotDurationMs": settings.EPISODE_MAX_SHOT_DURATION_MS}
+    fixed = {
+        "positions": production_agents(), "maxShotDurationMs": settings.EPISODE_MAX_SHOT_DURATION_MS,
+        "videoSelfCheck": settings.VIDEO_SELF_CHECK,
+    }
     if settings.IMAGE_FRAME_SIZE is not None:
         try:
             fixed["frameSize"] = v1.validated(v1.ImageResolution, settings.IMAGE_FRAME_SIZE)

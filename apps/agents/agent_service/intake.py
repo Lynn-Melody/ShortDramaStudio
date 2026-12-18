@@ -114,16 +114,20 @@ def accept(data, caller, platform=None):
             raise conflict("agent_stopped", "The Agent is stopped.")
         config = current_config(agent)
         model = registry.models().get(config.model_key)
-        if not registry.supports(agent.role, model):
-            raise conflict("agent_model_unavailable", "The Agent model is no longer configured.")
         fixed_input = permitted["fixedInput"]
-        if data["role"] == "video_producer" and data["stepVersion"] in (video_producer.PLAN, video_producer.CHECK):
-            checking = data["stepVersion"] == video_producer.CHECK
+        # Only the platform can opt a project out. Historical executions require video.
+        video_self_check = fixed_input.get("videoSelfCheck") is not False
+        if not registry.supports(agent.role, model, video_self_check=video_self_check):
+            raise conflict("agent_model_unavailable", "The Agent model is no longer configured.")
+        if role == "video_producer":
+            checking = version == video_producer.CHECK
+            if not video_self_check and version != video_producer.PLAN:
+                raise ValidationError({"role": ["Video self-check is disabled for this project."]})
             frames = [fixed_input[key] for key in ("firstFrame", "lastFrame") if fixed_input.get(key)]
-            if (fixed_input.get("videoProducer") != str(agent.pk) or "video" not in model["capabilities"]
+            if (fixed_input.get("videoProducer") != str(agent.pk)
                     or data["inputRefs"] != frames or not (fixed_input.get("firstFrame") or fixed_input.get("handoffUploadId"))
                     or checking != bool(fixed_input.get("videoReviewUploadId"))):
-                raise ValidationError({"role": ["Video production requires the bound audiovisual model and fixed media."]})
+                raise ValidationError({"role": ["Video production requires the bound Agent and fixed media."]})
         production_check = data["role"] == "image_producer" and data["stepVersion"] == image_producer.CHECK_VERSION
         if production_check and fixed_input.get("imageProductionAgentId") != str(agent.pk):
             raise ValidationError({"agentId": ["This Agent is not bound to the current image production task."]})
