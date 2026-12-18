@@ -186,21 +186,30 @@ def _edit_distance(left, right):
     return previous[-1]
 
 
-# Trailing parts whose meaning a value cannot show: an identifier or a unit. A rename may not add, drop or change
-# one, so 5 in estimatedDurationS never becomes 5 milliseconds, and locationId never becomes location.
-_MEANINGFUL_SUFFIX = re.compile(
-    r"(?<=[a-z])(?:Ids?|Ms|Us|Ns|S|Sec|Secs|Seconds|Min|Mins|Minutes|H|Hours|Px|Pct|Percent|Deg|Cm|Mm)$",
-)
+# Endings whose meaning a value cannot show: an identifier or a unit. A rename may never add, drop or change one,
+# so 5 in estimatedDurationS never becomes 5 milliseconds, and locationID never becomes the location text.
+_MEANINGFUL_ENDINGS = frozenset({"ids", "id", "seconds", "secs", "sec", "minutes", "mins", "min", "hours", "ms", "us",
+                                 "ns", "percent", "pct", "px", "deg", "cm", "mm"})
+# One-letter units count only as a capitalised camelCase ending (durationS); a plain plural s is not a unit.
+_LETTER_UNITS = frozenset({"s", "h"})
 
 
-def _suffix(name):
-    match = _MEANINGFUL_SUFFIX.search(name)
-    return match.group(0).casefold() if match else ""
+def _changes_meaning(key, name):
+    """True when two names differ in, or only by, an identifier or unit ending (letter case aside)."""
+    folded_key, folded_name = key.casefold(), name.casefold()
+    shared = 0
+    while shared < min(len(key), len(name)) and folded_key[shared] == folded_name[shared]:
+        shared += 1
+    for original, folded in ((key, folded_key), (name, folded_name)):
+        tail = folded[shared:]
+        if tail in _MEANINGFUL_ENDINGS or (tail in _LETTER_UNITS and original[shared].isupper()):
+            return True
+    return False
 
 
 def _misspelling(key, name):
     # Same leading letters and at most two edits; unrelated words such as allocation/location differ early.
-    if _suffix(key) != _suffix(name):
+    if _changes_meaning(key, name):
         return False
     key, name = key.casefold(), name.casefold()
     longer, shorter = (key, name) if len(key) >= len(name) else (name, key)

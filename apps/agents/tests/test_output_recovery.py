@@ -91,22 +91,44 @@ def test_a_rename_never_adds_drops_or_changes_a_unit(wrong):
     # 5 seconds must not become 5 milliseconds: the unit is meaning a value cannot show.
     schema = record(estimatedDurationMs=TEXT, sourceOutMs=TEXT)
     assert assess({wrong: "5", "sourceOutMs": "1"}, schema, "director", "test-v1")[0] is None
-    assert assess({"estimatedDurationMs": "5", "sourceOutMS": "1"}, schema, "director", "test-v1")[0] is None
+    # Only the letter case of the same unit differs, so the value keeps its meaning and is corrected.
+    assert assess({"estimatedDurationMs": "5", "sourceOutMS": "1"}, schema, "director", "test-v1") == (
+        {"estimatedDurationMs": "5", "sourceOutMs": "1"}, "",
+    )
     # A misspelling that keeps the unit is still corrected.
     assert assess({"estimatedDuratonMs": "5", "sourceOutMs": "1"}, schema, "director", "test-v1") == (
         {"estimatedDurationMs": "5", "sourceOutMs": "1"}, "",
     )
 
 
-def test_the_director_contract_keeps_its_millisecond_fields():
-    schema = ROLE_VERSIONS["director"]["episode-breakdown-v4"]
-    shot_schema = schema["properties"]["shots"]["items"]
-    assert "estimatedDurationMs" in shot_schema["properties"]
-    from agent_service.output_validation import _misspelling
-    assert not _misspelling("estimatedDurationS", "estimatedDurationMs")
-    assert not _misspelling("estimatedDuration", "estimatedDurationMs")
-    assert not _misspelling("sourceOutSec", "sourceOutMs")
-    assert _misspelling("estimatedDuratonMs", "estimatedDurationMs")
+DIRECTOR = ("director", "episode-breakdown-v4")
+SHOT = {"sceneId": "store", "description": "店内", "estimatedDurationMs": 5000, "assetKeys": ["store"],
+        "dialogue": [], "sound": [], "transition": "cut", "sourceParagraphs": [1]}
+
+
+def director_output(**shot):
+    return {"shots": [{**SHOT, **shot}], "assets": []}
+
+
+@pytest.mark.parametrize("wrong", ["estimatedDurationS", "estimatedDuration", "estimatedDurationSec", "estimatedDurationMS"])
+def test_the_director_contract_never_turns_another_unit_into_milliseconds(wrong):
+    schema = ROLE_VERSIONS[DIRECTOR[0]][DIRECTOR[1]]
+    shot = {key: value for key, value in SHOT.items() if key != "estimatedDurationMs"}
+    raw = {"shots": [{**shot, wrong: 5}], "assets": []}
+    if wrong == "estimatedDurationMS":
+        # Only the letter case of the same unit differs, so the value keeps its meaning and is corrected.
+        assert assess(raw, schema, *DIRECTOR) == (director_output(estimatedDurationMs=5), "")
+    else:
+        assert assess(raw, schema, *DIRECTOR)[0] is None
+    misspelt = {"shots": [{**shot, "estimatedDuratonMs": 5}], "assets": []}
+    assert assess(misspelt, schema, *DIRECTOR) == (director_output(estimatedDurationMs=5), "")
+
+
+@pytest.mark.parametrize("wrong", ["locationID", "locationid", "locationIds", "locationIDs"])
+def test_an_identifier_never_becomes_the_text_it_identifies(wrong):
+    schema = ROLE_VERSIONS["image_reviewer"]["global-image-review-v2"]
+    issue = {**{key: value for key, value in REVIEW_ISSUE.items() if key != "location"}, wrong: "loc-42"}
+    assert assess({"decision": "revise", "issues": [issue]}, schema, "image_reviewer", "global-image-review-v2")[0] is None
 
 
 def test_field_names_are_matched_within_their_own_object():
