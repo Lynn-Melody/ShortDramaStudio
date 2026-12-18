@@ -8,7 +8,7 @@
 
 - 编剧、剧本审核、美术总监、导演和分镜导演负责创作与镜头设计。
 - 图片制作和质量审核需要支持图片输入的模型。质量审核负责素材提示词和成图审核，成片审核尚未开放。
-- 视频制作需要能读取画面和音轨的视频模型。当前粗剪保留视频原声，配音音效岗位暂不参与。
+- 视频制作需要读取首帧，开启自检时还要能读取候选视频的画面和音轨。当前粗剪保留视频原声，配音音效岗位暂不参与。
 
 创建 `short_drama` 第 3 版项目时，API 用 `STUDIO_AGENT_SERVICE_URL` 和 `STUDIO_AGENT_MANAGEMENT_TOKEN` 读取九个固定岗位，核对唯一性、可用模型和启停状态。缺配置时返回 503，工作台保留草稿。同一 UUID 重放核对原始 Idea，复用已固定的岗位 ID 和参数。旧版项目不再接受重放。
 
@@ -36,6 +36,10 @@ Worker 需配置 `STUDIO_MINIMAX_API_KEY`。
 
 ## 分镜带声直出
 
+默认启用视频模型自检。需要跳过视频模型自检时，在 `.env` 设置 `STUDIO_VIDEO_SELF_CHECK=0`，并重建 API 和 Agent 服务容器。两者必须使用相同设置。视频制作可选支持图片输入的模型。平台在创建项目时保存 `videoSelfCheck`，旧项目缺少此字段时仍要求自检。调整模型时请确保它仍能处理在途项目。
+
+关闭后，平台仍按分镜生成带声视频并核验视频轨、音轨和时长。技术检查通过后直接采用，在 `videoProduction.candidates[].selfCheck.decision` 记录 `skipped`。不会生成自检预览、发起模型复审或依据审核意见重做视频。图片审核、首帧检查及续拍交接不变。
+
 Worker 需配置 `STUDIO_SEEDANCE_API_KEY`，并能运行 FFmpeg 和 FFprobe。
 
 Worker 使用火山方舟北京地域的 Seedance 2.5 标准版，以 `generate_audio=true` 提交任务。模型收到原分镜画面要求与全剧视觉规范、结构化对白与音效。单镜还附采用的运动提示词和承接约束。Worker 从项目私有存储内读取精确版本，把 PNG、JPEG 或 WebP 图片及 WAV 音色片段内联传入。图片需符合模型尺寸约束，宽和高为 300–6000 像素，宽高比为 0.4–2.5。续拍沿用同集上一镜的采用版视频与排他出点，由 FFmpeg 抽出并登记出点前的最后一帧，将该帧作为下一镜参考。请求的目标时长按预计时长向上取整，范围为 4–30 秒。含说话人的请求使用方舟全模态参考模式，在提示中指定首帧参考。无对白时使用专用首帧模式。 [创建视频生成任务](https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh) · [Seedance 2.5 提示词指南](https://docs.volcengine.com/docs/ark/seedance-2-5-prompt-guide?lang=zh)
@@ -46,7 +50,7 @@ Worker 使用火山方舟北京地域的 Seedance 2.5 标准版，以 `generate_
 
 完成时登记验证过视频轨、音轨和实测时长的原始 MP4。合成固定输入沿用 video 素材引用，使用 `nativeAudio.hasDialogue` 标记视频已含原声及是否有未定时对白，剪辑工具应直接保留这一视频的音轨。上一镜 `nativeAudio.hasDialogue` 为 true 时，续拍必须使用整镜尾部。
 
-每个任务复用 `<taskId>/video` 会话。Agent 根据采用首帧或实际交接帧及可选尾帧给出执行指令。Worker 核验原始 MP4 的视频轨、音轨和时长，转出带声预览送同一会话自检。生成缺陷只允许一次返工，保留原参考、固定分镜和首轮执行要求，叠加本次修正指令，单独登记 `seedance-video-repair` 作业。上游问题保留证据与责任岗位，停止该镜。每轮提交前独立登记 `VideoSubmission`，接单状态未知时需核查。成功任务的 `videoProduction` 记录镜头 ID、参考、模型参数、提示词、各轮上传与作业 ID、自检及供应商返回的用量与成本，费用未知时为 `null`。仅通过自检的原片成为采用版。
+每个任务复用 `<taskId>/video` 会话。Agent 根据采用首帧或实际交接帧及可选尾帧给出执行指令。Worker 核验原始 MP4 的视频轨、音轨和时长。启用自检时，转出带声预览送同一会话自检。生成缺陷只允许一次返工，保留原参考、固定分镜和首轮执行要求，叠加本次修正指令，单独登记 `seedance-video-repair` 作业。上游问题保留证据与责任岗位，停止该镜。每轮提交前独立登记 `VideoSubmission`，接单状态未知时需核查。成功任务的 `videoProduction` 记录镜头 ID、参考、模型参数、提示词、各轮上传与作业 ID、自检及供应商返回的用量与成本，费用未知时为 `null`。启用自检的项目仅采用自检通过的原片。
 
 ## 原声粗剪
 

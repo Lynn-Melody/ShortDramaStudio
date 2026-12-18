@@ -18,6 +18,7 @@
         "durationMs": 2400,
         "outMs": 2000
       },
+      "videoSelfCheck": true,
       "videoProducer": "00000000-0000-4000-8000-000000000043",
       "nativeVideoModel": "doubao-seedance-2-5-260628",
       "visualGuide": "Cool fluorescent light",
@@ -525,6 +526,7 @@
             }
           }
         ],
+        "videoSelfCheck": false,
         "videoProducer": "00000000-0000-4000-8000-000000000043",
         "shotDesign": {
           "shotId": "production:e1:s1:design",

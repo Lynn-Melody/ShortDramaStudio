@@ -35,6 +35,7 @@ AGENT_PLATFORM_URL = os.getenv("STUDIO_AGENT_PLATFORM_URL", "http://127.0.0.1:80
 _repair_limit = os.getenv("STUDIO_AGENT_FORMAT_REPAIR", "0")
 AGENT_FORMAT_REPAIR = int(_repair_limit) if _repair_limit in ("1", "2", "3") else 0
 AGENT_MODEL_REGISTRY = os.getenv("STUDIO_AGENT_MODELS") or "{}"
+VIDEO_SELF_CHECK = os.getenv("STUDIO_VIDEO_SELF_CHECK") != "0"
 
 
 LOGGING = {

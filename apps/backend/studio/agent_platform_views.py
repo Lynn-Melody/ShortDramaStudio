@@ -59,7 +59,7 @@ class AgentExecutionView(WorkflowView):
             fixed = dict(fixed)
             if handoff := checkpoint.get("handoff"):
                 fixed["handoffUploadId"] = handoff["uploadId"]
-            if candidate := checkpoint.get("candidate"):
+            if (candidate := checkpoint.get("candidate")) and fixed.get("videoSelfCheck") is not False:
                 fixed["videoReviewUploadId"] = candidate["reviewUploadId"]
                 fixed["durationMs"] = candidate["durationMs"]
         if dispatch.payload["name"] == "episode_breakdown":

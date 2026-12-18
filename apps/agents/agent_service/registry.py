@@ -6,7 +6,6 @@ import re
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
-REQUIRED_MEDIA = {"image_producer": "image", "quality_reviewer": "image", "video_producer": "video"}
 IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,99}\Z")
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,99}\Z")
 
@@ -75,8 +74,17 @@ def models():
     return result
 
 
-def supports(role, model):
-    return model is not None and REQUIRED_MEDIA.get(role, "text") in model["capabilities"]
+def required_media(role, *, video_self_check=None):
+    if role == "video_producer":
+        if video_self_check is None:
+            video_self_check = settings.VIDEO_SELF_CHECK
+        return "video" if video_self_check else "image"
+    return "image" if role in ("image_producer", "quality_reviewer") else "text"
+
+
+def supports(role, model, *, video_self_check=None):
+    media = required_media(role, video_self_check=video_self_check)
+    return model is not None and media in model["capabilities"]
 
 
 def restrict_image_review_views(schema, views):

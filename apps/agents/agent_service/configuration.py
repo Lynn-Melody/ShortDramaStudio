@@ -20,7 +20,7 @@ DESCRIPTIONS = {
     "director": "依据采用剧本拆镜，标记段落出处、台词、时长、转场和补制素材。",
     "storyboard_director": "设计单镜构图、首帧、表演、运镜和前后镜承接，按审核意见修订。",
     "image_producer": "配合图片生成工具制作素材和首帧，核对候选图与设计、参考图的一致性。",
-    "video_producer": "根据首帧或交接帧和分镜编制执行指令，检查带声视频，定位缺陷和返工范围。",
+    "video_producer": "根据首帧或交接帧和分镜编制执行指令。项目开启自检时，检查带声视频，定位缺陷和返工范围。",
     "sound_director": "独立配音和音效制作尚未开放。当前粗剪使用视频原声。",
     "quality_reviewer": "负责素材提示词和候选图片的独立审核。成片质量审核尚未开放。",
 }
@@ -67,7 +67,7 @@ def save_agent(agent_id, data):
     if model is None:
         raise ValidationError({"modelId": ["请选择已配置的模型。"]})
     if not registry.supports(agent.role, model):
-        media = "视频" if registry.REQUIRED_MEDIA[agent.role] == "video" else "图片"
+        media = "视频" if registry.required_media(agent.role) == "video" else "图片"
         raise ValidationError({"modelId": [f"该岗位需要支持{media}输入的模型。"]})
     agent.config_version += 1
     AgentConfig.objects.create(agent=agent, version=agent.config_version, model_key=model["id"])

@@ -46,7 +46,8 @@ def _video_report(execution, scope):
     for key, review in (("previousCandidate", "repair"), ("candidate", "check")):
         if candidate := checkpoint.get(key):
             step = "seedance-video" if candidate["slot"] == "main" else "seedance-video-repair"
-            candidates.append({**candidate, "parameters": parameters[step], "selfCheck": checkpoint[review]})
+            self_check = {"decision": "skipped"} if scope.get("videoSelfCheck") is False else checkpoint[review]
+            candidates.append({**candidate, "parameters": parameters[step], "selfCheck": self_check})
     return {
         "shotId": scope["shotDesign"]["shotId"], "producer": scope["videoProducer"],
         "start": scope.get("firstFrame") or {"uploadId": checkpoint["handoff"]["uploadId"]},
