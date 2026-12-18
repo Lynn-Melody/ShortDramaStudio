@@ -616,7 +616,7 @@ _PRECISION_TOKEN = re.compile(
 )
 _UNIT_ALIASES = {"毫米": "mm", "厘米": "cm", "公分": "cm", "米": "m", "度": "°", "％": "%", "公斤": "kg"}
 # 此刻、立刻 and similar time words are not engravings.
-_ENGRAVING = re.compile(r"(?<![此立时片顷即深一])刻(?:字|有|着|印|上|成|\s*[‘'“\"「『])|内圈刻")
+_ENGRAVING = re.compile(r"(?<![此立时片顷即深一])刻\s*(?:字|有|着|印|上|成|[‘'“\"「『])|内圈刻")
 
 
 def _code(text):

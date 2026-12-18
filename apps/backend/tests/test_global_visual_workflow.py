@@ -669,6 +669,8 @@ def test_image_review_issues_must_cite_an_approved_check(criterion, repaired, se
     ("银戒刻\n着平安", "银戒表面光滑", True),
     ("铜牌一 刻有姓名", "两块铜牌", True),
     ("银戒一\n刻着平安", "两枚银戒", True),
+    ("铜牌一 刻 有姓名", "两块铜牌", True),
+    ("银戒一\n刻 着平安", "两枚银戒", True),
 ])
 def test_unverifiable_check_needs_the_idea_to_state_the_exact_value(check, idea, dropped):
     assert unverifiable_check(check, idea) is dropped
