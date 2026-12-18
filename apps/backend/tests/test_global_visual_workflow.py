@@ -607,9 +607,9 @@ def test_image_review_issues_must_cite_an_approved_check(criterion, repaired, se
     ("灯光色温约2700K", "", True),
     ("钥匙柄颜色为#A0B1C2", "", True),
     ("左无名指银戒内圈刻‘LW·2021’", "她戴着一枚银戒。", True),
-    # An engraving stands only when the Idea states the same engraving clause.
+    # Engraved text is never legible at reference scale, so engraving checks go even when the Idea names them.
     ("银戒内圈刻字清晰", "戒指内圈刻着两人的名字。", True),
-    ("戒指内圈刻着平安", "她的戒指内圈刻着平安。", False),
+    ("戒指内圈刻着平安", "她的戒指内圈刻着平安。", True),
     ("左颊有浅褐色小痣，靠近鼻翼", "", False),
     ("碎裂后保留5片主碴", "", False),
     ("此刻门缝透出暖光", "", False),
@@ -626,7 +626,7 @@ def test_image_review_issues_must_cite_an_approved_check(criterion, repaired, se
     ("灯光色温偏暖", "灯光柔和偏暖", False),
     ("戒指内圈刻着“LW·2021”", "戒指内圈刻着“AB”", True),
     ("银戒内圈刻字“2021”", "铜牌刻有姓名", True),
-    ("戒指内圈刻着“LW·2021”", "她的戒指内圈刻着“LW·2021”。", False),
+    ("戒指内圈刻着“LW·2021”", "她的戒指内圈刻着“LW·2021”。", True),
     ("银戒内圈刻字2021", "铜牌刻有姓名", True),
     ("墙面色号为1234", "墙面为灰蓝色", True),
     ("墙面色号为5678", "墙面色号为1234", True),
@@ -650,7 +650,15 @@ def test_image_review_issues_must_cite_an_approved_check(criterion, repaired, se
     ("戒指内圈刻着幸福", "戒指内圈刻着幸福美满", True),
     ("银戒内圈刻着“平安，幸福”", "银戒内圈刻着“平安，喜乐”", True),
     ("银戒内圈刻着“A,C”", "银戒内圈刻着“A,B”", True),
-    ("银戒内圈刻着‘平安，喜乐’", "银戒内圈刻着“平安，喜乐”。", False),
+    ("银戒内圈刻着‘平安，喜乐’", "银戒内圈刻着“平安，喜乐”。", True),
+    ("戒指内圈刻着福", "戒指内圈刻着有福", True),
+    ("银戒内圈刻着“ab”", "银戒内圈刻着“AB”", True),
+    ("雕刻着花纹的门牌", "门牌雕刻着花纹", True),
+    ("墙面色号为RAL-2000", "墙面色号为RAL-1000", True),
+    ("墙面色号为RAL-2000", "墙面为米白色", True),
+    ("墙面色号为RAL-1000", "墙面色号为RAL 1000", False),
+    ("墙面颜色为RAL 1000", "墙面色号为RAL-1000", False),
+    ("睡袍色号为Pantone 19-4025", "睡袍为Pantone 19-4025灰蓝", False),
 ])
 def test_unverifiable_check_needs_the_idea_to_state_the_exact_value(check, idea, dropped):
     assert unverifiable_check(check, idea) is dropped

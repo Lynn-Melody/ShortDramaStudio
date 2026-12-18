@@ -602,26 +602,26 @@ def _art_prompt_step(inputs, checkpoint, views, work):
     return prompt, preserve, inputs.get("designReferences", [])
 
 
-# Reference images cannot show exact measurements, colour codes or tiny engravings
-# reliably, so such checks only stand when the user's Idea states the same value.
+# Reference images cannot show exact measurements or colour codes reliably, so such checks
+# only stand when the user's Idea states the same value. Engraved text is never legible at
+# reference scale, so engraving checks are always dropped; the prompt keeps the design.
 _UNIT = r"mm|cm|m(?![a-z])|毫米|厘米|公分|米|°|度|%|％|k(?![a-z])|px|kg|公斤"
+_CODE = r"[0-9a-z]+(?:[\s-]*[0-9a-z]+)*"
 _PRECISION_TOKEN = re.compile(
     rf"(?<![\d.])(\d+(?:\.\d+)?)\s*({_UNIT})"
     r"|(?<![\d.])(\d+(?:\.\d+)?)\s*[:：比]\s*(\d+(?:\.\d+)?)(?![\d.])"
-    # Named systems first, so 色号为RAL 1000 keeps its full code.
-    r"|pantone\s*[0-9a-z-]*|ral\s*\d+|#[0-9a-f]{6}(?![0-9a-f])|l\s*\*\s*a\s*\*\s*b|(?<![a-z])cie(?![a-z])"
-    r"|(色号|色值|颜色编号)\s*[:：为是]?\s*(?!pantone|ral)([0-9a-z][0-9a-z-]*)",
+    rf"|(?:色号|色值|颜色编号)\s*[:：为是]?\s*({_CODE})"
+    r"|pantone[\s-]*[0-9a-z-]*|ral[\s-]*\d+|#[0-9a-f]{6}(?![0-9a-f])|l\s*\*\s*a\s*\*\s*b|(?<![a-z])cie(?![a-z])",
     re.IGNORECASE,
 )
 _UNIT_ALIASES = {"毫米": "mm", "厘米": "cm", "公分": "cm", "米": "m", "度": "°", "％": "%", "公斤": "kg"}
 # 此刻、立刻 and similar time words are not engravings.
-_ENGRAVING = re.compile(r'(?<![此立时片顷即深一])刻(?:字|有|着|印|上|成)+|(?<=内圈)刻|(?<![此立时片顷即深一])刻(?=")')
-_QUOTES = str.maketrans({mark: '"' for mark in "‘’'“”「」『』"})
-_CLAUSE_END = re.compile(r"[，。；、,;!?！？]|$")
+_ENGRAVING = re.compile(r"(?<![此立时片顷即深一])刻(?:字|有|着|印|上|成|\s*[‘'“\"「『])|内圈刻")
 
 
-def _compact(text):
-    return re.sub(r"\s+", "", text).casefold().translate(_QUOTES)
+def _code(text):
+    # RAL 1000, RAL-1000 and ral1000 name the same colour.
+    return re.sub(r"[\s-]+", "", text).casefold()
 
 
 def _number(text):
@@ -639,32 +639,15 @@ def _precision_tokens(text):
         elif match.group(3):
             tokens.add(f"{_number(match.group(3))}:{_number(match.group(4))}")
         elif match.group(5):
-            tokens.add("色号:" + match.group(6).casefold())
+            tokens.add(_code(match.group(5)))
         else:
-            tokens.add(_compact(match.group()))
+            tokens.add(_code(match.group()))
     return tokens
 
 
-def _engraved_texts(text):
-    """The full text after each engraving verb: a whole quotation, or the rest of the clause."""
-    compact = _compact(text)
-    texts = []
-    for match in _ENGRAVING.finditer(compact):
-        rest = compact[match.end():]
-        if rest.startswith('"') and '"' in rest[1:]:
-            texts.append(rest[:rest.index('"', 1) + 1])
-        else:
-            texts.append(rest[:_CLAUSE_END.search(rest).start()])
-    return texts
-
-
 def unverifiable_check(check, idea):
-    """Whether a check demands a precise value or engraving that the Idea never specified."""
-    if not _precision_tokens(check) <= _precision_tokens(idea):
-        return True
-    # Engravings must repeat the Idea's engraved text exactly; anything else cannot be confirmed.
-    stated = set(_engraved_texts(idea))
-    return any(text not in stated for text in _engraved_texts(check))
+    """Whether a check demands an engraving, or a precise value that the Idea never specified."""
+    return bool(_ENGRAVING.search(check)) or not _precision_tokens(check) <= _precision_tokens(idea)
 
 
 def without_unverifiable_checks(draft, idea):

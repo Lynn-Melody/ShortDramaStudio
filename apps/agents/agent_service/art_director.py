@@ -30,7 +30,7 @@ STEPS = {
 人物三视图使用统一服装、配色、均匀柔光和中性背景。正面、侧面和背面均为平视全身、中性表情和自然直立，保持体型、配件和左右位置。
 侧面和背面填写 baseView=front，反向场景填写 baseView=overview，其余填写 baseView=none。平台按 baseView 附实际基准图。
 仅在 baseView=none 且确需已采用参考图时，从 designReferences 选一个 referenceVersionId，并在 prompt 说明沿用该图的哪些外观。
-checks 只列 Idea 明确提出且当前视图可以观察的必验项，每条只查一个特征，每个视图最多四条。把设计参考写进 prompt，不扩大必验范围。Idea 原文没有的尺寸、角度、比例、色号、色温和刻字不写进 checks；平台会删去这类验收项。
+checks 只列 Idea 明确提出且当前视图可以观察的必验项，每条只查一个特征，每个视图最多四条。把设计参考写进 prompt，不扩大必验范围。Idea 原文没有的尺寸、角度、比例、色号和色温数值不写进 checks，刻字只写进 prompt；平台会删去这类验收项。
 稿件返工时从 previousDraftTurn 指定的回复读取原稿，按新增意见修正指定视图。若提供 approvedDraftTurn，从该轮已审稿开始修正成图问题。
 修复成图时逐字保留本轮提供的 approvedChecks；其余已通过视图由平台保留。""",
 }
