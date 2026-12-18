@@ -4,23 +4,25 @@ import { expect, type Page, type Route, test } from '@playwright/test'
 
 type Decision = { decision: string; comment?: string }
 
-function review(id: string, title: string, minutes: number) {
+function review(id: string, title: string, minutes: number, kind = 'series_story') {
   return {
-    id, projectId: 'p1', projectName: '雨夜便利店', taskId: `task-${id}`, kind: 'series_story', title,
+    id, projectId: 'p1', projectName: '雨夜便利店', taskId: `task-${id}`, kind, title,
     episodeNumber: null, shotNumber: null, round: 1, createdAt: new Date(Date.now() - minutes * 60_000).toISOString(),
     overdue: false,
   }
 }
 
 class ReviewFake {
-  pending = [review('r1', '全剧故事定稿', 9), review('r2', '另一部剧的故事定稿', 3)]
+  pending = [review('r1', '全剧故事定稿', 9), review('r2', '另一部剧的故事定稿', 3),
+    review('r3', '人物正面基准 · 林夏', 1, 'character_front')]
   decided = new Map<string, Decision>()
   posts: string[] = []
   /** When set, decision responses wait for this promise, so other requests can complete first. */
   holdDecisions: Promise<void> | null = null
 
   detail(id: string) {
-    const item = [...this.pending, review('r1', '全剧故事定稿', 9), review('r2', '另一部剧的故事定稿', 3)]
+    const item = [...this.pending, review('r1', '全剧故事定稿', 9), review('r2', '另一部剧的故事定稿', 3),
+      review('r3', '人物正面基准 · 林夏', 1, 'character_front')]
       .find(entry => entry.id === id)!
     const saved = this.decided.get(id)
     return {
@@ -43,7 +45,10 @@ class ReviewFake {
     if (path === '/summary') {
       return route.fulfill({ json: { pendingCount: this.pending.length, overdueCount: 0, remindAfterSeconds: 7200 } })
     }
-    if (path === '' || path === '/') return route.fulfill({ json: { results: this.pending, nextCursor: null } })
+    if (path === '' || path === '/') {
+      const kind = url.searchParams.get('kind')
+      return route.fulfill({ json: { results: this.pending.filter(item => !kind || item.kind === kind), nextCursor: null } })
+    }
     const decision = path.match(/^\/([^/]+)\/decision$/)
     if (decision) {
       const id = decision[1]
@@ -99,7 +104,7 @@ test('a review decided elsewhere stays on screen with the conflict and the saved
   await expect(decisionPanel(page).getByText('结论：通过')).toBeVisible()
   await expect(page.getByRole('heading', { level: 1, name: '全剧故事定稿' })).toBeVisible()
   // The refreshed queue no longer lists it, yet the view stays until the user picks another review.
-  await expect(page.getByRole('complementary', { name: '待审列表' }).getByRole('button')).toHaveCount(1)
+  await expect(page.getByRole('complementary', { name: '待审列表' }).getByRole('button')).toHaveCount(2)
   await page.waitForTimeout(500)
   await expect(page.getByRole('heading', { level: 1, name: '全剧故事定稿' })).toBeVisible()
 })
@@ -117,11 +122,29 @@ test('a conflict that returns after the queue refreshed still shows its message 
   await decisionPanel(page).getByRole('button', { name: '定向退回' }).click()
   // While the submission is in flight, the 30 s poll refreshes the queue without the review decided elsewhere.
   await page.clock.runFor(31_000)
-  await expect(page.getByRole('complementary', { name: '待审列表' }).getByRole('button')).toHaveCount(1)
+  await expect(page.getByRole('complementary', { name: '待审列表' }).getByRole('button')).toHaveCount(2)
   await expect(page.getByRole('heading', { level: 1, name: '全剧故事定稿' })).toBeVisible()
 
   release()
   await expect(decisionPanel(page).getByText('这项审核已有其他结论')).toBeVisible()
   await expect(decisionPanel(page).getByText('结论：通过')).toBeVisible()
   await expect(page.getByRole('heading', { level: 1, name: '全剧故事定稿' })).toBeVisible()
+})
+
+test('changing the filter while a decision is in flight keeps the new selection', async ({ page }) => {
+  const fake = new ReviewFake()
+  await openReviews(page, fake)
+  await expect(page.getByRole('heading', { level: 1, name: '全剧故事定稿' })).toBeVisible()
+
+  let release = () => {}
+  fake.holdDecisions = new Promise(resolve => { release = resolve })
+  await decisionPanel(page).getByRole('button', { name: '通过' }).click()
+  await page.getByRole('complementary', { name: '待审列表' }).getByLabel('类型').selectOption('character_front')
+  await expect(page.getByRole('heading', { level: 1, name: '人物正面基准 · 林夏' })).toBeVisible()
+
+  release()
+  await expect.poll(() => fake.posts).toEqual(['r1'])
+  await page.waitForTimeout(500)
+  // The decision for r1 succeeded, but the view stays on the filtered queue instead of jumping to r2.
+  await expect(page.getByRole('heading', { level: 1, name: '人物正面基准 · 林夏' })).toBeVisible()
 })

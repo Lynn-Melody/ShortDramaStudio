@@ -882,3 +882,35 @@ def test_a_settlement_from_a_stale_read_cannot_cover_a_new_reservation(held_sche
     assert held_scheduler.submit_workflow_hold(execution.id, outcome, managed_lease=managed.lease_id) == "applied"
     task.refresh_from_db()
     assert (task.hold_reason, task.blocked_reason) == ("", PROVIDER_CHECK)
+
+
+def test_a_reservation_racing_the_hold_fails_to_a_provider_check_instead_of_settling_on_retry(held_scheduler, monkeypatch):
+    from production import human_review_workflow
+
+    schedule, task = schedule_task(held_scheduler, HeldWorkflow)
+    raced = []
+    real_settle = Scheduler.settle_provider_requests
+
+    def settle_after_a_race(self, execution_id, **kwargs):
+        if not raced:
+            # The Agent service reserves another request between the workflow's read and its settlement.
+            raced.append(held_scheduler.reserve_provider_request(execution_id))
+        return real_settle(self, execution_id, **kwargs)
+
+    def advance(request, inputs, checkpoint):
+        if checkpoint.get("drafted"):
+            return human_review_workflow.hold(request.execution_id, checkpoint, "series_story",
+                                              subject={}, context={}, round=1)
+        return {"drafted": True}
+
+    monkeypatch.setattr(Scheduler, "settle_provider_requests", settle_after_a_race)
+    monkeypatch.setattr(human_review_workflow, "configured_scheduler", lambda: held_scheduler)
+    run_until_idle(Worker(held_scheduler, advance_workflow=advance))
+
+    task.refresh_from_db()
+    assert raced == [True]
+    # The reserved request never registered a job; the task waits for a provider check, not a person.
+    assert (task.hold_reason, task.blocked_reason) == ("", PROVIDER_CHECK)
+    assert task.current_execution.result["error_code"] == "review_hold_unsettled"
+    from production.models import HumanReview
+    assert not HumanReview.objects.exists() and HeldWorkflow.holds == []

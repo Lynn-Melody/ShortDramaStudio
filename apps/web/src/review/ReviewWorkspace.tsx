@@ -57,9 +57,9 @@ export function ReviewWorkspace({ visible, target, onLocate }: {
     setErrors(({ [item.id]: _, ...rest }) => rest)
   }
   const decided = (item: ReviewDetail) => {
-    // Move on only if the user is still looking at the review they decided.
-    setSelectedId(current => (current === item.id || current === undefined
-      ? nextReviewId(items, item.id) ?? undefined : current))
+    // Move on only if the user is still looking at the review they decided; a submission pinned it, so a
+    // changed filter or another choice in the meantime is left alone.
+    setSelectedId(current => (current === item.id ? nextReviewId(items, item.id) ?? undefined : current))
     setDrafts(({ [item.id]: _, ...rest }) => rest)
     return afterDecision(client, item.projectId)
   }

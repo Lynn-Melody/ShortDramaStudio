@@ -25,7 +25,9 @@ def hold(execution_id, checkpoint, kind, *, subject, context, round):
             execution.pk, jobs=execution.provider_jobs, reservations=execution.provider_reservations,
         )
     except StateConflict as exc:
-        raise DeliveryError("review_hold_unsettled") from exc
+        # Another request was reserved after this workflow's own requests finished. A retry would read the new
+        # count and wrongly settle it, so fail instead: the reserved request sends the task to a provider check.
+        raise DeliveryError("review_hold_unsettled", retryable=False) from exc
     return human_review.await_review(checkpoint, kind, subject=subject, context=context, round=round)
 
 
