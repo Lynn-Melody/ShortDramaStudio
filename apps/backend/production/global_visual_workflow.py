@@ -646,7 +646,8 @@ def _precision_tokens(text):
 
 def unverifiable_check(check, idea):
     """Whether a check demands an engraving, or a precise value that the Idea never specified."""
-    if _ENGRAVING.search(re.sub(r"\s+", "", check)):
+    # Check both forms: removing whitespace reveals 内圈 刻, but can also turn 一 刻有 into the time word 一刻.
+    if _ENGRAVING.search(check) or _ENGRAVING.search(re.sub(r"\s+", "", check)):
         return True
     return not _precision_tokens(check) <= _precision_tokens(idea)
 
