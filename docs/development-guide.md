@@ -10,6 +10,44 @@
 
 按验收标准和 [README](../README.md#本地安装与验证) 运行相关测试，记录实际命令和结果。协作指南和文档校验改动在根目录运行 `node --test docs/production-flow.test.cjs prototype/prototype.test.cjs`。
 
+## 使用本机编程工具委派任务
+
+例如，GPT（Codex）主代理先确定接口和验收标准，再让 Claude Code 实现复杂逻辑，DeepSeek Harness 并行搜索调用方、设计边界用例。常规实现、测试编写和文档整理也可交给 DeepSeek。主代理根据依赖、可用额度和总成本选择执行者，核对差异、测试结果及遗留问题，负责集成验收。
+
+- 分派前核对工具、实际模型、权限和费用授权。用新会话交代目标、范围、依赖和验收标准，告知子代理未经明确授权不得再派生子代理。不要传入密钥和无关内容。
+- 只读任务使用只读权限。需要写入时，给执行者分配独立的任务 worktree 和可改文件，避免并发修改同一文件。工具不可用时按相同标准改派。
+- 独立审核另开只读会话。例如，GPT 编写的标准风险改动可交给 Claude Code 审核。按实际模型核对[审核要求](../AGENTS.md#风险与审核)，换用同一模型的另一个客户端仍算同一模型。高风险仍需 GPT 和 Claude 分别审核。
+
+### 让 dsh 复用桌面端登录
+
+在同一系统用户下登录 DeepSeek 桌面端。首次使用时先运行 `dsh headless --help` 初始化配置。备份 `$DSH_HOME/profiles/headless/cordis.patch.yml`（默认在 `~/.dsh/profiles/headless/cordis.patch.yml`）。将以下配置合入顶层 YAML 列表。空列表 `[]` 可直接替换，已有相同 `id` 时更新对应项，保留其他配置。配置只存于本机，无需复制登录令牌或 API 密钥。
+
+```yaml
+- id: credentials
+  disabled: false
+- id: authorization
+  disabled: false
+- id: deepseek-account
+  disabled: false
+- id: agent-default-model
+  config:
+    provider: deepseek-account
+    model: deepseek-flash
+```
+
+这样新建的 `dsh headless` 会话默认走账号登录并使用 DeepSeek Flash，无需传 `--patch`。此设置适用于该用户的所有 headless 任务。若提示缺少凭据，先核对当前用户、`DSH_HOME`、桌面登录状态和 `provider`。要恢复原设置，换回备份。
+
+### 只读调用示例
+
+在任务 worktree 中运行。以下是两个独立示例，按需选择。命令可能消耗模型额度。
+
+```powershell
+dsh headless --permission-mode read-only --approval-policy never --json '只读检查 AGENTS.md，列出分工规则的边界用例。不要修改文件或派生子代理。'
+claude -p --model sonnet --effort medium --strict-mcp-config --no-session-persistence --tools Read --permission-mode dontAsk --output-format json '只读检查 AGENTS.md 和 docs/development-guide.md 中的审核要求是否一致。不要修改文件或派生子代理。'
+```
+
+先确认退出码为 0，再核对实际交付。dsh 逐行输出 JSON，取 `type` 为 `final` 的事件。只有 `final.reason.kind` 为 `completed` 才算运行完成，结果取 `final.text`。Claude Code 确认 `is_error` 为 `false` 后读取 `result`。正式送审时还要按[审核手册](review-guide.md)提供指定提交的差异和审核材料。
+
 ## 草稿、审核与交接
 
 1. 推送任务分支到 `origin` 后立即向 `main` 开草稿 PR，注明任务编号（如有）、范围、依赖和风险级别。任务分支推送不触发 CI，PR CI 是唯一的 CI 门禁。用 `git rev-parse HEAD` 获取完整提交号。
