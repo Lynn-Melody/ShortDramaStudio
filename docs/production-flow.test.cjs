@@ -100,6 +100,32 @@ test('the lead delegates independent complex work and explains exceptions', () =
   assert.match(guide, /不委派[^。]*原因/);
 });
 
+test('the lead chooses concurrency and can delegate to local coding tools', () => {
+  const sizing = guide.split(/\r?\n/).find(line => line.includes('子代理数量'));
+  assert.ok(sizing, 'missing delegation sizing rule');
+  includesAll(sizing, ['主代理', '任务', '成本', '自行决定', '并行度', '不设固定上限']);
+  assert.doesNotMatch(guide, /(?:默认|最多)[^。\n]*[一二两三四五六七八九十\d]+\s*个\s*(?:开发)?子代理/);
+  assert.ok(guide.includes('子代理未经明确授权不得再派生子代理'));
+  for (const text of [guide, development]) {
+    includesAll(text, ['GPT', 'Claude Code', 'claude -p', 'DeepSeek Harness', 'dsh headless', '实际模型']);
+  }
+  includesAll(development, ['再派生', '独立审核', '同一模型']);
+});
+
+test('headless setup uses desktop login and checks the final result', () => {
+  includesAll(development, ['headless/cordis.patch.yml', '桌面端登录', '--permission-mode read-only',
+    '--approval-policy never', '--json', 'final.reason.kind', 'completed', 'final.text']);
+  const yaml = development.match(/headless\/cordis\.patch\.yml[\s\S]*?^```yaml\r?\n([\s\S]*?)^```/m)?.[1];
+  assert.ok(yaml, 'missing headless profile example');
+  const entries = yaml.split(/^- id: /m).slice(1);
+  for (const id of ['credentials', 'authorization', 'deepseek-account']) {
+    const plugin = entries.find(entry => entry.split(/\r?\n/)[0] === id);
+    assert.match(plugin ?? '', /^  disabled: false\s*$/m, id);
+  }
+  const model = entries.find(entry => /^agent-default-model\r?\n/.test(entry));
+  assert.match(model ?? '', /^  config:\r?\n    provider: deepseek-account\r?\n    model: deepseek-flash\s*$/m);
+});
+
 test('delegation and paid provider safeguards are discoverable', () => {
   includesAll(guide, ['独立上下文', '开发子代理', '送审材料']);
   const choices = guideRows();
@@ -108,7 +134,6 @@ test('delegation and paid provider safeguards are discoverable', () => {
     assert.ok(choices.some(([scope, model, level]) =>
       scope?.includes(task) && model === tier && level === effort), task);
   }
-  assert.match(guide, /(?:两|2)个开发子代理/);
   includesAll(guide, ['Mock', 'Fixture', '付费 API', '授权', '批量', '接单状态', '调用次数', '费用']);
 });
 
