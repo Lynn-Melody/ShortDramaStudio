@@ -189,3 +189,16 @@ def test_revision_reports_failed_branch_field():
 def test_unstorable_evidence_does_not_reach_jsonb(invalid):
     assert safe_evidence({"invalid": invalid}) is None
     assert assess({"views": [{**VIEW, "prompt": invalid}]}, ART_ASSET_PROMPT, ROLE, VERSION)[0] is None
+
+
+@pytest.mark.parametrize("raw", [r'{"a":"\ud800"}', '{"a":1e999}', r'{"\u0070assword":"private-token"'])
+def test_invalid_encoded_envelopes_fail_closed(raw):
+    assert safe_evidence(raw) is None
+    assert safe_evidence({"nested": [raw]}) is None
+    assert assess(raw, ART_ASSET_PROMPT, ROLE, VERSION)[0] is None
+    assert repair_plan(raw, ART_ASSET_PROMPT, ROLE, VERSION) is None
+
+
+def test_bracketed_stage_directions_are_not_json_envelopes():
+    script = {"script": "[夜晚] 火车进站。"}
+    assert safe_evidence(script) == script

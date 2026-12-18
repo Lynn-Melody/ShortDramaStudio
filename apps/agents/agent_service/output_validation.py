@@ -19,13 +19,10 @@ _JSON_TYPES = {dict: "object", list: "array", str: "string", int: "integer",
                float: "number", bool: "boolean", type(None): "null"}
 
 
-_CREDENTIAL = re.compile(r'(?i)["\'](?:' + "|".join(map(re.escape, SECRET_KEYS)) + r')["\']\s*:')
-
-
 def safe_evidence(raw):
     """Mask credentials inside serialized JSON too, preserving unchanged text verbatim."""
     try:
-        value = _clean(raw)
+        value = _clean(raw, root=True)
         # PostgreSQL JSONB cannot store non-finite numbers or lone surrogates.
         json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
         return value
@@ -33,7 +30,7 @@ def safe_evidence(raw):
         return None
 
 
-def _clean(raw):
+def _clean(raw, *, root=False):
     if isinstance(raw, dict):
         return {
             redact(key): "[redacted]" if key.lower() in SECRET_KEYS else _clean(item)
@@ -47,8 +44,13 @@ def _clean(raw):
             decoded = json.loads(raw, object_pairs_hook=_unique_object)
         except (ValueError, RecursionError):
             # Truncated or duplicate-key JSON cannot be safely reserialized.
-            return "[redacted malformed JSON]" if _CREDENTIAL.search(raw) else value
+            # Preserve ordinary stage directions such as [夜晚] while discarding
+            # malformed envelopes and embedded objects, including escaped keys.
+            if root or "{" in raw:
+                raise
+            return value
         cleaned = _clean(decoded)
+        json.dumps(cleaned, ensure_ascii=False, allow_nan=False).encode("utf-8")
         if decoded != cleaned:
             return json.dumps(cleaned, ensure_ascii=False)
     return value
@@ -146,6 +148,8 @@ def _local_value(raw, schema, role, version):
         if not isinstance(decoded, dict):
             return value
         value = _normalized(decoded, schema, role, version)
+        if not isinstance(value, dict):
+            return None
     if (set(value) == {"data"} and isinstance(value["data"], dict) and not validator.is_valid(value)
             and "data" not in schema.get("properties", {})):
         value = _normalized(value["data"], schema, role, version)
