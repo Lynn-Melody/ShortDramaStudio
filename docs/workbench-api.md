@@ -30,7 +30,17 @@
 - `GET /projects/{projectId}/tasks` 用于「定位运行」和「定位超时」，可按 `state`、`blocked` 和 `taskType` 筛选，每项的 `path` 是从根开始的祖先 ID。超时任务不在当前视图时，以 `path` 的末项为根打开子树。
 - `GET /projects/{projectId}/tasks/{taskId}` 返回状态和祖先路径，以及 `dependencies` 和当前 `waits` 是否满足、`retryAt`、当前和最近 20 次执行。失败执行带 `errorCode` 和 `message`，超时执行的 `outcome` 为 `expired`。`outputCount` 是该任务实际产出的素材版本数，用于「查看 N 个产出」。
 - `canRetry` 为真时显示「重试」，此时任务处于失败阻塞（`waiting` 且 `blockedReason` 非空）或 `timed_out`。`providerCheckPending` 为真时显示「待核查供应商任务」，`blockedReason` 为 `provider_jobs_unverified`。
-- `POST /projects/{projectId}/tasks/{taskId}/retry` 清除阻塞并重置自动重试计数，返回更新后的详情。等待供应商核查时返回 409 `provider_check_pending`；正常等待、运行或完成时返回 409 `retry_unavailable`。重试后任务回到等待，项目处于运行时由 Worker 重新派发，新执行出现在 `executions` 首项。
+- `POST /projects/{projectId}/tasks/{taskId}/retry` 清除阻塞并重置自动重试计数，返回更新后的详情。等待供应商核查时返回 409 `provider_check_pending`；等待人工审核时返回 409 `review_pending`；正常等待、运行或完成时返回 409 `retry_unavailable`。重试后任务回到等待，项目处于运行时由 Worker 重新派发，新执行出现在 `executions` 首项。
+
+## 人工审核
+
+审核接口跨项目，挂在 `/api/v1/reviews` 下。规则见[人工审核设计](human-review-design.md)。
+
+- `GET /reviews/summary` 返回 `pendingCount`、`overdueCount` 和 `remindAfterSeconds`，供顶栏角标轮询。待审时长达到 `STUDIO_REVIEW_REMIND_AFTER` 秒即为超时待审。
+- `GET /reviews` 列出仍挂起任务的待审项，按创建时间正序，可按 `projectId` 和 `kind` 筛选，游标分页。`kind` 为 `series_story`、`character_front` 或 `image_review_override`。
+- `GET /reviews/{reviewId}` 返回详情、`allowedDecisions` 和会产生新费用的 `costlyDecisions`。候选图以 `image.url` 临时签名地址提供。`state` 为 `superseded` 表示审核对象已不再挂起任务。`projectPaused` 为真时，结论会保存，项目继续后才派发。
+- `POST /reviews/{reviewId}/decision` 提交 `decision` 和 `comment`，成功返回 204。重复提交相同结论也返回 204。409 的 `code` 见 OpenAPI。
+- 项目摘要的 `reviewPendingCount`、项目详情的 `humanReview`、任务节点的 `reviewPending`、任务详情的 `reviewId` 和任务列表的 `reviewPending` 筛选用于项目工作区定位。挂起任务重试返回 409 `review_pending`。
 
 ## 素材库与交付
 

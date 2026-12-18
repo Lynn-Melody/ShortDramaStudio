@@ -34,6 +34,10 @@ Worker 需配置 `STUDIO_MINIMAX_API_KEY`。
 
 全剧编剧为有台词的角色填写 `voiceDescription`。角色的 `name` 是采用记录中的标识，在同一全剧规划内保持唯一。Worker 调用国内版 MiniMax 音色设计接口，每轮以同一段台词生成两条 MP3，逐条存入私有对象存储，再一起发布候选。制片在任务的产出面板试听后采用一条，或退回本轮并用现有重试操作生成下一批。全局素材任务的 `voices` 记录角色名和确切的音频素材版本，历史音频版本可继续用作分镜带声直出的参考。 [MiniMax 音色设计接口](https://platform.minimax.cn/docs/api-reference/voice-design-design)
 
+## 人工审核
+
+在 `.env` 用 `STUDIO_HUMAN_REVIEW` 列出新项目启用的审核节点，例如 `seriesStory,characterFront,aiReviewOverride`，默认为空，并重建 API 容器。平台在创建项目时保存 `humanReview`，旧项目缺少此字段时全部关闭。`STUDIO_REVIEW_REMIND_AFTER` 设置超时待审的秒数，默认 7200。节点规则见[人工审核设计](human-review-design.md)。
+
 ## 分镜带声直出
 
 默认启用视频模型自检。需要跳过视频模型自检时，在 `.env` 设置 `STUDIO_VIDEO_SELF_CHECK=0`，并重建 API 和 Agent 服务容器。两者必须使用相同设置。视频制作可选支持图片输入的模型。平台在创建项目时保存 `videoSelfCheck`，旧项目缺少此字段时仍要求自检。调整模型时请确保它仍能处理在途项目。
