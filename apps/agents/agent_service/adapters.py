@@ -5,9 +5,8 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
-from jsonschema import Draft202012Validator
-from referencing.exceptions import Unresolvable
 
+from .output_validation import assess
 from .redact import redact
 from .transport import exchange
 
@@ -16,7 +15,7 @@ from .transport import exchange
 class Evidence:
     state: str
     job_id: str = ""
-    result: dict | None = None
+    result: object = None
     usage: dict | None = None
 
 
@@ -92,7 +91,7 @@ class HttpAdapter:
             if status == "pending" and job:
                 return Evidence("submitted", job, usage=usage)
             if status == "completed":
-                return Evidence("completed", job, result if isinstance(result, dict) else None, usage)
+                return Evidence("completed", job, result, usage)
             if status == "rejected":
                 return Evidence("rejected", job, usage=usage)
             return Evidence("unknown", job)
@@ -105,10 +104,4 @@ def adapter_for(model):
 
 
 def validated_result(evidence, schema):
-    value = redact(evidence.result)
-    if not isinstance(value, dict):
-        return None
-    try:
-        return value if Draft202012Validator(schema).is_valid(value) else None
-    except (Unresolvable, RecursionError):
-        return None
+    return assess(evidence.result, schema, "", "")[0]

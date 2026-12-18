@@ -397,8 +397,10 @@ def advance_image_agent(request, checkpoint, agent_request, *, result_key, step_
         return {**checkpoint, run_key: str(run["id"])}
     run = agent_request("GET", f"{path}/{checkpoint[run_key]}", request, params=scope)
     if run["status"] in ("failed", "expired"):
-        if failure and (run.get("error") or {}).get("code") == "invalid_model_output":
-            return Failed(failure.error_code, failure.message + "返回结果不符合格式。")
+        error = run.get("error") or {}
+        if error.get("code") == "invalid_model_output":
+            prefix = failure.message if failure else "制作步骤未完成。"
+            return Failed(failure.error_code if failure else error_code, prefix + error["detail"][:500])
         if failure:
             return failure
         return Failed(error_code, "The image Agent did not complete.")
