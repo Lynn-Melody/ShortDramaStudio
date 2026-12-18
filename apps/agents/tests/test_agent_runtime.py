@@ -1106,3 +1106,10 @@ def test_retry_maps_only_the_same_sessions_replayed_draft(harness, change):
         assert not Run.objects.get(pk=result["id"]).attempts.exists()
     else:
         assert result["status"] == "queued"
+
+
+def test_the_art_director_prompt_keeps_features_visible_at_the_target_scale():
+    # Pinned on its own, so a version or wording rollback fails here even if other tests track the constant.
+    assert art_director.PROMPT_VERSION == "art-director-v2"
+    assert "肉眼可辨的特征" in art_director.ROLE and "不自造毫米、厘米、角度、百分比、色号、色温等精确数值" in art_director.ROLE
+    assert "刻字" in art_director.ROLE and "不写距离、角度和偏移量" in art_director.STEPS["series-plan-art-v2"]

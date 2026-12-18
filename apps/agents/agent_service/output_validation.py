@@ -186,12 +186,24 @@ def _edit_distance(left, right):
     return previous[-1]
 
 
+# Trailing parts whose meaning a value cannot show: an identifier or a unit. A rename may not add, drop or change
+# one, so 5 in estimatedDurationS never becomes 5 milliseconds, and locationId never becomes location.
+_MEANINGFUL_SUFFIX = re.compile(
+    r"(?<=[a-z])(?:Ids?|Ms|Us|Ns|S|Sec|Secs|Seconds|Min|Mins|Minutes|H|Hours|Px|Pct|Percent|Deg|Cm|Mm)$",
+)
+
+
+def _suffix(name):
+    match = _MEANINGFUL_SUFFIX.search(name)
+    return match.group(0).casefold() if match else ""
+
+
 def _misspelling(key, name):
     # Same leading letters and at most two edits; unrelated words such as allocation/location differ early.
+    if _suffix(key) != _suffix(name):
+        return False
     key, name = key.casefold(), name.casefold()
     longer, shorter = (key, name) if len(key) >= len(name) else (name, key)
-    if longer.startswith(shorter) and longer[len(shorter):] in ("id", "ids"):
-        return False  # locationId names an identifier, not the location text.
     return (len(shorter) >= 6 and key[:3] == name[:3] and len(longer) - len(shorter) <= 2
             and _edit_distance(key, name) <= 2)
 

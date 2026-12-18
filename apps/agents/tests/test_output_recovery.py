@@ -86,6 +86,29 @@ def test_words_that_only_resemble_a_field_are_not_renamed(wrong, right):
     assert assess({"decision": "revise", "issues": [issue]}, schema, "image_reviewer", "global-image-review-v2")[0] is None
 
 
+@pytest.mark.parametrize("wrong", ["estimatedDurationS", "estimatedDuration", "estimatedDurationSec"])
+def test_a_rename_never_adds_drops_or_changes_a_unit(wrong):
+    # 5 seconds must not become 5 milliseconds: the unit is meaning a value cannot show.
+    schema = record(estimatedDurationMs=TEXT, sourceOutMs=TEXT)
+    assert assess({wrong: "5", "sourceOutMs": "1"}, schema, "director", "test-v1")[0] is None
+    assert assess({"estimatedDurationMs": "5", "sourceOutMS": "1"}, schema, "director", "test-v1")[0] is None
+    # A misspelling that keeps the unit is still corrected.
+    assert assess({"estimatedDuratonMs": "5", "sourceOutMs": "1"}, schema, "director", "test-v1") == (
+        {"estimatedDurationMs": "5", "sourceOutMs": "1"}, "",
+    )
+
+
+def test_the_director_contract_keeps_its_millisecond_fields():
+    schema = ROLE_VERSIONS["director"]["episode-breakdown-v4"]
+    shot_schema = schema["properties"]["shots"]["items"]
+    assert "estimatedDurationMs" in shot_schema["properties"]
+    from agent_service.output_validation import _misspelling
+    assert not _misspelling("estimatedDurationS", "estimatedDurationMs")
+    assert not _misspelling("estimatedDuration", "estimatedDurationMs")
+    assert not _misspelling("sourceOutSec", "sourceOutMs")
+    assert _misspelling("estimatedDuratonMs", "estimatedDurationMs")
+
+
 def test_field_names_are_matched_within_their_own_object():
     asset = record(assetKey=TEXT, title=TEXT)
     schema = record(assets=items(asset), episode=record(assetKeys=items(TEXT), summary=TEXT))
