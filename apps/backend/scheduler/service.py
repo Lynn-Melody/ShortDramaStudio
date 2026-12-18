@@ -12,13 +12,15 @@ from django.db.models.functions import Greatest, Now
 
 from .locks import try_local_lease_lock
 from .models import ChildSlot, Dependency, Dispatch, DispatchKind, Execution, ExecutionState, Schedule, Task, TaskState, TaskWait
-from .tasks import BaseTask, Child, Completed, Failed, InvokeWorkflow, PlanError, TaskRef, WaitForChildren
+from .tasks import AwaitReview, BaseTask, Child, Completed, Failed, InvokeWorkflow, PlanError, TaskRef, WaitForChildren
 
 
 logger = logging.getLogger(__name__)
 LIVE = (ExecutionState.QUEUED, ExecutionState.ACCEPTED)
 PROVIDER_CHECK = "provider_jobs_unverified"
 INVALID_WORKFLOW_RESULT = "invalid_workflow_result"
+REVIEW_PENDING = "review_pending"
+WORKFLOW_RESUME = "workflowResume"
 
 
 class StateConflict(ValueError):
@@ -200,7 +202,7 @@ class Scheduler:
                 kind &= Q(running_peers__isnull=True) | Q(running_peers__lt=limit)
             eligible_type |= kind
         return (
-            Task.objects.filter(state=TaskState.WAITING, blocked_reason="")
+            Task.objects.filter(state=TaskState.WAITING, blocked_reason="", hold_reason="")
             .filter(Q(retry_at__isnull=True) | Q(retry_at__lte=Now()))
             .filter(
                 ~Exists(dependencies.exclude(prerequisite__state=TaskState.COMPLETED)),
@@ -400,6 +402,8 @@ class Scheduler:
     def retry(self, schedule_id, task_id):
         Schedule.objects.select_for_update().get(pk=schedule_id)
         task = Task.objects.get(pk=task_id, schedule_id=schedule_id)
+        if task.hold_reason:
+            raise StateConflict(REVIEW_PENDING)
         if task.blocked_reason == PROVIDER_CHECK:
             raise StateConflict("Verify the workflow and provider activity before retrying")
         if task.state != TaskState.TIMED_OUT and not (task.state == TaskState.WAITING and task.blocked_reason):
@@ -518,11 +522,15 @@ class Scheduler:
             elif isinstance(outcome, InvokeWorkflow):
                 if not _valid_key(outcome.name):
                     raise PlanError("Invalid workflow name")
+                payload = {"name": outcome.name, "input": _json_object(outcome.input)}
+                if outcome.managed and WORKFLOW_RESUME in task.checkpoint:
+                    # Executions after a review hold, including manual retries, continue where it suspended.
+                    payload["checkpoint"] = task.checkpoint[WORKFLOW_RESUME]
                 Dispatch.objects.create(
                     execution=execution,
                     kind=DispatchKind.MANAGED if outcome.managed else DispatchKind.WORKFLOW,
                     available_at=now,
-                    payload={"name": outcome.name, "input": _json_object(outcome.input)},
+                    payload=payload,
                 )
             else:
                 raise PlanError("Unknown task outcome")
@@ -697,6 +705,74 @@ class Scheduler:
             if managed is not None:
                 self._deliver(managed, now)
             return "applied"
+
+    def submit_workflow_hold(self, execution_id, outcome, *, managed_lease):
+        """Suspend a managed workflow for a person's decision.
+
+        The current execution succeeds, the workflow checkpoint moves to the task,
+        and the task waits with ``hold_reason`` until ``release_hold``. Provider
+        requests must already be settled, so a held task never needs a provider check.
+        """
+        if not isinstance(outcome, AwaitReview):
+            raise PlanError("A hold requires an AwaitReview outcome")
+        if not _valid_key(outcome.reason):
+            raise PlanError("Invalid hold reason")
+        execution = Execution.objects.select_related("task").get(pk=execution_id)
+        task_class = self.registry.resolve(execution.task.task_type, execution.task.definition_version)
+        with transaction.atomic():
+            execution = self._locked_execution(execution_id)
+            status = self._workflow_result_status(execution, outcome)
+            if status is not None:
+                return status
+            managed = execution.dispatches.filter(kind=DispatchKind.MANAGED).first()
+            now = _clock()
+            if managed is None or not self._leased(managed, managed_lease) or now >= managed.lease_until:
+                return "not_accepted"
+            if execution.deadline_at <= now:
+                self._expire(execution, now)
+                return "expired"
+            unsettled = (
+                (execution.provider_requests_reserved or execution.provider_jobs)
+                and execution.provider_jobs_checked_at is None
+            )
+            try:
+                if task_class.hold_handler is None:
+                    raise PlanError("This task type cannot hold for review")
+                if unsettled:
+                    raise PlanError("Provider requests must be settled before a hold")
+                checkpoint = _json_object(outcome.checkpoint)
+                review = _json_object(outcome.review)
+                with transaction.atomic():
+                    task_class.hold_handler(execution, review)
+            except PlanError:
+                logger.exception("Workflow hold rejected", extra={"execution_id": execution.id, "task_id": execution.task_id})
+                self._fail(execution, Failed(INVALID_WORKFLOW_RESULT, "The workflow requested an invalid review hold"),
+                           now, retryable=False)
+                self._deliver(managed, now)
+                return "applied"
+            task = execution.task
+            self._end(execution, ExecutionState.SUCCEEDED, {"outcome": "awaiting_review", "reason": outcome.reason}, now)
+            task.checkpoint = {**task.checkpoint, WORKFLOW_RESUME: checkpoint}
+            task.state, task.hold_reason, task.retry_at = TaskState.WAITING, outcome.reason, None
+            task.waiting_since, task.attempt_count = now, 0
+            task.save(update_fields=["checkpoint", "state", "hold_reason", "retry_at", "waiting_since", "attempt_count"])
+            self._deliver(managed, now)
+            logger.info("Task held for review", extra={"project_id": task.schedule_id, "task_id": task.id,
+                                                       "execution_id": execution.id})
+            return "applied"
+
+    @transaction.atomic
+    def release_hold(self, schedule_id, task_id, *, execution_id):
+        """Make a held task claimable again. Only the execution that suspended it can be released."""
+        Schedule.objects.select_for_update().get(pk=schedule_id)
+        task = Task.objects.get(pk=task_id, schedule_id=schedule_id)
+        if (not task.hold_reason or task.state != TaskState.WAITING
+                or task.current_execution_id is None or str(task.current_execution_id) != str(execution_id)):
+            raise StateConflict("The task is not held by this execution")
+        task.hold_reason, task.retry_at, task.attempt_count = "", None, 0
+        task.waiting_since = _clock()
+        task.save(update_fields=["hold_reason", "retry_at", "attempt_count", "waiting_since"])
+        return task
 
     def _map_workflow_result(self, execution, outcome):
         # A worker with an incomplete registry or unavailable database cannot decide the result.

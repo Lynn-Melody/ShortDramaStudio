@@ -69,6 +69,19 @@ class InvokeWorkflow:
 Outcome = WaitForChildren | Completed | Failed | InvokeWorkflow
 
 
+@dataclass(frozen=True)
+class AwaitReview:
+    """A managed workflow step that parks its task until a person decides.
+
+    ``checkpoint`` resumes the workflow on the task's next execution. ``review`` is
+    handed to the task class's ``hold_handler`` inside the suspending transaction.
+    """
+
+    checkpoint: dict
+    review: dict
+    reason: str = "human_review"
+
+
 class BaseTask(ABC):
     task_type: str
     definition_version = "1"
@@ -78,6 +91,8 @@ class BaseTask(ABC):
     # Optional database-only handler called inside workflow completion's transaction.
     workflow_completion_handler = None
     local_completion_handler = None
+    # Optional database-only handler called when a managed workflow suspends for review.
+    hold_handler = None
 
     def __init__(self, input, *, checkpoint=None, parent=None, child_outputs=None, dependency_outputs=None):
         self.input = deepcopy(input)

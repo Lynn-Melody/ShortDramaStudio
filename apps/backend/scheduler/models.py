@@ -47,6 +47,8 @@ class Task(models.Model):
     output = models.JSONField(null=True)
     state = models.CharField(max_length=12, choices=TaskState, default=TaskState.WAITING)
     blocked_reason = models.CharField(max_length=100, blank=True, default="")
+    # A held task waits for an external decision; it is neither failed nor claimable.
+    hold_reason = models.CharField(max_length=100, blank=True, default="")
     completion_reason = models.CharField(max_length=200, blank=True, default="")
     progress = models.DecimalField(max_digits=29, decimal_places=28, default=0)
     current_execution = models.ForeignKey("Execution", on_delete=models.SET_NULL, null=True, related_name="+")
