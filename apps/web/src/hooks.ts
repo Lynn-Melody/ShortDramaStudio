@@ -33,3 +33,10 @@ export function useReducedMotion() {
   }, [])
   return reduced
 }
+
+/** The review badge and queue are checked every 30 s while the page is visible, whichever workspace is open. */
+export const REVIEW_POLL_MS = 30000
+
+export function useReviewPollInterval(workspaceVisible = true) {
+  return useDocumentVisible() && workspaceVisible ? REVIEW_POLL_MS : false
+}

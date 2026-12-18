@@ -7,6 +7,23 @@ export const STATE_LABELS: Record<TaskState, string> = {
   completed: '完成',
 }
 
+/** A task held for human review keeps its scheduler state (waiting) but is shown with its own purple state. */
+export const REVIEW_PENDING_LABEL = '待审核'
+
+export function taskStateClass(task: { state: TaskState; reviewPending: boolean }) {
+  return task.reviewPending ? 'review-pending' : task.state.replace('_', '-')
+}
+
+export function taskStateLabel(task: { state: TaskState; reviewPending: boolean }) {
+  return task.reviewPending ? REVIEW_PENDING_LABEL : STATE_LABELS[task.state]
+}
+
+/** The ancestor whose subtree shows the task: its direct parent, or null for a root task. */
+export function locateParent(path: readonly (string | { id: string })[]) {
+  const last = path.at(-1)
+  return last === undefined ? null : typeof last === 'string' ? last : last.id
+}
+
 export const PROJECT_STATUS: Record<ProjectSummary['status'], { label: string; tone: TaskState }> = {
   running: { label: '运行中', tone: 'running' },
   paused: { label: '已暂停', tone: 'waiting' },

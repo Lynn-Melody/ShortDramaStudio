@@ -7,7 +7,10 @@ import { AssetLibrary } from './AssetLibrary'
 import { api, ApiError, type ProjectDetail, type ProjectSummary, rememberCsrf, type Session } from './api'
 import { usePollInterval, ViewVisible } from './hooks'
 import { percent, PROJECT_STATUS, projectControl, projectNotes, storedTheme, type Theme, THEME_KEY } from './model'
-import { TaskTree } from './TaskTree'
+import { type LocateRequest, TaskTree } from './TaskTree'
+import { useReviewSummary } from './review/queries'
+import { badgeText, badgeTone } from './review/reviewModel'
+import { type ReviewTarget, ReviewWorkspace } from './review/ReviewWorkspace'
 
 export function App() {
   const client = useQueryClient()
@@ -44,6 +47,7 @@ export function App() {
           <nav className="studio-nav" aria-label="工作区">
             <button type="button" aria-pressed={view === 'projects'} onClick={() => setView('projects')}>项目</button>
             <button type="button" aria-pressed={view === 'agents'} onClick={() => setView('agents')}>Agent 管理</button>
+            <ReviewNavButton view={view} onSelect={() => setView('reviews')} />
           </nav>
         )}
         <div className="header-actions">
@@ -68,25 +72,55 @@ export function App() {
       {session.isPending && <p className="splash" role="status">正在连接 API</p>}
       {session.isError && <p className="splash" role="alert">API 暂不可用</p>}
       {session.data && !session.data.authenticated && <Login onSignedIn={signedIn} />}
-      {session.data?.authenticated && <Workspaces view={view} />}
+      {session.data?.authenticated && <Workspaces view={view} setView={setView} />}
     </>
   )
 }
 
-type View = 'projects' | 'agents'
+type View = 'projects' | 'agents' | 'reviews'
 
-/** Both workspaces stay mounted once opened so each keeps its selections and place; hidden ones stop polling. */
-function Workspaces({ view }: { view: View }) {
+/** The review count is polled for the badge whichever workspace is open; overdue reviews get a highlighted style. */
+function ReviewNavButton({ view, onSelect }: { view: View; onSelect: () => void }) {
+  const summary = useReviewSummary().data
+  const tone = badgeTone(summary)
+  const label = tone === 'none' ? '审核'
+    : `审核，${summary!.pendingCount} 项待审${tone === 'overdue' ? `，${summary!.overdueCount} 项已超时` : ''}`
+  return (
+    <button type="button" aria-pressed={view === 'reviews'} aria-label={label} onClick={onSelect}>
+      审核
+      {tone !== 'none' && <span className={`nav-badge ${tone}`} aria-hidden="true">{badgeText(summary!.pendingCount)}</span>}
+    </button>
+  )
+}
+
+/** All workspaces stay mounted once opened so each keeps its selections and place; hidden ones stop polling. */
+function Workspaces({ view, setView }: { view: View; setView: (view: View) => void }) {
   const [agentsOpened, setAgentsOpened] = useState(view === 'agents')
+  const [reviewsOpened, setReviewsOpened] = useState(view === 'reviews')
+  const [locate, setLocate] = useState<LocateRequest | null>(null)
+  const [reviewTarget, setReviewTarget] = useState<ReviewTarget | null>(null)
+  const nonce = useRef(0)
   useEffect(() => {
     if (view === 'agents') setAgentsOpened(true)
+    if (view === 'reviews') setReviewsOpened(true)
   }, [view])
   return (
     <>
       <ViewVisible.Provider value={view === 'projects'}>
-        <Workbench hidden={view !== 'projects'} />
+        <Workbench hidden={view !== 'projects'} locate={locate}
+          onLocated={done => setLocate(current => (current?.nonce === done ? null : current))}
+          onOpenReview={id => {
+            setReviewTarget({ id, nonce: ++nonce.current })
+            setView('reviews')
+          }} />
       </ViewVisible.Provider>
       {(agentsOpened || view === 'agents') && <AgentWorkspace visible={view === 'agents'} />}
+      {(reviewsOpened || view === 'reviews') && (
+        <ReviewWorkspace visible={view === 'reviews'} target={reviewTarget} onLocate={(projectId, taskId) => {
+          setLocate({ projectId, taskId, nonce: ++nonce.current })
+          setView('projects')
+        }} />
+      )}
     </>
   )
 }
@@ -115,7 +149,12 @@ function Login({ onSignedIn }: { onSignedIn: (session: Session) => void }) {
   )
 }
 
-function Workbench({ hidden }: { hidden: boolean }) {
+function Workbench({ hidden, locate, onLocated, onOpenReview }: {
+  hidden: boolean
+  locate: LocateRequest | null
+  onLocated: (nonce: number) => void
+  onOpenReview: (reviewId: string) => void
+}) {
   const client = useQueryClient()
   const interval = usePollInterval()
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -136,6 +175,13 @@ function Workbench({ hidden }: { hidden: boolean }) {
     enabled: activeId !== null,
     refetchInterval: interval,
   })
+
+  // A locate request from the review workspace selects its project; the task tree then opens the task's subtree.
+  useEffect(() => {
+    if (!locate) return
+    setSelectedId(locate.projectId)
+    setOutput(null)
+  }, [locate])
 
   const select = (id: string) => {
     setSelectedId(id)
@@ -168,7 +214,8 @@ function Workbench({ hidden }: { hidden: boolean }) {
           <section className="production" aria-label="项目制作">
             <ProjectHeader project={project.data} />
             <ReactFlowProvider key={project.data.id}>
-              <TaskTree project={project.data} onShowOutputs={setOutput} />
+              <TaskTree project={project.data} onShowOutputs={setOutput} locate={locate} onLocated={onLocated}
+                onOpenReview={onOpenReview} />
             </ReactFlowProvider>
           </section>
           <AssetLibrary key={project.data.id} project={project.data} output={output}
@@ -196,6 +243,7 @@ function ProjectItem({ project, selected, onSelect }: {
       <span className="project-name">{project.name}</span>
       <span className="project-meta">
         <span className={`state ${status.tone.replace('_', '-')}`}>{status.label}</span>
+        {project.reviewPendingCount > 0 && <span className="review-count-chip">待审 {project.reviewPendingCount}</span>}
         <span>{percent(project.progress)}%</span>
       </span>
     </button>
