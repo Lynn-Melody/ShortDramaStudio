@@ -659,6 +659,14 @@ def test_image_review_issues_must_cite_an_approved_check(criterion, repaired, se
     ("墙面色号为RAL-1000", "墙面色号为RAL 1000", False),
     ("墙面颜色为RAL 1000", "墙面色号为RAL-1000", False),
     ("睡袍色号为Pantone 19-4025", "睡袍为Pantone 19-4025灰蓝", False),
+    # Colour codes, sizes and colour temperatures never stand in for each other.
+    ("墙面色号为2700K", "灯光色温为2700K", True),
+    ("灯光色温为2700K", "墙面色号为2700K", True),
+    ("墙面色号为120CM", "门框宽度为120cm", True),
+    # Whitespace never hides an engraving.
+    ("银戒内圈 刻平安", "她戴着一枚银戒", True),
+    ("铜牌刻 有姓名", "铜牌表面光滑", True),
+    ("银戒刻\n着平安", "银戒表面光滑", True),
 ])
 def test_unverifiable_check_needs_the_idea_to_state_the_exact_value(check, idea, dropped):
     assert unverifiable_check(check, idea) is dropped

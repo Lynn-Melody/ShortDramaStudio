@@ -638,16 +638,17 @@ def _precision_tokens(text):
             tokens.add(_number(match.group(1)) + _UNIT_ALIASES.get(match.group(2), match.group(2).casefold()))
         elif match.group(3):
             tokens.add(f"{_number(match.group(3))}:{_number(match.group(4))}")
-        elif match.group(5):
-            tokens.add(_code(match.group(5)))
         else:
-            tokens.add(_code(match.group()))
+            # Colour codes keep their own namespace, so 色号2700K never matches a 2700K colour temperature.
+            tokens.add("色号:" + _code(match.group(5) or match.group()))
     return tokens
 
 
 def unverifiable_check(check, idea):
     """Whether a check demands an engraving, or a precise value that the Idea never specified."""
-    return bool(_ENGRAVING.search(check)) or not _precision_tokens(check) <= _precision_tokens(idea)
+    if _ENGRAVING.search(re.sub(r"\s+", "", check)):
+        return True
+    return not _precision_tokens(check) <= _precision_tokens(idea)
 
 
 def without_unverifiable_checks(draft, idea):
