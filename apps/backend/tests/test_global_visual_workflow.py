@@ -640,6 +640,17 @@ def test_image_review_issues_must_cite_an_approved_check(criterion, repaired, se
     ("戒指内圈刻着幸福", "戒指内圈刻着平安", True),
     ("量杯刻度清晰可见", "", False),
     ("她刻意避开猫眼", "", False),
+    ("墙面色号为RAL 2000", "墙面色号为RAL 1000", True),
+    ("墙面色号为Pantone 300", "墙面色号为Pantone 186", True),
+    ("墙面颜色编号为RAL 2000", "墙面颜色编号为RAL 1000", True),
+    ("墙面色号为RAL 1000", "墙面色号为 RAL 1000", False),
+    ("零件长度1.2345678901234567890123456789012mm", "零件长度1.2345678901234567890123456789011mm", True),
+    ("零件长度007mm", "零件长度7mm", False),
+    ("戒指内圈刻着平安", "戒指内圈刻着平安喜乐", True),
+    ("戒指内圈刻着幸福", "戒指内圈刻着幸福美满", True),
+    ("银戒内圈刻着“平安，幸福”", "银戒内圈刻着“平安，喜乐”", True),
+    ("银戒内圈刻着“A,C”", "银戒内圈刻着“A,B”", True),
+    ("银戒内圈刻着‘平安，喜乐’", "银戒内圈刻着“平安，喜乐”。", False),
 ])
 def test_unverifiable_check_needs_the_idea_to_state_the_exact_value(check, idea, dropped):
     assert unverifiable_check(check, idea) is dropped

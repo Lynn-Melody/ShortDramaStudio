@@ -3,7 +3,6 @@
 import json
 import re
 from base64 import b64encode
-from decimal import Decimal
 from difflib import SequenceMatcher
 from contextlib import closing
 from io import BytesIO
@@ -609,15 +608,16 @@ _UNIT = r"mm|cm|m(?![a-z])|毫米|厘米|公分|米|°|度|%|％|k(?![a-z])|px|k
 _PRECISION_TOKEN = re.compile(
     rf"(?<![\d.])(\d+(?:\.\d+)?)\s*({_UNIT})"
     r"|(?<![\d.])(\d+(?:\.\d+)?)\s*[:：比]\s*(\d+(?:\.\d+)?)(?![\d.])"
-    r"|(色号|色值|颜色编号)\s*[:：为是]?\s*([0-9a-z][0-9a-z-]*)"
-    r"|pantone\s*[0-9a-z-]*|ral\s*\d+|#[0-9a-f]{6}(?![0-9a-f])|l\s*\*\s*a\s*\*\s*b|(?<![a-z])cie(?![a-z])",
+    # Named systems first, so 色号为RAL 1000 keeps its full code.
+    r"|pantone\s*[0-9a-z-]*|ral\s*\d+|#[0-9a-f]{6}(?![0-9a-f])|l\s*\*\s*a\s*\*\s*b|(?<![a-z])cie(?![a-z])"
+    r"|(色号|色值|颜色编号)\s*[:：为是]?\s*(?!pantone|ral)([0-9a-z][0-9a-z-]*)",
     re.IGNORECASE,
 )
 _UNIT_ALIASES = {"毫米": "mm", "厘米": "cm", "公分": "cm", "米": "m", "度": "°", "％": "%", "公斤": "kg"}
 # 此刻、立刻 and similar time words are not engravings.
-_ENGRAVING = re.compile(r'(?<![此立时片顷即深一])刻(?:字|有|着|印|上|成|")|内圈刻')
+_ENGRAVING = re.compile(r'(?<![此立时片顷即深一])刻(?:字|有|着|印|上|成)+|(?<=内圈)刻|(?<![此立时片顷即深一])刻(?=")')
 _QUOTES = str.maketrans({mark: '"' for mark in "‘’'“”「」『』"})
-_CLAUSE_END = re.compile(r"[，。；、,;!?！？\n]")
+_CLAUSE_END = re.compile(r"[，。；、,;!?！？]|$")
 
 
 def _compact(text):
@@ -626,7 +626,9 @@ def _compact(text):
 
 def _number(text):
     # Exact decimal text, so 1.234561 and 1.234562 stay distinct while 1.20 equals 1.2.
-    return format(Decimal(text).normalize(), "f")
+    whole, _, fraction = text.partition(".")
+    fraction = fraction.rstrip("0")
+    return (whole.lstrip("0") or "0") + (f".{fraction}" if fraction else "")
 
 
 def _precision_tokens(text):
@@ -643,31 +645,26 @@ def _precision_tokens(text):
     return tokens
 
 
-def _engraving_clauses(text):
+def _engraved_texts(text):
+    """The full text after each engraving verb: a whole quotation, or the rest of the clause."""
     compact = _compact(text)
-    return [compact[match.start():(_CLAUSE_END.search(compact, match.end()) or re.search("$", compact)).start()]
-            for match in _ENGRAVING.finditer(compact)]
-
-
-def _states_engraving(clause, idea_clauses):
-    # The whole engraving clause must appear in one Idea clause, ending where that clause ends
-    # or before a non-alphanumeric character, so 刻着AB never borrows from 刻着ABCD.
-    for source in idea_clauses:
-        start = source.find(clause)
-        while start >= 0:
-            end = start + len(clause)
-            if end == len(source) or not source[end].isascii() or not source[end].isalnum():
-                return True
-            start = source.find(clause, start + 1)
-    return False
+    texts = []
+    for match in _ENGRAVING.finditer(compact):
+        rest = compact[match.end():]
+        if rest.startswith('"') and '"' in rest[1:]:
+            texts.append(rest[:rest.index('"', 1) + 1])
+        else:
+            texts.append(rest[:_CLAUSE_END.search(rest).start()])
+    return texts
 
 
 def unverifiable_check(check, idea):
     """Whether a check demands a precise value or engraving that the Idea never specified."""
     if not _precision_tokens(check) <= _precision_tokens(idea):
         return True
-    idea_clauses = _engraving_clauses(idea)
-    return any(not _states_engraving(clause, idea_clauses) for clause in _engraving_clauses(check))
+    # Engravings must repeat the Idea's engraved text exactly; anything else cannot be confirmed.
+    stated = set(_engraved_texts(idea))
+    return any(text not in stated for text in _engraved_texts(check))
 
 
 def without_unverifiable_checks(draft, idea):
