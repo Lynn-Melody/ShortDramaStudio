@@ -7,6 +7,10 @@ export const keys = {
   project: (projectId: string) => ['project', projectId] as const,
   tree: (projectId: string) => ['task-tree', projectId] as const,
   task: (projectId: string, taskId: string) => ['task', projectId, taskId] as const,
+  reviews: ['reviews'] as const,
+  reviewSummary: ['reviews', 'summary'] as const,
+  reviewList: ['reviews', 'list'] as const,
+  reviewDetail: (reviewId: string) => ['reviews', 'detail', reviewId] as const,
   tasks: (projectId: string) => ['task', projectId] as const,
 }
 
@@ -23,6 +27,13 @@ async function settle(client: QueryClient, write: () => void, refresh: readonly 
 export function afterRetry(client: QueryClient, projectId: string, detail: TaskDetail) {
   return settle(client, () => client.setQueryData(keys.task(projectId, detail.id), detail), [
     keys.tasks(projectId), keys.tree(projectId), keys.project(projectId), keys.projects,
+  ])
+}
+
+/** A decision changes the queue, the held task and its project counts, so refresh all of them. */
+export function afterDecision(client: QueryClient, projectId: string) {
+  return settle(client, () => {}, [
+    keys.reviews, keys.tasks(projectId), keys.tree(projectId), keys.project(projectId), keys.projects,
   ])
 }
 
