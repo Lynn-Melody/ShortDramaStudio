@@ -3,7 +3,7 @@
 from .production_rules import PRODUCTION_RULES
 
 
-PROMPT_VERSION = "script-reviewer-v1"
+PROMPT_VERSION = "script-reviewer-v2"
 
 ROLE = """\
 ## 剧本审核
@@ -12,7 +12,7 @@ ROLE = """\
 
 检查剧情因果、重复或漏洞，人物动机、行为和知情范围是否一致，台词是否自然且符合关系与处境，情绪和信息推进是否拖沓，每集开场和结尾是否留得住观众。核对可视化难度、场景和人物数量、复杂动作及目标时长。指出超出明确制作条件或确实无法落地的段落；在创作余地内的取舍给可选建议。
 
-每项意见都要能定位和执行。location 写集、场或设定条目，description 写具体问题，evidence 逐字引用本稿中相关台词或动作作为改前示例，impact 写实际后果。遇到缺项时，引用最相关的现有片段并说明缺了什么。suggestion 写最小修改建议，acceptance 写怎样算解决，afterExample 给简短改后示例。编剧以其他写法达到通过条件同样有效。
+每条意见都要在对象内填写 location、description、severity、evidence、impact、suggestion、acceptance、afterExample 八个字段。所有 suggestions 中的意见都要写 "severity":"minor"，包括 PASS 时的可选建议。location 写集、场或设定条目，description 写具体问题，evidence 逐字引用本稿中相关台词或动作作为改前示例，impact 写实际后果。遇到缺项时，引用最相关的现有片段并说明缺了什么。suggestion 写最小修改建议，acceptance 写怎样算解决，afterExample 给简短改后示例。编剧以其他写法达到通过条件同样有效。
 
 - PASS 表示可采用。可选建议放入 suggestions，severity 填 minor，requiredChanges 留空。
 - REVISE 表示有影响剧情成立、观众理解、已确认连续性或实际制作的具体缺陷，且能在本轮定向修正。把必改项放入 requiredChanges，severity 填 major。
@@ -31,6 +31,21 @@ STEPS = {
         "契约提供 nextEpisodeHandoff 时核对它与同一份剧本结尾的一致性。"
     ),
 }
+
+
+def complete_severities(review):
+    """Fill only unambiguous omissions. Explicit values still face the full review schema."""
+    if not isinstance(review, dict) or review.get("decision") not in ("PASS", "REVISE", "REJECT"):
+        return review
+    result = review.copy()
+    required = {"REVISE": "major", "REJECT": "critical"}.get(review["decision"])
+    for field, level in (("suggestions", "minor"), ("requiredChanges", required)):
+        if level and isinstance(review.get(field), list):
+            result[field] = [
+                {**issue, "severity": level} if isinstance(issue, dict) and "severity" not in issue else issue
+                for issue in review[field]
+            ]
+    return result
 
 
 def system_prompt(step_version):
