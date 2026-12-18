@@ -119,7 +119,8 @@ def decide(project, review_id, decision, comment="", *, scheduler=None):
 def pending():
     """Pending reviews still holding their task, oldest first."""
     return (
-        HumanReview.objects.filter(state=HumanReview.State.PENDING, task__hold_reason__gt="")
+        HumanReview.objects.filter(state=HumanReview.State.PENDING, task__hold_reason__gt="",
+                                   project__retired_at__isnull=True)
         .filter(task__current_execution_id=F("execution_id"))
         .select_related("project", "task").order_by("created_at", "pk")
     )

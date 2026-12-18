@@ -62,12 +62,12 @@
 | `GET /reviews/summary` | 返回 `pendingCount`、`overdueCount` 和 `remindAfterSeconds`，供顶栏角标轮询 |
 | `GET /reviews` | 待审列表，按创建时间正序，支持按 `projectId`、`kind` 筛选，使用游标分页。每项包含项目名、任务 ID、节点类型、标题、集号和镜号（如有）、人工轮次、创建时间和 `overdue` |
 | `GET /reviews/{reviewId}` | 审核详情。按节点类型返回稿件、候选图的临时读取地址、提示词、验收项、AI 意见和返工记录，以及 `allowedDecisions` |
-| `POST /reviews/{reviewId}/decision` | 提交 `decision` 和 `comment`。返回 409 时，`review_decided` 表示已有其他结论，`review_stale` 表示审核对象已过期 |
+| `POST /reviews/{reviewId}/decision` | 提交 `decision` 和 `comment`，成功返回 204。返回 409 时，`review_decided` 表示已有其他结论，`review_stale` 表示审核对象已过期，`review_decision_invalid`、`review_comment_required`、`review_comment_too_long` 表示结论或意见不合规 |
 
 现有接口也做相应调整：
 
 - 项目摘要增加 `reviewPendingCount`，项目详情增加 `humanReview` 配置。
-- 任务列表支持 `review=pending` 筛选，用于「定位待审」。
+- 任务列表支持 `reviewPending=true` 筛选，用于「定位待审」。
 - 任务树节点和任务详情增加 `reviewPending`，详情另带 `reviewId`。
 - 重试接口遇到挂起中的任务时，返回 409 `review_pending`。
 

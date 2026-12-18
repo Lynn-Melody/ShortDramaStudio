@@ -10,7 +10,8 @@ from scheduler.service import PROVIDER_CHECK, StateConflict
 from scheduler.worker import configured_scheduler
 from studio.pagination import Key, paginate
 
-from .models import Episode, Project, Shot
+from .human_review import NODES as REVIEW_NODES
+from .models import Episode, HumanReview, Project, Shot
 from .services import create_project
 
 
@@ -94,6 +95,7 @@ def projects():
         running_count=_count(Q(state=TaskState.RUNNING)),
         timed_out_count=_count(Q(state=TaskState.TIMED_OUT)),
         blocked_count=_count(Q(state=TaskState.WAITING) & ~Q(blocked_reason="")),
+        review_pending_count=_count(Q(state=TaskState.WAITING) & ~Q(hold_reason="")),
         current_episode_number=Subquery(current),
     )
 
@@ -137,6 +139,7 @@ def _summaries(projects):
         "runningCount": project.running_count,
         "timedOutCount": project.timed_out_count,
         "blockedCount": project.blocked_count,
+        "reviewPendingCount": project.review_pending_count,
     } for project in projects]
 
 
@@ -159,7 +162,13 @@ def project_detail(project):
             **({"characterDesigns": plan["characterDesigns"]} if "characterDesigns" in plan else {}),
         },
         "episodeCount": project.episodes.count(),
+        "humanReview": _review_settings(project),
     }
+
+
+def _review_settings(project):
+    frozen = Task.objects.filter(pk=project.root_id).values_list("input__humanReview", flat=True).first() or {}
+    return {node: bool(frozen.get(node)) for node in REVIEW_NODES}
 
 
 CREATE_LOCK_NAMESPACE = 0x5D05  # Two-key advisory locks do not share the scheduler's bigint key space.
@@ -272,7 +281,7 @@ def _nodes(queryset):
         slot_order=F("slot__id"),
         child_count=Coalesce(Subquery(bound), 0),
     ).values(
-        "pk", "parent_id", "task_type", "state", "blocked_reason", "progress", "child_total",
+        "pk", "parent_id", "task_type", "state", "blocked_reason", "hold_reason", "progress", "child_total",
         "episode_number", "shot_number", "asset_title", "slot_key", "slot_order", "child_count",
     )
 
@@ -297,6 +306,7 @@ def _node(row):
         "blockedReason": blocked,
         "canRetry": not pending and (failed or row["state"] == TaskState.TIMED_OUT),
         "providerCheckPending": pending,
+        "reviewPending": bool(row["hold_reason"]),
         "progress": float(row["progress"]),
         "childTotal": row["child_total"],
         "childCount": row["child_count"],
@@ -359,8 +369,10 @@ def task_tree(project, view, root_task_id=None):
     }
 
 
-def task_list(project, *, state=None, blocked=None, task_type=None, cursor, limit):
+def task_list(project, *, state=None, blocked=None, review=None, task_type=None, cursor, limit):
     tasks = _tasks(project)
+    if review is not None:
+        tasks = tasks.exclude(hold_reason="") if review else tasks.filter(hold_reason="")
     if state is not None:
         tasks = tasks.filter(state=state)
     if blocked is not None:
@@ -430,6 +442,9 @@ def task_detail(project, task_id, *, output_count):
         "executions": history,
         "executionCount": executions.count(),
         "outputCount": output_count(task.pk),
+        "reviewId": HumanReview.objects.filter(
+            task_id=task.pk, execution_id=task.current_execution_id, state=HumanReview.State.PENDING,
+        ).values_list("pk", flat=True).first() if row["hold_reason"] else None,
     }
 
 
@@ -442,6 +457,8 @@ def retry(project, task_id, *, output_count):
     with transaction.atomic():
         Schedule.objects.select_for_update().get(pk=project.pk)
         row = _task_row(project, task_id)
+        if row["hold_reason"]:
+            raise ActionConflict("review_pending", "The task is waiting for a human review decision.")
         if row["blocked_reason"] == PROVIDER_CHECK:
             raise ActionConflict(
                 "provider_check_pending", "The workflow and provider jobs must be verified before a retry.",

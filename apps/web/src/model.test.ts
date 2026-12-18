@@ -11,7 +11,8 @@ afterEach(() => vi.unstubAllGlobals())
 function node(id: string, parentId: string | null, state: TaskNode['state'] = 'waiting'): TaskNode {
   return {
     id, parentId, name: id, taskType: 'short_drama', state, slotKey: null, blockedReason: null, canRetry: false,
-    providerCheckPending: false, progress: 0, childTotal: 0, childCount: 0, episodeNumber: null, shotNumber: null,
+    providerCheckPending: false, reviewPending: false, progress: 0, childTotal: 0, childCount: 0, episodeNumber: null,
+    shotNumber: null,
   }
 }
 

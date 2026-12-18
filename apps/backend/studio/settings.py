@@ -86,6 +86,10 @@ SPECTACULAR_SETTINGS = {
         "AgentRunStatusEnum": "contracts.agent_management_v1.RUN_STATES",
         "AgentSessionStatusEnum": "contracts.agent_management_v1.SESSION_STATES",
         "DocumentKindEnum": "contracts.public_v1.DOCUMENT_KINDS",
+        "KindEnum": "contracts.public_v1.ASSET_KINDS",
+        "ReviewKindEnum": "contracts.public_v1.REVIEW_KINDS",
+        "ReviewDecisionEnum": "contracts.public_v1.REVIEW_DECISIONS",
+        "ReviewStateEnum": "contracts.public_v1.REVIEW_STATES",
     },
 }
 
