@@ -13,7 +13,7 @@ from rest_framework.test import APIClient
 
 from media.models import AssetVersion, ExecutionUpload
 from media.workflow_outputs import prepare_workflow_outputs
-from production.global_visual_workflow import scoped_recheck_issues
+from production.global_visual_workflow import scoped_recheck_issues, unverifiable_check
 from production.models import Project
 from production.seedream import SEEDREAM_MODEL, SEEDREAM_URL
 from production.tasks import GlobalAssets
@@ -591,6 +591,50 @@ def test_image_review_issues_must_cite_an_approved_check(criterion, repaired, se
     assert seedream == (["Approved plane.", "Repaired plane."] if repaired else ["Approved plane."])
     assert AssetVersion.objects.get().upload.slot == ("r1-prop" if repaired else "r0-prop")
     assert task.state == TaskState.COMPLETED and runtime.prompt_results == []
+
+
+@pytest.mark.parametrize(("check", "idea", "dropped"), [
+    ("左颊痣距鼻翼1.2cm", "林晚左颊有颗痣。", True),
+    ("左颊痣距鼻翼1.2 cm", "痣距鼻翼 1.2cm，是辨认关键。", False),
+    ("左肩高于右肩1mm", "", True),
+    ("正面站姿双脚微外八5°", "", True),
+    ("睡袍主色为Pantone 19-4025灰蓝", "灰蓝睡袍", True),
+    ("睡袍主色为 PANTONE 19-4025 灰蓝", "睡袍用 Pantone 19-4025。", False),
+    ("边缘暗角衰减至70%透明度", "", True),
+    ("灯光色温约2700K", "", True),
+    ("钥匙柄颜色为#A0B1C2", "", True),
+    ("左无名指银戒内圈刻‘LW·2021’", "她戴着一枚银戒。", True),
+    ("银戒内圈刻字清晰", "戒指内圈刻着两人的名字。", False),
+    ("左颊有浅褐色小痣，靠近鼻翼", "", False),
+    ("碎裂后保留5片主碴", "", False),
+    ("此刻门缝透出暖光", "", False),
+    ("Usable prop view.", "", False),
+])
+def test_unverifiable_check_needs_the_idea_to_state_the_exact_value(check, idea, dropped):
+    assert unverifiable_check(check, idea) is dropped
+
+
+@pytest.mark.django_db(transaction=True)
+def test_precise_checks_absent_from_the_idea_never_gate_the_image(settings, monkeypatch, tmp_path):
+    runtime = PromptReviewRuntime(settings, monkeypatch, tmp_path)
+    runtime.schedule("prop")
+    precise = "钥匙齿长12mm"
+    approved = {"views": [{"view": "prop", "prompt": "Approved key.", "checks": ["Usable prop view.", precise],
+                           "baseView": "none"}]}
+    runtime.prompt_results[:] = [approved, PASS]
+    runtime.programmed_reviews[:] = [{"decision": "revise", "issues": [
+        {**SIDE_ISSUE, "view": "prop", "criterion": precise},
+    ]}, PASS]
+    task = runtime.drive(ExecutionState.SUCCEEDED, task_type="prop_asset")
+
+    assert json.loads(runtime.prompt_requests[1].split("\n", 1)[1])["draft"]["views"][0]["checks"] == [
+        "Usable prop view.",
+    ]
+    # The objection cites a removed check, so it is rechecked instead of repairing the image.
+    assert len(runtime.review_inputs) == 2
+    assert all(fixed["imageReviewChecks"] == {"prop": ["Usable prop view."]} for _, fixed in runtime.review_inputs)
+    assert [event[1] for event in runtime.events if event[0] == "seedream"] == ["Approved key."]
+    assert task.state == TaskState.COMPLETED and AssetVersion.objects.get().upload.slot == "r0-prop"
 
 
 BACK_BEFORE = "左手垂于体后，小指根部朝向镜头一侧，淡粉色烫伤疤痕清晰可见"

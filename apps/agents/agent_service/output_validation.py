@@ -3,6 +3,7 @@
 import json
 import re
 from copy import deepcopy
+from difflib import SequenceMatcher
 
 from jsonschema import Draft202012Validator
 from referencing.exceptions import Unresolvable
@@ -138,10 +139,51 @@ def _unwrap(value, expected):
     return None
 
 
+_KEY_ROLES = ("art_director", "director", "screenwriter", "storyboard_director", "script_reviewer",
+              "image_prompt_reviewer", "image_reviewer")
+
+
+def _schema_keys(schema, names):
+    if isinstance(schema, dict):
+        if isinstance(schema.get("properties"), dict):
+            names.update(schema["properties"])
+        for item in schema.values():
+            _schema_keys(item, names)
+    elif isinstance(schema, list):
+        for item in schema:
+            _schema_keys(item, names)
+    return names
+
+
+def _known_keys(value, names):
+    """Rename a misspelled field only when exactly one unused contract field is a close match."""
+    if isinstance(value, list):
+        return [_known_keys(item, names) for item in value]
+    if not isinstance(value, dict):
+        return value
+    renamed = {}
+    for key, item in value.items():
+        if key not in names and len(key) >= 5:
+            matches = [name for name in names if name not in value and name not in renamed
+                       and SequenceMatcher(None, key, name).ratio() >= 0.8]
+            if len(matches) == 1:
+                key = matches[0]
+        if key in renamed:
+            return value
+        renamed[key] = _known_keys(item, names)
+    return renamed
+
+
+def _with_known_keys(value, schema, role):
+    if role not in _KEY_ROLES or _validator(schema).is_valid(value):
+        return value
+    return _known_keys(value, _schema_keys(schema, set()))
+
+
 def _local_value(raw, schema, role, version):
     value = _normalized(raw, schema, role, version)
     if role not in ("art_director", "director", "screenwriter", "storyboard_director", "script_reviewer"):
-        return value
+        return _with_known_keys(value, schema, role)
     validator = _validator(schema)
     if not isinstance(value, dict):
         decoded = _unwrap(value, "object")
@@ -170,7 +212,7 @@ def _local_value(raw, schema, role, version):
         replacement = _unwrap(parent[key], error.validator_value)
         if replacement is not None:
             parent[key] = replacement
-    return _normalized(value, schema, role, version)
+    return _with_known_keys(_normalized(value, schema, role, version), schema, role)
 
 
 def assess(raw, schema, role, step_version):

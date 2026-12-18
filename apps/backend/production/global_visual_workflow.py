@@ -23,6 +23,7 @@ from contracts.production_v1 import (
 from media.models import AssetVersion, ExecutionUpload
 from media.storage import StorageUnavailable, UploadConflict, storage_client
 from media.uploads import authorize_upload
+from production.models import Project
 from production.image_production import (
     ImageProduction, add_image_record, advance_production_check, configured_image_provider, format_frame, image_file,
     image_provider_ready, production_repair, production_result,
@@ -601,6 +602,35 @@ def _art_prompt_step(inputs, checkpoint, views, work):
     return prompt, preserve, inputs.get("designReferences", [])
 
 
+# Reference images cannot show exact measurements, colour codes or tiny engravings
+# reliably, so such checks only stand when the user's Idea asked for that value.
+_PRECISION_TOKEN = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:mm|cm|毫米|厘米|公分|°|度|%|％|k(?![a-z])|px)|pantone\s*[0-9a-z-]*|ral\s*\d+|#[0-9a-f]{6}(?![0-9a-f])"
+    r"|l\s*\*\s*a\s*\*\s*b|(?<![a-z])cie(?![a-z])|色号|色温",
+    re.IGNORECASE,
+)
+_ENGRAVING = re.compile(r"刻(?:字|有|着|印|上)|内圈刻|刻\s*[‘'“\"「]")
+
+
+def _compact(text):
+    return re.sub(r"\s+", "", text).casefold()
+
+
+def unverifiable_check(check, idea):
+    """Whether a check demands a precise value or engraving that the Idea never specified."""
+    idea = _compact(idea)
+    if any(_compact(match.group()) not in idea for match in _PRECISION_TOKEN.finditer(check)):
+        return True
+    return bool(_ENGRAVING.search(check)) and not _ENGRAVING.search(idea)
+
+
+def without_unverifiable_checks(draft, idea):
+    return {**draft, "views": [
+        {**entry, "checks": [check for check in entry["checks"] if not unverifiable_check(check, idea)]}
+        for entry in draft["views"]
+    ]}
+
+
 def _validate_art_prompt_views(draft, inputs, checkpoint):
     allowed = {ref["versionId"] for ref in inputs.get("designReferences", ())}
     previous = checkpoint.get("previousPrompts", {})
@@ -632,6 +662,8 @@ def _advance_asset_prompt_review(request, inputs, checkpoint, views, agent_reque
         return progress if isinstance(progress, Failed) else {**checkpoint, "promptWork": progress}
     try:
         draft = validated(ArtAssetPromptDraft, work["draft"])
+        idea = Project.objects.filter(pk=request.schedule_id).values_list("idea", flat=True).first() or ""
+        draft = without_unverifiable_checks(draft, idea)
         _validate_art_prompt_views(draft, inputs, checkpoint)
     except ValidationError:
         return Failed("invalid_asset_prompt", "生图提示词格式无效。")

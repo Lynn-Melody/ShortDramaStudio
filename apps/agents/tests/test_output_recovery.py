@@ -7,7 +7,7 @@ from django.utils import timezone
 from agent_service import context
 from agent_service.adapters import Evidence
 from agent_service.models import Run
-from agent_service.output_schemas import ART_ASSET_PROMPT, SCRIPT_REVISION_WITH_HANDOFF
+from agent_service.output_schemas import ART_ASSET_PROMPT, ROLE_VERSIONS, SCRIPT_REVISION_WITH_HANDOFF
 from agent_service.output_validation import assess, repair_plan, safe_evidence
 from agent_service.worker import Worker
 from test_agent_runtime import activate, harness, post_run, request
@@ -49,6 +49,28 @@ def test_numeric_format_and_unknown_fields():
     value, detail = assess({"private-content": "private-value"}, schema, ROLE, VERSION)
     assert value is None and "private" not in detail
     assert repair_plan({"private-content": "private-value"}, schema, ROLE, VERSION) is None
+
+
+REVIEW_ISSUE = {"view": "prop", "evidence": "碎片朝向不符", "location": "杯体右前方",
+                "acceptance": "调整最大碎片朝向", "criterion": "最大片尖端指向玄关柜"}
+
+
+def test_a_misspelled_field_with_one_close_contract_match_is_renamed():
+    schema = ROLE_VERSIONS["image_reviewer"]["global-image-review-v2"]
+    issue = {key: value for key, value in REVIEW_ISSUE.items() if key != "acceptance"}
+    raw = {"decision": "revise", "issues": [{**issue, "acceptage": REVIEW_ISSUE["acceptance"]}]}
+    expected = {"decision": "revise", "issues": [REVIEW_ISSUE]}
+    assert assess(raw, schema, "image_reviewer", "global-image-review-v2") == (expected, "")
+    assert "acceptage" in raw["issues"][0]
+    # Producers keep strict validation, and unrelated or ambiguous names are never guessed.
+    assert assess(raw, schema, "video_producer", "global-image-review-v2")[0] is None
+    unrelated = {"decision": "revise", "issues": [{**issue, "proposal": REVIEW_ISSUE["acceptance"]}]}
+    assert assess(unrelated, schema, "image_reviewer", "global-image-review-v2")[0] is None
+    duplicate = {"decision": "revise", "issues": [{**REVIEW_ISSUE, "acceptage": "另一条"}]}
+    assert assess(duplicate, schema, "image_reviewer", "global-image-review-v2")[0] is None
+    assert assess({"decision": "pass", "issues": []}, schema, "image_reviewer", "global-image-review-v2")[0] == {
+        "decision": "pass", "issues": [],
+    }
 
 
 def spawn_run(harness):
