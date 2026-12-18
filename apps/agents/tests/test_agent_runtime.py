@@ -16,7 +16,7 @@ from drf_spectacular.renderers import OpenApiYamlRenderer
 from jsonschema import Draft202012Validator
 from rest_framework.test import APIClient
 
-from agent_service import image_producer, intake, queue, video_producer
+from agent_service import art_director, image_producer, intake, queue, video_producer
 from agent_service.adapters import Evidence, FixedAdapter
 from agent_service.models import Agent, AgentConfig, Attempt, Run, Summary
 from agent_service.output_schemas import ROLE_VERSIONS
@@ -587,7 +587,7 @@ def test_published_art_reuses_the_authorized_session_and_stores_its_rules(harnes
     assert saved.result["data"] == model["response"]
     assert "skills" not in saved.snapshot
     assert "## 生产协作规则" in saved.snapshot["systemPrompt"] and "## 关键素材出图提示词" in saved.snapshot["systemPrompt"]
-    assert saved.attempts.get(phase="answer").manifest["productionPromptVersion"] == "art-director-v1"
+    assert saved.attempts.get(phase="answer").manifest["productionPromptVersion"] == art_director.PROMPT_VERSION
 
     model["response"] = {"visualGuide": "Dusk", "assets": [], "characterDesigns": []}
     plan = request(agent, platform, role="art_director", stepVersion="series-plan-art-v2")
@@ -596,7 +596,7 @@ def test_published_art_reuses_the_authorized_session_and_stores_its_rules(harnes
     planning = Run.objects.get(pk=run["id"])
     assert planning.status == "succeeded"
     assert "characterDesigns" in planning.snapshot["systemPrompt"]
-    assert planning.snapshot["productionPromptVersion"] == "art-director-v1"
+    assert planning.snapshot["productionPromptVersion"] == art_director.PROMPT_VERSION
     assert runner.post(RUNS, {**plan, "stepVersion": "series-plan-art-v1", "stepKey": "old"}, format="json").status_code == 400
 
 
@@ -1106,3 +1106,10 @@ def test_retry_maps_only_the_same_sessions_replayed_draft(harness, change):
         assert not Run.objects.get(pk=result["id"]).attempts.exists()
     else:
         assert result["status"] == "queued"
+
+
+def test_the_art_director_prompt_keeps_features_visible_at_the_target_scale():
+    # Pinned on its own, so a version or wording rollback fails here even if other tests track the constant.
+    assert art_director.PROMPT_VERSION == "art-director-v2"
+    assert "肉眼可辨的特征" in art_director.ROLE and "不自造毫米、厘米、角度、百分比、色号、色温等精确数值" in art_director.ROLE
+    assert "刻字" in art_director.ROLE and "不写距离、角度和偏移量" in art_director.STEPS["series-plan-art-v2"]
