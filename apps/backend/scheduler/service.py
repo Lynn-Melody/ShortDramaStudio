@@ -726,8 +726,10 @@ class Scheduler:
         """Suspend a managed workflow for a person's decision.
 
         The current execution succeeds, the workflow checkpoint moves to the task,
-        and the task waits with ``hold_reason`` until ``release_hold``. Provider
-        requests must already be settled, so a held task never needs a provider check.
+        and the task waits with ``hold_reason`` until ``release_hold``. In the same
+        transaction, provider requests known at the workflow's last persisted checkpoint
+        are settled; any reserved or registered since fail the execution with
+        ``review_hold_unsettled`` for a provider check instead of holding.
         """
         if not isinstance(outcome, AwaitReview):
             raise PlanError("A hold requires an AwaitReview outcome")
