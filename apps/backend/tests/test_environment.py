@@ -47,6 +47,7 @@ def test_readiness_and_worker_use_postgresql_18(client):
         "/api/v1/agents/{agentId}/sessions",
         "/api/v1/agents/{agentId}/sessions/{sessionId}/turns",
         "/api/v1/projects",
+        "/api/v1/projects/defaults",
         "/api/v1/projects/{projectId}",
         "/api/v1/projects/{projectId}/pause",
         "/api/v1/projects/{projectId}/resume",
