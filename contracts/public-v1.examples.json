@@ -1,4 +1,11 @@
 {
+  "projectDefaults": {
+    "humanReview": {
+      "seriesStory": false,
+      "characterFront": false,
+      "aiReviewOverride": false
+    }
+  },
   "projectDetail": {
     "id": "9a4c07d1-475f-4df5-a083-8bd9206c31c7",
     "name": "Night Service",

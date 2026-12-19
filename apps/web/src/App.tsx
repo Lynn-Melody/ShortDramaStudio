@@ -4,7 +4,7 @@ import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { afterLogout, afterSwitch } from './actions'
 import { AgentWorkspace } from './agents/AgentWorkspace'
 import { AssetLibrary } from './AssetLibrary'
-import { api, ApiError, type ProjectDetail, type ProjectSummary, rememberCsrf, type Session } from './api'
+import { api, ApiError, type HumanReviewSettings, type ProjectDetail, type ProjectSummary, rememberCsrf, type Session } from './api'
 import { usePollInterval, ViewVisible } from './hooks'
 import { percent, PROJECT_STATUS, projectControl, projectNotes, storedTheme, type Theme, THEME_KEY } from './model'
 import { type LocateRequest, TaskTree } from './TaskTree'
@@ -250,6 +250,12 @@ function ProjectItem({ project, selected, onSelect }: {
   )
 }
 
+const humanReviewOptions = [
+  { key: 'seriesStory', label: '全剧故事定稿', description: '故事通过 AI 审核后，等待人工确认再定稿。' },
+  { key: 'characterFront', label: '人物正面基准', description: '人工确认人物正面基准图后，再制作侧面和背面。' },
+  { key: 'aiReviewOverride', label: 'AI 成图审核阻塞裁决', description: '成图被 AI 审核阻塞时，由人工决定是否采用或返工。' },
+] as const satisfies readonly { key: keyof HumanReviewSettings; label: string; description: string }[]
+
 function ProjectHeader({ project }: { project: ProjectDetail }) {
   const client = useQueryClient()
   const control = projectControl(project)
@@ -277,6 +283,17 @@ function ProjectHeader({ project }: { project: ProjectDetail }) {
       <div className="progress-label"><span>制作进度</span><strong>{value}%</strong></div>
       <progress max={100} value={value} aria-label="制作进度" />
       {notes.length > 0 && <div className="project-summary">{notes.join(' · ')}</div>}
+      <details className="project-summary project-review-settings" key={project.id}>
+        <summary>人工审核设置</summary>
+        <dl>
+          {humanReviewOptions.map(({ key, label }) => (
+            <div key={key}>
+              <dt>{label}</dt>
+              <dd>{project.humanReview[key] ? '开启' : '关闭'}</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
       {toggle.isError && <p role="alert" className="error project-summary">操作失败：{(toggle.error as Error).message}</p>}
     </div>
   )
@@ -289,10 +306,19 @@ function CreateDialog({ open, onClose, onCreated }: {
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [idea, setIdea] = useState('')
+  const [reviewDraft, setReviewDraft] = useState<HumanReviewSettings | null>(null)
   // A stable client UUID makes a resubmitted creation replay instead of duplicating the project.
   const [projectId, setProjectId] = useState(() => crypto.randomUUID())
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const defaults = useQuery({
+    queryKey: ['project-defaults'],
+    queryFn: api.projectDefaults,
+    enabled: open && reviewDraft === null,
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+  const humanReview = reviewDraft ?? (defaults.isSuccess && !defaults.isFetching ? defaults.data.humanReview : null)
 
   useEffect(() => {
     const element = dialog.current
@@ -303,12 +329,15 @@ function CreateDialog({ open, onClose, onCreated }: {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
+    if (busy || !idea.trim() || !humanReview) return
     setBusy(true)
     setError(null)
+    setReviewDraft(humanReview)
     try {
-      const project = await api.createProject(idea, projectId)
+      const project = await api.createProject(idea, projectId, humanReview)
       setIdea('')
       setProjectId(crypto.randomUUID())
+      setReviewDraft(null)
       onClose()
       await onCreated(project)
     } catch (exc) {
@@ -316,6 +345,13 @@ function CreateDialog({ open, onClose, onCreated }: {
     } finally {
       setBusy(false)
     }
+  }
+
+  const updateReview = (next: HumanReviewSettings) => {
+    if (!humanReview || humanReviewOptions.every(({ key }) => humanReview[key] === next[key])) return
+    setReviewDraft(next)
+    setProjectId(crypto.randomUUID())
+    setError(null)
   }
 
   return (
@@ -326,13 +362,42 @@ function CreateDialog({ open, onClose, onCreated }: {
           <button type="button" aria-label="关闭" onClick={onClose}>×</button>
         </div>
         <label htmlFor="idea">短剧 Idea</label>
-        <textarea id="idea" rows={5} required value={idea} onChange={event => {
+        <textarea id="idea" rows={5} required disabled={busy} value={idea} onChange={event => {
           setIdea(event.target.value)
           setProjectId(crypto.randomUUID())
         }} placeholder="例如：一名失业配音员发现，自己能听见角色没说出口的台词。" />
+        <fieldset className="create-review-settings" disabled={busy} aria-describedby="create-review-note">
+          <legend>人工审核设置</legend>
+          <p id="create-review-note">项目创建后，审核设置固定。</p>
+          {humanReview ? (
+            <>
+              <div className="create-review-actions">
+                <button type="button" onClick={() => updateReview({
+                  seriesStory: true, characterFront: true, aiReviewOverride: true,
+                })}>全选</button>
+                <button type="button" onClick={() => updateReview({
+                  seriesStory: false, characterFront: false, aiReviewOverride: false,
+                })}>清空</button>
+              </div>
+              {humanReviewOptions.map(({ key, label, description }) => (
+                <div className="create-review-option" key={key}>
+                  <input type="checkbox" id={`create-review-${key}`} aria-describedby={`create-review-${key}-note`}
+                    checked={humanReview[key]} onChange={event => updateReview({ ...humanReview, [key]: event.target.checked })} />
+                  <label htmlFor={`create-review-${key}`}>{label}</label>
+                  <p id={`create-review-${key}-note`}>{description}</p>
+                </div>
+              ))}
+            </>
+          ) : defaults.isError && !defaults.isFetching ? (
+            <>
+              <p role="alert" className="error">无法读取人工审核默认设置：{defaults.error.message}</p>
+              <button type="button" onClick={() => defaults.refetch()}>重试</button>
+            </>
+          ) : <p role="status">正在读取人工审核默认设置</p>}
+        </fieldset>
         {error && <p role="alert" className="error">{error}</p>}
         <div className="dialog-actions">
-          <button type="submit" className="primary" disabled={busy || !idea.trim()}>创建项目</button>
+          <button type="submit" className="primary" disabled={busy || !idea.trim() || !humanReview}>创建项目</button>
         </div>
       </form>
     </dialog>

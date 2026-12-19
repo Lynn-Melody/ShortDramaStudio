@@ -41,9 +41,27 @@ class SessionLogin(Object):
     password = Text(max_length=4096, trim_whitespace=False)
 
 
+class ReviewSwitch(s.BooleanField):
+    def to_internal_value(self, data):
+        if not isinstance(data, bool):
+            self.fail("invalid", input=data)
+        return data
+
+
+class HumanReviewSettings(Object):
+    seriesStory = ReviewSwitch()
+    characterFront = ReviewSwitch()
+    aiReviewOverride = ReviewSwitch()
+
+
+class ProjectDefaults(s.Serializer):
+    humanReview = HumanReviewSettings()
+
+
 class ProjectCreate(Object):
     idea = Text(max_length=IDEA_MAX_LENGTH, help_text="Short drama idea. Leading and trailing spaces are removed.")
-    projectId = UUID(required=False, help_text="Optional client UUID. Replaying the same idea returns the project.")
+    projectId = UUID(required=False, help_text="Optional client UUID. Replays must match the idea and any explicit review settings.")
+    humanReview = HumanReviewSettings(required=False, help_text="Omit to use deployment defaults on creation.")
 
 
 class ListQuery(s.Serializer):
@@ -172,12 +190,6 @@ class ProjectPlan(s.Serializer):
     visualGuide = s.CharField()
     characters = CharacterProfile(many=True)
     characterDesigns = CharacterDesign(many=True, required=False)
-
-
-class HumanReviewSettings(s.Serializer):
-    seriesStory = s.BooleanField()
-    characterFront = s.BooleanField()
-    aiReviewOverride = s.BooleanField()
 
 
 class ProjectDetail(ProjectSummary):

@@ -174,8 +174,8 @@ def _review_settings(project):
 CREATE_LOCK_NAMESPACE = 0x5D05  # Two-key advisory locks do not share the scheduler's bigint key space.
 
 
-def create(idea, project_id=None):
-    """Return (project, created). A replay with the same UUID and idea returns the original project."""
+def create(idea, project_id=None, *, review_settings=None):
+    """Return (project, created). Replays must match the idea and any explicit review settings."""
     with transaction.atomic():
         if project_id is not None:
             # Concurrent creations of one UUID queue here, so exactly one reports creation.
@@ -185,7 +185,7 @@ def create(idea, project_id=None):
                 )
         existed = project_id is not None and Project.objects.filter(pk=project_id).exists()
         try:
-            project, _ = create_project(idea, project_id=project_id)
+            project, _ = create_project(idea, project_id=project_id, review_settings=review_settings)
         except StateConflict as exc:
             raise ActionConflict("project_conflict", "This project ID already belongs to a different project.") from exc
         return get_project(project.pk), not existed

@@ -172,6 +172,44 @@ def test_workbench_sessions_are_separate_from_service_credentials(settings, user
     assert browser.get(PROJECTS).status_code == 403
 
 
+def test_review_defaults_and_explicit_project_choices(api, settings):
+    defaults_path = f"{PROJECTS}/defaults"
+    assert APIClient().get(defaults_path).status_code == 403
+    settings.HUMAN_REVIEW = {"seriesStory", "characterFront"}
+    defaults = {"seriesStory": True, "characterFront": True, "aiReviewOverride": False}
+    assert get(api, defaults_path) == {"humanReview": defaults}
+    assert create(api)["humanReview"] == defaults
+    for mask in range(8):
+        choices = {key: bool(mask & (1 << index)) for index, key in enumerate(defaults)}
+        project = create(api, humanReview=choices)
+        assert project["humanReview"] == choices
+        assert Task.objects.get(pk=project["rootTaskId"]).input["humanReview"] == choices
+
+
+def test_project_review_choices_are_immutable_on_replay(api, settings):
+    choices = {"seriesStory": False, "characterFront": True, "aiReviewOverride": False}
+    pid = str(uuid4())
+    payload = {"idea": IDEA, "projectId": pid}
+    create(api, projectId=pid, humanReview=choices)
+    settings.HUMAN_REVIEW = {"aiReviewOverride"}
+    for body in (payload, {**payload, "humanReview": choices}):
+        replay = api.post(PROJECTS, body, format="json")
+        assert replay.status_code == 200 and replay.json()["humanReview"] == choices
+    changed = {"humanReview": {**choices, "seriesStory": True}}
+    conflict = api.post(PROJECTS, {**payload, **changed}, format="json")
+    assert conflict.status_code == 409 and conflict.json()["code"] == "project_conflict"
+    assert api.patch(project_path(pid), changed, format="json").status_code == 405
+    assert get(api, project_path(pid))["humanReview"] == choices
+
+
+def test_project_review_settings_require_exactly_three_booleans(api):
+    off = {"seriesStory": False, "characterFront": False, "aiReviewOverride": False}
+    for invalid in (None, {"seriesStory": True}, {**off, "unknown": False}, {**off, "characterFront": "false"}):
+        response = api.post(PROJECTS, {"idea": IDEA, "humanReview": invalid}, format="json")
+        assert response.status_code == 400 and "humanReview" in response.json()
+    assert not Project.objects.exists()
+
+
 def test_create_start_inspect_pause_and_resume_real_production(api):
     studio = Studio()
     project = create(api, projectId=str(uuid4()))
@@ -251,7 +289,10 @@ def test_create_start_inspect_pause_and_resume_real_production(api):
     assert get(api, project_path(pid, "/task-tree"), status=400, view="subtree")["rootTaskId"]
     planned = get(api, project_path(pid))
     assert planned["plan"]["characterDesigns"] == [DESIGN]
-    examples = {"projectDetail": planned, "taskTree": tree, "taskDetail": root_detail}
+    examples = {
+        "projectDefaults": get(api, f"{PROJECTS}/defaults"), "projectDetail": planned,
+        "taskTree": tree, "taskDetail": root_detail,
+    }
 
     # Stop while the first episode is being edited to read the current episode library.
     edit = studio.run(until=lambda request, payload: request.task_type == "episode_edit")
@@ -557,7 +598,8 @@ def test_admin_actions_use_domain_services():
 def test_published_examples_match_the_public_serializers():
     examples = json.loads(EXAMPLES_PATH.read_text(encoding="utf-8"))
     serializers = {
-        "projectDetail": v1.ProjectDetail, "projectList": v1.ProjectList, "taskTree": v1.TaskTree,
+        "projectDefaults": v1.ProjectDefaults, "projectDetail": v1.ProjectDetail,
+        "projectList": v1.ProjectList, "taskTree": v1.TaskTree,
         "taskDetail": v1.TaskDetail, "episodeList": v1.EpisodeList, "shotList": v1.ShotList,
         "assetList": v1.AssetList, "assetVersions": v1.AssetVersionList, "taskOutputs": v1.TaskOutputs,
         "deliveries": v1.DeliveryList,

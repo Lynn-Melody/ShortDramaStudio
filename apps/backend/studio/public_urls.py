@@ -16,6 +16,7 @@ urlpatterns = [
     path(f"{agent_path}/sessions/<uuid:sessionId>/turns", agent.AgentTurnsView.as_view(), name="agent-turns"),
     path("api/v1/health", health, name="health"),
     path("api/v1/session", views.SessionView.as_view(), name="session"),
+    path("api/v1/projects/defaults", views.ProjectDefaultsView.as_view(), name="project-defaults"),
     path("api/v1/projects", views.ProjectsView.as_view(), name="projects"),
     path(project, views.ProjectView.as_view(), name="project"),
     path(f"{project}/pause", views.PauseProject.as_view(), name="project-pause"),

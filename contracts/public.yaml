@@ -1383,6 +1383,27 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
           description: ''
+  /api/v1/projects/defaults:
+    get:
+      operationId: project_defaults
+      summary: Read the default settings for a new project
+      tags:
+      - projects
+      security:
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectDefaults'
+          description: ''
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: ''
   /api/v1/reviews:
     get:
       operationId: reviews_list
@@ -2593,9 +2614,21 @@ components:
         projectId:
           type: string
           format: uuid
-          description: Optional client UUID. Replaying the same idea returns the project.
+          description: Optional client UUID. Replays must match the idea and any explicit
+            review settings.
+        humanReview:
+          allOf:
+          - $ref: '#/components/schemas/HumanReviewSettings'
+          description: Omit to use deployment defaults on creation.
       required:
       - idea
+    ProjectDefaults:
+      type: object
+      properties:
+        humanReview:
+          $ref: '#/components/schemas/HumanReviewSettings'
+      required:
+      - humanReview
     ProjectDetail:
       type: object
       properties:

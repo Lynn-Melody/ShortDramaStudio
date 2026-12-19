@@ -118,6 +118,13 @@ class SessionView(FieldErrorBodies, APIView):
         return Response(status=204)
 
 
+class ProjectDefaultsView(WorkbenchView):
+    @extend_schema(operation_id="project_defaults", responses={200: v1.ProjectDefaults, 403: v1.Error},
+                   summary="Read the default settings for a new project")
+    def get(self, request):
+        return Response(v1.output(v1.ProjectDefaults, {"humanReview": human_review.frozen_settings()}), headers=NO_STORE)
+
+
 class ProjectsView(WorkbenchView):
     @extend_schema(operation_id="projects_list", parameters=[v1.ListQuery], responses={200: v1.ProjectList, 400: v1.FieldErrors, **ERRORS},
                    summary="List projects, newest first")
@@ -135,7 +142,7 @@ class ProjectsView(WorkbenchView):
     def post(self, request):
         data = validated(v1.ProjectCreate, request.data)
         try:
-            project, created = workbench.create(data["idea"], data.get("projectId"))
+            project, created = workbench.create(data["idea"], data.get("projectId"), review_settings=data.get("humanReview"))
         except ImproperlyConfigured as exc:
             return Response({"code": "production_unavailable", "detail": str(exc)}, status=503, headers=NO_STORE)
         return Response(v1.output(v1.ProjectDetail, workbench.project_detail(project)), status=201 if created else 200)

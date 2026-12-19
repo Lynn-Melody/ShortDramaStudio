@@ -36,7 +36,7 @@ Worker 需配置 `STUDIO_MINIMAX_API_KEY`。
 
 ## 人工审核
 
-在 `.env` 用 `STUDIO_HUMAN_REVIEW` 列出新项目启用的审核节点，例如 `seriesStory,characterFront,aiReviewOverride`，默认为空，并重建 API 容器。平台在创建项目时保存 `humanReview`，旧项目缺少此字段时全部关闭。`STUDIO_REVIEW_REMIND_AFTER` 设置超时待审的秒数，默认 7200。节点规则见[人工审核设计](human-review-design.md)。
+在 `.env` 用 `STUDIO_HUMAN_REVIEW` 列出创建弹窗默认勾选的审核节点，例如 `seriesStory,characterFront,aiReviewOverride`，默认为空，并重建 API 容器。用户可在创建时逐项调整，清空可关闭全部节点。平台保存该项目的 `humanReview`，创建后只读，旧项目缺少此字段时全部关闭。`STUDIO_REVIEW_REMIND_AFTER` 设置超时待审的秒数，默认 7200。节点规则见[人工审核设计](human-review-design.md)。
 
 ## 分镜带声直出
 

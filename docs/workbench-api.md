@@ -13,7 +13,8 @@
 
 | 接口 | 用途 |
 | --- | --- |
-| `POST /projects` | 提交 `idea`，可附带客户端生成的 `projectId`。新建返回 201，用相同 UUID 和 Idea 重放返回 200 和原项目，UUID 已用于其他 Idea 时返回 409 `project_conflict`。新项目已暂停，根任务「短剧制作」等待中 |
+| `GET /projects/defaults` | 返回新项目的默认勾选项，例如 `{"humanReview":{"seriesStory":true,"characterFront":false,"aiReviewOverride":false}}`。 |
+| `POST /projects` | 提交 `idea`，可附带客户端生成的 `projectId` 和 `humanReview`。如传入审核设置，须提供上述三个布尔值，全部为 false 表示全部关闭。省略时新建使用部署默认值，重放沿用原项目设置。新建返回 201，相同 UUID 重放返回 200 和原项目，Idea 或显式传入的审核设置与原项目不符时返回 409 `project_conflict`。新项目已暂停，根任务「短剧制作」等待中 |
 | `GET /projects`、`GET /projects/{projectId}` | 列表按创建时间倒序。摘要含 `name`、`status`、`progress`、`currentEpisode`、`runningCount`、`timedOutCount`、`blockedCount` 和 `rootTaskId`。详情另含 `idea`、全剧规划的 `plan` 和集数 |
 | `POST /projects/{projectId}/resume`、`/pause` | 幂等切换派发，返回最新摘要。首次 resume 写入 `startedAt`，即启动制作。已完成项目返回 409 `project_completed` |
 
