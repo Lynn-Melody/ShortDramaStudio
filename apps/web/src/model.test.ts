@@ -106,12 +106,13 @@ test('requests send the CSRF token and surface field and conflict errors', async
     .mockResolvedValueOnce(Response.json({ idea: ['This field may not be blank.'] }, { status: 400 }))
     .mockResolvedValueOnce(Response.json({ detail: 'busy', code: 'provider_check_pending' }, { status: 409 }))
   vi.stubGlobal('fetch', fetchMock)
-  const created = await api.createProject(' ', 'id-1').catch(error => error)
+  const humanReview = { seriesStory: true, characterFront: false, aiReviewOverride: true }
+  const created = await api.createProject(' ', 'id-1', humanReview).catch(error => error)
   expect(created).toBeInstanceOf(ApiError)
   expect(created.fields).toEqual({ idea: ['This field may not be blank.'] })
   const [, init] = fetchMock.mock.calls[0]
   expect(init.headers['X-CSRFToken']).toBe('token-1')
-  expect(JSON.parse(init.body)).toEqual({ idea: ' ', projectId: 'id-1' })
+  expect(JSON.parse(init.body)).toEqual({ idea: ' ', projectId: 'id-1', humanReview })
   const retried = await api.retry('p', 't').catch(error => error)
   expect([retried.status, retried.code]).toEqual([409, 'provider_check_pending'])
 })

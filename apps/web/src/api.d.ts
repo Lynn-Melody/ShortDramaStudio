@@ -416,6 +416,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the default settings for a new project */
+        get: operations["project_defaults"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/reviews": {
         parameters: {
             query?: never;
@@ -911,9 +928,14 @@ export interface components {
             idea: string;
             /**
              * Format: uuid
-             * @description Optional client UUID. Replaying the same idea returns the project.
+             * @description Optional client UUID. Replays must match the idea and any explicit review settings.
              */
             projectId?: string;
+            /** @description Omit to use deployment defaults on creation. */
+            humanReview?: components["schemas"]["HumanReviewSettings"];
+        };
+        ProjectDefaults: {
+            humanReview: components["schemas"]["HumanReviewSettings"];
         };
         ProjectDetail: {
             /** Format: uuid */
@@ -2689,6 +2711,33 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    project_defaults: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectDefaults"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -120,6 +120,9 @@ export class AgentFake {
     await page.route('**/api/v1/session', route => route.fulfill({ json: { authenticated: true, username, csrfToken: 'fixture' } }))
     await page.route('**/api/v1/projects?*', route => route.fulfill({ json: { results: [], nextCursor: null } }))
     await page.route('**/api/v1/projects', route => route.fulfill({ json: { results: [], nextCursor: null } }))
+    await page.route('**/api/v1/projects/defaults', route => route.fulfill({
+      json: { humanReview: { seriesStory: false, characterFront: false, aiReviewOverride: false } },
+    }))
     await page.route(/\/api\/v1\/(agents|agent-models)(\/|\?|$)/, route => this.handle(route))
   }
 

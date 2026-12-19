@@ -5,6 +5,7 @@ export type Session = Schemas['Session']
 export type ProjectSummary = Schemas['ProjectSummary']
 export type ProjectDetail = Schemas['ProjectDetail']
 export type ProjectList = Schemas['ProjectList']
+export type HumanReviewSettings = Schemas['HumanReviewSettings']
 export type EpisodeList = Schemas['EpisodeList']
 export type EpisodeSummary = Schemas['EpisodeSummary']
 export type EpisodeDetail = Schemas['EpisodeDetail']
@@ -107,8 +108,9 @@ export const api = {
   },
   logout: () => request<void>('DELETE', '/api/v1/session'),
   projects: (cursor?: string) => request<ProjectList>('GET', withQuery('/api/v1/projects', { cursor })),
-  createProject: (idea: string, projectId: string) =>
-    request<ProjectDetail>('POST', '/api/v1/projects', { idea, projectId }),
+  projectDefaults: () => request<Schemas['ProjectDefaults']>('GET', '/api/v1/projects/defaults'),
+  createProject: (idea: string, projectId: string, humanReview: HumanReviewSettings) =>
+    request<ProjectDetail>('POST', '/api/v1/projects', { idea, projectId, humanReview }),
   project: (id: string) => request<ProjectDetail>('GET', project(id)),
   pause: (id: string) => request<ProjectSummary>('POST', `${project(id)}/pause`),
   resume: (id: string) => request<ProjectSummary>('POST', `${project(id)}/resume`),

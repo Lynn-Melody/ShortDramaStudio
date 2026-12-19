@@ -18,10 +18,11 @@ from .models import Project
 from .tasks import ShortDrama
 
 
-def _production_settings():
+def _production_settings(review_settings):
     fixed = {
         "positions": production_agents(), "maxShotDurationMs": settings.EPISODE_MAX_SHOT_DURATION_MS,
-        "videoSelfCheck": settings.VIDEO_SELF_CHECK, "humanReview": human_review.frozen_settings(),
+        "videoSelfCheck": settings.VIDEO_SELF_CHECK,
+        "humanReview": human_review.frozen_settings() if review_settings is None else review_settings,
     }
     if settings.IMAGE_FRAME_SIZE is not None:
         try:
@@ -32,7 +33,7 @@ def _production_settings():
 
 
 @transaction.atomic
-def create_project(idea, *, project_id=None, scheduler=None):
+def create_project(idea, *, project_id=None, scheduler=None, review_settings=None):
     """Replay by UUID from the saved inputs, even if the Agent service is offline."""
     inputs = v1.validated(v1.SeriesPlanInput, {"idea": idea})
     project_id = UUID(str(project_id)) if project_id is not None else uuid4()
@@ -40,9 +41,13 @@ def create_project(idea, *, project_id=None, scheduler=None):
     if existing is not None:
         if (existing.task_type, existing.definition_version) != (ShortDrama.task_type, ShortDrama.definition_version):
             raise StateConflict("该编号已用于其他任务或旧版项目。")
+        if review_settings is not None and any(
+            review_settings[node] != human_review.enabled(existing.input, node) for node in human_review.NODES
+        ):
+            raise StateConflict("该编号已用于其他人工审核设置。")
         inputs = {**existing.input, **inputs}
     else:
-        inputs.update(_production_settings())
+        inputs.update(_production_settings(review_settings))
     scheduler = scheduler if scheduler is not None else configured_scheduler()
     schedule, root = scheduler.create_schedule(ShortDrama, inputs, schedule_id=project_id)
     project, _ = Project.objects.get_or_create(schedule=schedule, defaults={"idea": inputs["idea"]})
